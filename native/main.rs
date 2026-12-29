@@ -66,7 +66,7 @@ impl App for Shell {
             }
         }
         let s = self.session.as_mut().unwrap();
-        s.pump_with_escape(app.pending_escape(Window::MAIN));
+        s.pump_with_pending_input(app.pending_panel_input(Window::MAIN));
         if app.reopened() && !s.quit {
             s.native_event(cliploom::platform::NativeEvent::Show)
         }

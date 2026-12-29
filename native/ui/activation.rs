@@ -1,17 +1,19 @@
-//! CPUI reports modified Return both as a shortcut and as an ordinary editing
-//! key. Consume it before any focused button, search or panel can claim it.
-//! A mixed input batch also fails closed. A subsequent plain Return is fresh.
+//! CPUI can report modified Return or Space as an ordinary editing key.
+//! Suppress that activation before any focused button or panel can claim it.
+//! Keep committed text (including spaces) and the next fresh plain press.
 //! CPUI's Input::hold_later applies the same rule before replay loses modifiers.
 use cpui::{Key, Shortcut, Ui};
 
 pub(super) fn guard(ui: &mut Ui<'_>) {
-    let plain = Shortcut::new(Key::Enter);
-    if ui
-        .input()
-        .shortcuts
-        .iter()
-        .any(|key| key.key == plain.key && *key != plain)
-    {
-        ui.take_key(Key::Enter);
+    for key in [Key::Enter, Key::Space] {
+        let plain = Shortcut::new(key);
+        if ui
+            .input()
+            .shortcuts
+            .iter()
+            .any(|s| s.key == plain.key && *s != plain)
+        {
+            ui.take_key(key);
+        }
     }
 }

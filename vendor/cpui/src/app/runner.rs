@@ -16,7 +16,7 @@ use super::view::{Shared, Style, Surface, View};
 use super::{App, AppControl, Error, Options, Requests, Waker};
 use crate::action::Keymap;
 use crate::id::Id;
-use crate::input::{CursorIcon, Key};
+use crate::input::CursorIcon;
 use crate::platform::{self, Instant, MOBILE, Native};
 use crate::window::Window;
 
@@ -59,6 +59,8 @@ pub(super) struct Runner<A: App> {
     windows: Vec<Window>,
     /// The keys of the hidden ones.
     hidden: Vec<Window>,
+    /// Reuse the snapshot while a primary press spans multiple updates.
+    panel_inputs: Vec<Window>,
     /// The windows `App::update` may ask the system about.
     handles: Vec<(Window, Arc<winit::window::Window>)>,
     /// Wakes the event loop, which runs `App::update` and draws the windows.
@@ -131,6 +133,7 @@ impl<A: App> Runner<A> {
             app,
             windows: views.iter().map(|v| v.key).collect(),
             hidden: Vec::new(),
+            panel_inputs: Vec::new(),
             handles: Vec::new(),
             views,
             #[cfg(windows)]
@@ -207,9 +210,16 @@ impl<A: App> Runner<A> {
             &mut requests,
         );
         if crate::isolation::enabled() {
-            app.pending_escape = self.views.iter()
-                .find(|v| v.visible && pending_escape(&v.ctx))
-                .map(|v| v.key);
+            self.panel_inputs.clear();
+            for view in &self.views {
+                if view.visible && view.ctx.pending_panel_input() {
+                    self.panel_inputs.push(view.key);
+                    if app.pending_escape.is_none() && view.ctx.pending_escape() {
+                        app.pending_escape = Some(view.key);
+                    }
+                }
+            }
+            app.panel_inputs = &self.panel_inputs;
         }
         let open = self.views.len();
         self.app.update(&mut app);
@@ -663,28 +673,24 @@ impl<A: App> Runner<A> {
     }
 }
 
-fn pending_escape(ctx: &crate::Context) -> bool {
-    ctx.window_focused && ctx.input.preedit.is_empty()
-        && ctx.input.keys.contains(&Key::Escape) && !ctx.key_claimed(Key::Escape)
-}
-
 #[test]
 fn pending_cancel_preserves_input_and_excludes_preedit_focus_loss_and_popups() {
+    use crate::input::Key;
     let mut ctx = crate::Context::new(crate::Theme::light());
     ctx.input.push_key(Key::Enter);
-    assert!(!pending_escape(&ctx));
+    assert!(!ctx.pending_escape());
     ctx.input.push_key(Key::Escape);
-    assert!(pending_escape(&ctx));
+    assert!(ctx.pending_escape());
     assert_eq!(ctx.input.keys, [Key::Enter, Key::Escape]);
     ctx.input.preedit.push('文');
-    assert!(!pending_escape(&ctx));
+    assert!(!ctx.pending_escape());
     ctx.input.preedit.clear();
     ctx.set_window_focused(false);
-    assert!(!pending_escape(&ctx));
+    assert!(!ctx.pending_escape());
     ctx.set_window_focused(true);
-    assert!(pending_escape(&ctx));
+    assert!(ctx.pending_escape());
     ctx.claim_keys(crate::input::KeySet::of(&[Key::Escape]));
-    assert!(!pending_escape(&ctx));
+    assert!(!ctx.pending_escape());
 }
 
 /// First window refusing a system Quit, if any.

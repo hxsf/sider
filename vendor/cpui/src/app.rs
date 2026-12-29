@@ -166,6 +166,7 @@ pub struct AppControl<'a> {
     waker: &'a Waker,
     reopened: bool,
     pending_escape: Option<Window>,
+    panel_inputs: &'a [Window],
     requests: &'a mut Requests,
 }
 
@@ -206,6 +207,7 @@ impl<'a> AppControl<'a> {
             waker,
             reopened,
             pending_escape: None,
+            panel_inputs: &[],
             requests,
         }
     }
@@ -216,6 +218,14 @@ impl<'a> AppControl<'a> {
     /// and cannot see events that the OS has not yet delivered.
     pub fn pending_escape(&self, window: Window) -> bool {
         self.pending_escape == Some(window)
+    }
+
+    /// Whether a visible window has an unclaimed Escape, a primary pointer
+    /// press, hold or release, or an accessibility click awaiting UI handling.
+    /// See [`crate::Context::pending_panel_input`]. Hidden windows never defer
+    /// a handoff. No input is consumed and no redraw is scheduled here.
+    pub fn pending_panel_input(&self, window: Window) -> bool {
+        self.panel_inputs.contains(&window)
     }
 
     /// Returns the open windows.

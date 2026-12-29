@@ -267,6 +267,12 @@ impl Panel {
         let composing = !ui.input().preedit.is_empty();
         let ime = composing || self.preedit;
         self.preedit = composing;
+        if ime {
+            // The candidate selection key can arrive as preedit is cleared.
+            // Leave the actual committed text for the editor, never a button.
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
         // Drain a queued cancellation before any button activation or panel
         // shortcut. Settings popups and IME composition own Escape themselves.
         if !ime && screen != Screen::Settings && ui.take_key(Key::Escape) {

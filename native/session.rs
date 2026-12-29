@@ -86,6 +86,9 @@ pub struct Session<H: Host> {
     target: Option<Target>,
     conflict: Option<Conflict>,
     operation: Option<Operation>,
+    // Last input snapshot belongs to the following UI pass as well as pump().
+    // A confirmation created in that pass must yield to queued cancellations.
+    pending_panel_input: bool,
     needs_reset: bool,
     raise: bool,
     locked: bool,
@@ -150,6 +153,7 @@ impl<H: Host> Session<H> {
             target: None,
             conflict: None,
             operation: None,
+            pending_panel_input: false,
             needs_reset: false,
             raise: false,
             locked: false,
@@ -1032,6 +1036,9 @@ impl<H: Host> Session<H> {
                 self.cancel_panel_wait();
                 return;
             }
+            if self.pending_panel_input {
+                return;
+            }
             let Some(host) = self.host.as_mut().filter(|h| h.send_available()) else {
                 self.resolve(Verified::Failed(Fault::Denied));
                 return;
@@ -1283,12 +1290,18 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn pump(&mut self) {
-        self.pump_with_escape(false)
+        self.pump_with_pending_input(false)
     }
     pub fn pump_with_escape(&mut self, pending_escape: bool) {
+        self.pump_with_pending_input(pending_escape)
+    }
+    /// Let the panel resolve queued cancellations before returning focus.
+    /// This does not extend the confirmation ticket or defer revocation.
+    pub fn pump_with_pending_input(&mut self, pending_input: bool) {
         if self.quit {
             return;
         }
+        self.pending_panel_input = pending_input;
         let start = Instant::now();
         if let Some(host) = self.host.as_mut() {
             host.tick()
@@ -1348,15 +1361,6 @@ impl<H: Host> Session<H> {
                 self.wake();
                 break;
             }
-        }
-        // A native cancel may already be queued for the next UI pass. Never
-        // hand off focus ahead of it. Control and revocation still run first.
-        if pending_escape
-            && self.operation.as_ref().is_some_and(|op| {
-                op.ticket.valid() && matches!(op.step, Step::AwaitPanelRelease(_))
-            })
-        {
-            return;
         }
         self.advance();
         self.recover_access()

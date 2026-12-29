@@ -924,6 +924,16 @@ impl Input {
         true
     }
 
+    /// Drop only activation keys; committed text and composition stay with the editor.
+    pub(crate) fn cancel_panel_activation(&mut self) {
+        let keep = |key: &Key| !matches!(key, Key::Enter | Key::Space);
+        self.keys.retain(keep);
+        self.key_text.retain(|(key, _)| keep(key));
+        self.held_keys.retain(|(key, _)| keep(key));
+        self.held_focus.keys.retain(keep);
+        self.shortcuts.retain(|s| !matches!(s.key, KeyCode::Named(Key::Enter | Key::Space)));
+    }
+
     /// Holds back what arrived after the first key that later input has to follow: a key with
     /// text after it, or Tab with anything after it. Space is not one, as its text comes with it.
     pub(crate) fn hold_later(&mut self) {
@@ -950,15 +960,23 @@ impl Input {
             }
         }
         // A later pass replays editing keys without their shortcuts. In an
-        // isolated panel a modified Return must never become a bare activation
-        // after Tab or text. Match the panel guard for mixed Return batches.
-        let enter = Shortcut::new(Key::Enter);
-        let block_enter = crate::isolation::enabled()
-            && self.shortcuts.iter().any(|s| s.key == enter.key && *s != enter);
+        // isolated panel a modified Return or Space must never become a bare
+        // activation after Tab or text. Keep the text of a typed space.
+        let modified = |key| {
+            let plain = Shortcut::new(key);
+            crate::isolation::enabled()
+                && self.shortcuts.iter().any(|s| s.key == plain.key && *s != plain)
+        };
+        let block_enter = modified(Key::Enter);
+        let block_space = modified(Key::Space);
         self.held_keys.extend(
             later
                 .iter()
-                .filter(|&&(key, _)| !block_enter || key != Key::Enter)
+                .filter(|&&(key, _)| match key {
+                    Key::Enter => !block_enter,
+                    Key::Space => !block_space,
+                    _ => true,
+                })
                 .map(|&(key, from)| (key, from - at)),
         );
         self.key_text.truncate(n + 1);
