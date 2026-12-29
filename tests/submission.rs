@@ -320,6 +320,37 @@ fn closing_while_confirmation_is_held_cancels_the_pending_return() {
 }
 
 #[test]
+fn panel_toggle_before_release_cancels_even_behind_pending_wakeups() {
+    for queued in [0, 4] {
+        let mut r = Rig::open("first");
+        r.host.released.store(false, SeqCst);
+        r.submit(Intent::Paste);
+        for _ in 0..queued {
+            (r.notify)(NativeEvent::AccessChanged);
+        }
+        (r.notify)(NativeEvent::Panel(Invocation::default()));
+        r.host.released.store(true, SeqCst);
+        r.wait(|app| !app.visible && !app.busy());
+        assert_eq!(r.host.state().restores, 0);
+        assert_eq!(r.app.stats().1, 0);
+        assert!(r.app.primed());
+        r.no_commit();
+    }
+}
+
+#[test]
+fn a_queued_panel_toggle_preempts_confirmation_in_the_current_frame() {
+    let mut r = Rig::open("first");
+    (r.notify)(NativeEvent::Show);
+    (r.notify)(NativeEvent::Panel(Invocation::default()));
+    assert_eq!(r.app.submit(Intent::Paste, r.key()), Err(Fault::Expired));
+    r.wait(|app| !app.visible);
+    assert_eq!(r.host.state().restores, 0);
+    assert_eq!(r.app.stats().1, 0);
+    r.no_commit();
+}
+
+#[test]
 fn escape_while_held_retires_the_ticket_and_leaves_recording_active() {
     let mut r = Rig::open("first");
     let key = r.key();

@@ -330,14 +330,15 @@ impl<H: Host> Session<H> {
         self.ids.clear();
         self.message = None;
     }
+    fn waiting_for_panel_release(&self) -> bool {
+        self.operation
+            .as_ref()
+            .is_some_and(|op| matches!(op.step, Step::AwaitPanelRelease(_)))
+    }
     /// The focus handoff has not been attempted yet. Dropping this ticket
     /// cannot race an I/O worker, and must not cancel independent monitoring.
     pub fn cancel_panel_wait(&mut self) -> bool {
-        if !self
-            .operation
-            .as_ref()
-            .is_some_and(|op| matches!(op.step, Step::AwaitPanelRelease(_)))
-        {
+        if !self.waiting_for_panel_release() {
             return false;
         }
         self.operation = None;
@@ -874,7 +875,7 @@ impl<H: Host> Session<H> {
         if intent.sends() && !self.target_available() {
             return Err(Fault::Denied);
         }
-        if self.workers.events.pending_control() {
+        if self.workers.events.pending_panel_close() {
             return Err(Fault::Expired);
         }
         let ticket = Ticket::new(
@@ -1010,7 +1011,7 @@ impl<H: Host> Session<H> {
             };
             if !self.visible
                 || self.target.as_ref() != Some(target)
-                || self.workers.events.pending_control()
+                || self.workers.events.pending_panel_close()
             {
                 self.cancel_panel_wait();
                 return;
@@ -1020,6 +1021,11 @@ impl<H: Host> Session<H> {
                 return;
             };
             if !host.released() {
+                return;
+            }
+            // Native permission and release checks may run a nested event loop.
+            if self.workers.events.pending_panel_close() {
+                self.cancel_panel_wait();
                 return;
             }
             if !op.ticket.valid() {
@@ -1218,7 +1224,10 @@ impl<H: Host> Session<H> {
                 self.resume_monitor()
             }
             NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
-            NativeEvent::Panel(inv) if (!self.busy() || self.stalled()) && !self.locked => {
+            NativeEvent::Panel(inv)
+                if !self.locked
+                    && (!self.busy() || self.stalled() || self.waiting_for_panel_release()) =>
+            {
                 if self.visible {
                     self.dismiss()
                 } else {

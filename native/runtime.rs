@@ -116,6 +116,16 @@ impl NativeInbox {
                 // A later Show may follow this reset, but must never erase it.
                 q.retain(|e| control(e) && !matches!(e, NativeEvent::Hide));
             }
+            // A toggle may be the user's cancellation of a held confirmation.
+            // Keep one even under activation pressure, never evict a control.
+            NativeEvent::Panel(_)
+                if q.len() >= 4
+                    && !q
+                        .iter()
+                        .any(|e| control(e) || matches!(e, NativeEvent::Panel(_))) =>
+            {
+                q.pop_back();
+            }
             _ if q.len() >= 4
                 || q.iter()
                     .any(|e| control(e) && !matches!(e, NativeEvent::Hide)) =>
@@ -145,6 +155,14 @@ impl NativeInbox {
     }
     pub fn pending_control(&self) -> bool {
         self.0.lock().unwrap().front().is_some_and(control)
+    }
+    /// Only a visible panel treats the independent shortcut as a close.
+    pub(crate) fn pending_panel_close(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| control(e) || matches!(e, NativeEvent::Panel(_)))
     }
 }
 fn schedule_poll(tx: &SyncSender<ReadCommand>, pending: &AtomicBool) {
