@@ -1,22 +1,29 @@
-//! Disposable desktop only. The receiver is a second invocation of this test
-//! binary. It owns the only edit field whose contents are inspected.
+//! Disposable desktop only. Each process inspects just its own test EDITs.
 use super::*;
 use std::{
     process::{Child, Command},
     thread,
     time::{Duration, Instant},
 };
+use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 
 const SAMPLE: &str = "Cliploom synthetic 527";
 const CHILD: &str = "CLIPLOOM_TEST_RECEIVER";
+const OBSERVE_AFTER_MATCH: Duration = Duration::from_secs(3);
 
 #[track_caller]
-fn pump<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+fn pump<T>(ready: impl FnMut() -> Option<T>) -> T {
+    pump_observing(|_| (), ready)
+}
+
+#[track_caller]
+fn pump_observing<T>(mut observe: impl FnMut(&MSG), mut ready: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                observe(&msg);
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -31,14 +38,14 @@ fn pump<T>(mut ready: impl FnMut() -> Option<T>) -> T {
 
 struct Edit(HWND);
 impl Edit {
-    fn create() -> Self {
+    fn create(style: i32, activate: bool) -> Self {
         unsafe {
             let window = CreateWindowExW(
                 0,
                 w!("EDIT"),
                 w!(""),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                30,
+                WS_OVERLAPPEDWINDOW | style as u32 | if activate { WS_VISIBLE } else { 0 },
+                if activate { 30 } else { 460 },
                 30,
                 410,
                 100,
@@ -48,9 +55,26 @@ impl Edit {
                 null(),
             );
             assert!(!window.is_null());
-            SetForegroundWindow(window);
-            SetFocus(window);
+            if activate {
+                SetForegroundWindow(window);
+                SetFocus(window);
+            } else {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+            }
             Self(window)
+        }
+    }
+
+    fn empty(&self) -> bool {
+        assert!(focus::is_ours(self.0), "test EDIT disappeared");
+        unsafe {
+            SetLastError(0);
+            let empty = GetWindowTextLengthW(self.0) == 0;
+            assert!(
+                !empty || GetLastError() == 0,
+                "test EDIT length unavailable"
+            );
+            empty
         }
     }
 }
@@ -110,6 +134,158 @@ fn wait_for_active_edit(pid: u32, expected: Option<HWND>) -> HWND {
     })
 }
 
+// A queued character and a paste message can belong to the same keystroke.
+// Only the V keydown is required: EDIT may handle WM_PASTE synchronously.
+#[derive(Default)]
+struct PasteInput {
+    key: Cell<bool>,
+    character: Cell<bool>,
+    paste: Cell<bool>,
+}
+
+impl PasteInput {
+    fn observe(&self, message: &MSG, original: bool) -> Result<(), &'static str> {
+        let seen = match message.message {
+            WM_KEYDOWN | WM_SYSKEYDOWN if message.wParam == VK_V as usize => &self.key,
+            WM_CHAR if message.wParam == 22 => &self.character,
+            WM_PASTE => &self.paste,
+            _ => return Ok(()),
+        };
+        if !original {
+            return Err("paste input reached another EDIT");
+        }
+        // A single queued message can represent multiple key repeats.
+        if message.message != WM_PASTE
+            && (message.lParam & 0xffff != 1 || message.lParam & (1 << 30) != 0)
+        {
+            return Err("invalid or repeated paste input");
+        }
+        if seen.replace(true) {
+            return Err("duplicate paste input");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_paste_requires_one_nonrepeated_keydown_at_the_original_edit() {
+    let input = PasteInput::default();
+    let mut msg = MSG {
+        message: WM_KEYDOWN,
+        wParam: VK_V as usize,
+        lParam: 1,
+        ..Default::default()
+    };
+    assert!(input.observe(&msg, false).is_err());
+    for invalid in [0, 2, (1 << 30) | 1] {
+        msg.lParam = invalid;
+        assert!(input.observe(&msg, true).is_err());
+    }
+    assert!(!input.key.get());
+    msg.lParam = 1;
+    input.observe(&msg, true).unwrap();
+    assert!(input.key.get());
+    assert!(input.observe(&msg, true).is_err());
+    msg.message = WM_CHAR;
+    msg.wParam = 22;
+    input.observe(&msg, true).unwrap();
+    msg.message = WM_PASTE;
+    msg.wParam = 0;
+    msg.lParam = 0;
+    input.observe(&msg, true).unwrap();
+    assert!(input.observe(&msg, true).is_err());
+}
+
+fn check_sample(
+    text: &[u16],
+    other_empty: bool,
+    saw_v: bool,
+    first: &mut Option<Instant>,
+    now: Instant,
+) -> Result<bool, &'static str> {
+    if !other_empty {
+        return Err("another test EDIT changed");
+    }
+    if text.is_empty() && first.is_none() {
+        return Ok(false);
+    }
+    if !saw_v {
+        return Err("test EDIT changed without receiving the paste key");
+    }
+    if !text.iter().copied().eq(SAMPLE.encode_utf16()) {
+        return Err("unexpected, lost or repeated insertion");
+    }
+    Ok(now.duration_since(*first.get_or_insert(now)) >= OBSERVE_AFTER_MATCH)
+}
+
+#[test]
+fn exact_match_must_survive_the_observation_window_alone() {
+    let mut first = None;
+    let now = Instant::now();
+    let later = now + OBSERVE_AFTER_MATCH;
+    let expected: Vec<_> = SAMPLE.encode_utf16().collect();
+    assert_eq!(check_sample(&[], true, false, &mut first, now), Ok(false));
+    assert!(check_sample(&expected, true, false, &mut first, now).is_err());
+    assert_eq!(
+        check_sample(&expected, true, true, &mut first, now),
+        Ok(false)
+    );
+    assert!(check_sample(&expected.repeat(2), true, true, &mut first, later).is_err());
+    assert!(check_sample(&[], true, true, &mut first, later).is_err());
+    assert!(check_sample(&expected, false, true, &mut first, later).is_err());
+    assert_eq!(
+        check_sample(&expected, true, true, &mut first, later),
+        Ok(true)
+    );
+}
+
+fn observe_receiver() {
+    let receiver = Edit::create(0, true);
+    let other = Edit::create(0, false);
+    let mut first = None;
+    let input = PasteInput::default();
+    pump_observing(
+        |message| {
+            if message.hwnd != receiver.0 && message.hwnd != other.0 {
+                return;
+            }
+            input
+                .observe(message, message.hwnd == receiver.0)
+                .expect("test input mismatch");
+        },
+        || {
+            assert!(focus::is_ours(receiver.0), "test EDIT disappeared");
+            let mut text = [0u16; 128];
+            let len = unsafe { GetWindowTextW(receiver.0, text.as_mut_ptr(), text.len() as i32) };
+            if first.is_none() && len > 0 {
+                assert!(foreground(std::process::id()) == Some(receiver.0));
+            }
+            check_sample(
+                &text[..len as usize],
+                other.empty(),
+                input.key.get(),
+                &mut first,
+                Instant::now(),
+            )
+            .expect("test receiver mismatch")
+            .then_some(())
+        },
+    );
+
+    // Only after observing the complete positive case. These are local
+    // eligibility checks, never attempts to paste into protected fields.
+    assert!(focus::eligible_test_edit(receiver.0));
+    for style in [ES_READONLY, ES_PASSWORD] {
+        let blocked = Edit::create(style, true);
+        wait_for_active_edit(std::process::id(), Some(blocked.0));
+        assert_eq!(
+            unsafe { GetWindowLongW(blocked.0, GWL_STYLE) } & style,
+            style
+        );
+        assert!(!focus::eligible_test_edit(blocked.0));
+    }
+}
+
 #[test]
 #[ignore = "uses clipboard and SendInput, private disposable desktop with clipboard sharing disabled only"]
 fn isolated_receiver() {
@@ -118,13 +294,7 @@ fn isolated_receiver() {
         Ok("1")
     );
     if std::env::var_os(CHILD).is_some() {
-        let receiver = Edit::create();
-        let inserted = pump(|| {
-            let mut text = [0u16; 128];
-            let len = unsafe { GetWindowTextW(receiver.0, text.as_mut_ptr(), text.len() as i32) };
-            (len > 0).then(|| String::from_utf16_lossy(&text[..len as usize]))
-        });
-        assert!(inserted == SAMPLE, "unexpected receiver content");
+        observe_receiver();
         return;
     }
 
@@ -182,7 +352,7 @@ fn isolated_receiver() {
     let direct = capture(&host, Binding::Direct);
     let old_permit = host.focus_permit(&direct);
     assert!(old_permit());
-    let panel = Edit::create();
+    let panel = Edit::create(0, true);
     wait_for_active_edit(std::process::id(), Some(panel.0));
     assert!(!host.focused(&direct));
     assert_ne!(unsafe { SetForegroundWindow(original) }, 0);
@@ -217,7 +387,10 @@ fn isolated_receiver() {
     host.set_send_enabled(false);
     assert!(host.state.hook.get().is_null());
     assert!(!permit());
-    let result = pump(|| child.0.try_wait().unwrap());
+    let result = pump(|| {
+        assert!(panel.empty(), "paste changed the test panel");
+        child.0.try_wait().unwrap()
+    });
     assert!(
         result.success(),
         "receiver did not acknowledge the synthetic paste"

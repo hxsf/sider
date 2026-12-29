@@ -312,6 +312,19 @@ pub struct Desktop {
     _window: OwnerWindow,
 }
 
+// An installed icon may disappear when Explorer restarts. Without the
+// registered broadcast we cannot detect its loss or wake the recovery page.
+fn reliable_tray_entry(taskbar_created: u32, installed: bool) -> bool {
+    taskbar_created != 0 && installed
+}
+
+#[test]
+fn a_present_icon_without_restart_notifications_cannot_replace_the_panel_key() {
+    assert!(!reliable_tray_entry(0, true));
+    assert!(!reliable_tray_entry(0xc001, false));
+    assert!(reliable_tray_entry(0xc001, true));
+}
+
 impl Host for Desktop {
     fn start(sink: Sink) -> Result<Self, Fault> {
         if state().is_some() {
@@ -362,7 +375,7 @@ impl Host for Desktop {
     }
 
     fn tray_available(&self) -> bool {
-        self.state.tray.available()
+        reliable_tray_entry(self.state.taskbar_created, self.state.tray.available())
     }
 
     fn set_capture(&mut self, active: Option<bool>) {

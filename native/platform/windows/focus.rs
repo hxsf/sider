@@ -182,12 +182,20 @@ fn control(window: HWND, thread: u32) -> Option<Control> {
         unsafe {
             SetLastError(0);
             let style = GetWindowLongW(ui.hwndFocus, GWL_STYLE);
-            if (style == 0 && GetLastError() != 0) || style & ES_PASSWORD != 0 {
+            // Reject known non-writable EDITs before acquiring a target and
+            // again on each later probe, including just before publication.
+            if (style == 0 && GetLastError() != 0) || style & (ES_PASSWORD | ES_READONLY) != 0 {
                 return None;
             }
         }
     }
     Some(Control::Known(ui.hwndFocus as usize))
+}
+
+#[cfg(test)]
+pub(super) fn eligible_test_edit(edit: HWND) -> bool {
+    let (_, thread) = window_process(edit).expect("test edit must exist");
+    matches!(control(edit, thread), Some(Control::Known(id)) if id == edit as usize)
 }
 
 #[derive(Clone, Copy)]
