@@ -1,0 +1,676 @@
+//! T02/T06/T07/T25. Real coordinator and worker queues, isolated synthetic I/O.
+//! No native host, input events, timers used as ordering barriers, or system data.
+use cliploom::{
+    engine::{Intent, Receipt},
+    model::{OP_LIMIT, ViewKey},
+    platform::*,
+    session::{Recording, Screen, Session},
+};
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+const WINDOW: u64 = 41;
+
+#[derive(Clone, Copy, Default)]
+enum WriteResult {
+    #[default]
+    Complete,
+    Partial,
+    Unknown,
+    Superseded,
+    OwnerLost,
+}
+
+#[derive(Default)]
+struct Trace {
+    generation: u64,
+    text: String,
+    own: bool,
+    reads: usize,
+    writes: Vec<(u64, WriteMode)>,
+    restores: usize,
+    sends: Vec<u64>,
+    reply: Option<Sent>,
+    write_result: WriteResult,
+    before_commit: Option<(Sender<()>, Receiver<()>)>,
+}
+
+#[derive(Clone, Default)]
+struct Fake {
+    trace: Arc<Mutex<Trace>>,
+    // A different focused control in the same application gets a new token.
+    focus: Arc<AtomicU64>,
+    released: Arc<AtomicBool>,
+}
+
+impl Fake {
+    fn state(&self) -> MutexGuard<'_, Trace> {
+        self.trace.lock().unwrap()
+    }
+
+    fn publish(&self, text: &str) -> u64 {
+        let mut s = self.state();
+        s.generation += 1;
+        s.text = text.into();
+        s.own = false;
+        s.generation
+    }
+
+    fn invocation(&self) -> Invocation {
+        Invocation {
+            target: Some(Target {
+                token: WINDOW,
+                app: "Editor".into(),
+            }),
+            generation: Some(self.state().generation),
+        }
+    }
+}
+
+impl Clipboard for Fake {
+    fn metadata(&self) -> Result<Meta, Fault> {
+        let s = self.state();
+        Ok(Meta {
+            generation: s.generation,
+            origin: Origin::Verified("Fixture".into()),
+            sensitive: false,
+            own: s.own,
+            text: true,
+            html: false,
+            complete: true,
+        })
+    }
+
+    fn read(&self, meta: &Meta, permit: &Permit) -> Result<Payload, Fault> {
+        let mut s = self.state();
+        if !permit() {
+            return Err(Fault::Expired);
+        }
+        if s.generation != meta.generation {
+            return Err(Fault::Changed);
+        }
+        s.reads += 1;
+        Ok(Payload::plain(&s.text))
+    }
+
+    fn can_replace(&self) -> bool {
+        true
+    }
+
+    fn write(&self, expected: u64, data: &Payload, mode: WriteMode, permit: &Permit) -> Written {
+        // Split delivery to the platform from the first irreversible operation.
+        let gate = self.state().before_commit.take();
+        if let Some((entered, resume)) = gate {
+            entered.send(()).unwrap();
+            resume.recv_timeout(WAIT).unwrap();
+        }
+        let mut s = self.state();
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        if s.generation != expected {
+            return Written::Rejected(Fault::Changed);
+        }
+        s.writes.push((expected, mode));
+        s.generation += 1;
+        s.text.clone_from(&data.text);
+        s.own = true;
+        let written = s.generation;
+        match s.write_result {
+            WriteResult::Partial => return Written::Partial,
+            WriteResult::Unknown => return Written::Unknown,
+            WriteResult::OwnerLost => s.own = false,
+            WriteResult::Superseded => {
+                s.generation += 1;
+                s.own = false;
+                s.text = "newer".into();
+            }
+            WriteResult::Complete => (),
+        }
+        Written::Complete(written)
+    }
+}
+
+// Host::start is a factory. Hand the test its own instance, even in parallel.
+thread_local! {
+    static STARTED: RefCell<Option<(Fake, Sink)>> = const { RefCell::new(None) };
+}
+
+impl Host for Fake {
+    fn start(sink: Sink) -> Result<Self, Fault> {
+        let host = Self::default();
+        host.focus.store(WINDOW, SeqCst);
+        host.released.store(true, SeqCst);
+        host.publish("before consent");
+        STARTED.replace(Some((host.clone(), sink)));
+        Ok(host)
+    }
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::new(self.clone())
+    }
+    fn bind(&mut self, _: Binding, _: Option<Key>) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn tray_available(&self) -> bool {
+        true
+    }
+    fn current_generation(&self) -> Option<u64> {
+        Some(self.state().generation)
+    }
+    fn send_available(&self) -> bool {
+        true
+    }
+    fn released(&self) -> bool {
+        self.released.load(SeqCst)
+    }
+    fn restore(&mut self, t: &Target) -> Result<(), Fault> {
+        self.state().restores += 1;
+        self.focused(t).then_some(()).ok_or(Fault::NoTarget)
+    }
+    fn focused(&self, t: &Target) -> bool {
+        self.focus.load(SeqCst) == t.token
+    }
+    fn focus_permit(&self, target: &Target) -> Permit {
+        let (focus, token) = (self.focus.clone(), target.token);
+        // A worker may run immediately at key-down. An already invalid grant
+        // must never become valid just because the trigger is later released.
+        let (ready, released) = (self.released(), self.released.clone());
+        Arc::new(move || ready && released.load(SeqCst) && focus.load(SeqCst) == token)
+    }
+    fn send(&mut self, t: &Target, generation: u64, permit: &Permit) -> Sent {
+        let mut s = self.state();
+        s.sends.push(generation);
+        if !(permit() && self.released() && self.focused(t) && s.generation == generation) {
+            return Sent::None;
+        }
+        s.reply.unwrap_or(Sent::Dispatched)
+    }
+}
+
+struct Rig {
+    app: Session<Fake>,
+    host: Fake,
+    notify: Sink,
+}
+
+impl Rig {
+    fn open(text: &str) -> Self {
+        let main = thread::current();
+        let app = Session::start(cpui::Waker::new(move || main.unpark()), None).unwrap();
+        let (host, notify) = STARTED.take().unwrap();
+        let mut r = Self { app, host, notify };
+        r.app.set_recording(Recording::On);
+        r.wait(|app| app.primed() && app.anchor_ready());
+        r.app.set_send(true);
+        r.wait(Session::primed);
+        r.app.set_binding(Binding::Direct, Some(Key::B)).unwrap();
+        assert_eq!(r.host.state().reads, 0);
+        r.host.publish(text);
+        (r.notify)(NativeEvent::Changed);
+        r.wait(|app| app.count() == 1);
+        r.app.dismiss();
+        r.app.open(r.host.invocation());
+        r
+    }
+
+    fn wait(&mut self, ready: impl Fn(&Session<Fake>) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            self.app.pump();
+            if ready(&self.app) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out on {:?}",
+                self.app.screen
+            );
+            thread::park_timeout(Duration::from_millis(20));
+        }
+    }
+    fn key(&self) -> ViewKey {
+        self.app.selected.ready().unwrap()
+    }
+    fn submit(&mut self, intent: Intent) {
+        self.app.submit(intent, self.key()).unwrap();
+    }
+    fn settled(&mut self) {
+        self.wait(|app| !app.busy());
+    }
+    fn conflict(&mut self) {
+        self.wait(|app| app.screen == Screen::Conflict && app.can_replace());
+        self.app.arm_replace();
+        assert_eq!(self.app.screen, Screen::ConfirmReplace);
+    }
+    fn no_commit(&self) {
+        let s = self.host.state();
+        assert!(s.writes.is_empty() && s.sends.is_empty());
+        assert_eq!(self.app.sent_count, 0);
+    }
+}
+
+#[test]
+fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.submit(Intent::Paste);
+    assert_eq!(r.app.submit(Intent::Paste, key), Err(Fault::Busy));
+    r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+    r.app.native_event(NativeEvent::Panel(r.host.invocation()));
+    r.settled();
+    assert!(!r.app.visible);
+    assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+    assert_eq!(r.app.sent_count, 1);
+    r.app.open(r.host.invocation());
+    assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Expired));
+    let s = r.host.state();
+    assert_eq!(s.reads, 1);
+    assert_eq!(s.restores, 1);
+    assert_eq!(s.writes, [(2, WriteMode::User)]);
+    assert_eq!(s.sends, [3]);
+}
+
+#[test]
+fn held_panel_confirmation_keeps_focus_until_release_and_spends_once() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    // Simulate repeated activation of the same focused keyboard button.
+    for _ in 0..32 {
+        r.app.pump();
+        assert!(r.app.visible && r.app.busy());
+        assert_eq!(r.app.submit(Intent::Paste, key), Err(Fault::Busy));
+        assert_eq!(r.host.state().restores, 0);
+        r.no_commit();
+    }
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert!(!r.app.visible);
+    assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+    assert!(r.app.submit(Intent::Paste, key).is_err());
+    r.app.open(r.host.invocation());
+    assert_eq!(r.app.submit(Intent::Paste, key), Err(Fault::Expired));
+    let s = r.host.state();
+    assert_eq!(s.restores, 1);
+    assert_eq!(s.writes, [(2, WriteMode::User)]);
+    assert_eq!(s.sends, [3]);
+}
+
+#[test]
+fn closing_while_confirmation_is_held_cancels_the_pending_return() {
+    let mut r = Rig::open("first");
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    r.app.native_event(NativeEvent::Hide);
+    assert!(!r.app.visible);
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert_eq!(r.host.state().restores, 0);
+    r.no_commit();
+}
+
+#[test]
+fn escape_while_held_retires_the_ticket_and_leaves_recording_active() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    assert!(r.app.cancel_panel_wait());
+    assert!(!r.app.cancel_panel_wait());
+    assert!(r.app.visible && !r.app.busy());
+    assert!(r.app.selected.ready().is_none() && !r.app.target_available());
+    r.host.released.store(true, SeqCst);
+    assert_eq!(r.app.submit(Intent::Paste, key), Err(Fault::Expired));
+    r.host.publish("next");
+    (r.notify)(NativeEvent::Changed);
+    r.wait(|app| app.count() == 2);
+    assert_eq!(r.host.state().restores, 0);
+    r.no_commit();
+}
+
+#[test]
+fn queued_escape_blocks_focus_return_even_after_the_confirm_key_is_up() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    r.host.released.store(true, SeqCst);
+    // A worker can wake the shell several times before the next UI pass.
+    for _ in 0..3 {
+        r.app.pump_with_escape(true);
+        assert!(r.app.visible && r.app.busy());
+        assert_eq!(r.host.state().restores, 0);
+        r.no_commit();
+    }
+    assert!(r.app.cancel_panel_wait());
+    r.app.pump_with_escape(false);
+    assert!(r.app.visible && !r.app.busy());
+    assert!(!r.app.target_available());
+    assert_eq!(r.app.submit(Intent::Paste, key), Err(Fault::Expired));
+    assert_eq!(r.host.state().restores, 0);
+    assert_eq!(r.app.stats().1, 0);
+    r.no_commit();
+}
+
+#[test]
+fn queued_escape_does_not_extend_the_panel_ticket_deadline() {
+    let mut r = Rig::open("first");
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    r.host.released.store(true, SeqCst);
+    // Use the real public deadline. Never pump with a cleared Escape flag
+    // or cancel from the test, even when the next UI frame never arrives.
+    let stop = Instant::now() + OP_LIMIT + Duration::from_secs(1);
+    loop {
+        r.app.pump_with_escape(true);
+        if !r.app.busy() {
+            break;
+        }
+        assert!(Instant::now() < stop, "pending Escape prevented expiry");
+        thread::park_timeout(Duration::from_millis(20));
+    }
+    assert_eq!(
+        r.app.message,
+        Some(Receipt::Rejected(Fault::Expired).summary())
+    );
+    assert!(r.app.visible && !r.app.target_available());
+    assert!(!r.app.cancel_panel_wait());
+    assert_eq!(r.host.state().restores, 0);
+    assert_eq!(r.app.stats().1, 0);
+    r.no_commit();
+}
+
+#[test]
+fn pending_escape_does_not_block_lock_and_history_revocation() {
+    let mut r = Rig::open("first");
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    r.host.released.store(true, SeqCst);
+    (r.notify)(NativeEvent::Lock);
+    r.app.pump_with_escape(true);
+    assert!(!r.app.busy() && !r.app.visible);
+    assert_eq!(r.app.count(), 0);
+    assert_eq!(r.host.state().restores, 0);
+    assert_eq!(r.app.stats().1, 0);
+    r.no_commit();
+}
+
+#[test]
+fn a_retired_target_cannot_recover_after_panel_confirmation() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    r.host.focus.store(WINDOW + 1, SeqCst);
+    r.app.pump();
+    assert_eq!(r.host.state().restores, 0);
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert!(r.host.state().restores <= 1);
+    r.host.focus.store(WINDOW, SeqCst);
+    r.app.pump();
+    assert!(r.app.submit(Intent::Paste, key).is_err());
+    r.no_commit();
+}
+
+#[test]
+fn completed_copy_button_cannot_be_reused_by_a_late_second_click() {
+    let mut r = Rig::open("first");
+    let key = r.key();
+    r.submit(Intent::Copy);
+    r.settled();
+    assert!(r.app.visible && r.app.selected.ready().is_none());
+    for _ in 0..2 {
+        assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Expired));
+        r.app.pump();
+    }
+    let s = r.host.state();
+    assert_eq!(s.restores, 0);
+    assert_eq!(s.writes, [(2, WriteMode::User)]);
+    assert!(s.sends.is_empty());
+}
+
+#[test]
+fn revoking_before_key_release_cannot_downgrade_paste_to_copy() {
+    let mut r = Rig::open("first");
+    r.host.released.store(false, SeqCst);
+    r.submit(Intent::Paste);
+    assert!(r.app.busy());
+    assert_eq!(r.host.state().restores, 0);
+    r.app.set_send(false);
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert_eq!(r.app.stats().1, 0);
+    assert_eq!(r.host.state().restores, 0);
+    r.no_commit();
+}
+
+#[test]
+fn pending_platform_work_rechecks_revocation_and_focus_before_commit() {
+    for revoke in [true, false] {
+        let mut r = Rig::open("first");
+        let (enter, entered) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        r.host.state().before_commit = Some((enter, resumed));
+        r.submit(Intent::Paste);
+        entered.recv_timeout(WAIT).unwrap();
+        if revoke {
+            r.app.set_send(false);
+        } else {
+            r.host.focus.store(WINDOW + 1, SeqCst);
+        }
+        resume.send(()).unwrap();
+        r.settled();
+        assert_eq!(r.app.stats().1, 1);
+        assert_eq!(r.app.last_receipt, Some(Receipt::Rejected(Fault::Expired)));
+        r.no_commit();
+    }
+}
+
+#[test]
+fn losing_focus_after_a_write_never_retries_restore_or_dispatch() {
+    let mut r = Rig::open("first");
+    r.submit(Intent::Paste);
+    // Hold the UI queue until the worker has performed the write.
+    let deadline = Instant::now() + WAIT;
+    while r.host.state().writes.is_empty() {
+        assert!(Instant::now() < deadline);
+        thread::park_timeout(Duration::from_millis(20));
+    }
+    r.host.focus.store(WINDOW + 1, SeqCst);
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::CopiedNotSent));
+    let s = r.host.state();
+    assert_eq!(s.restores, 1);
+    assert_eq!(s.writes.len(), 1);
+    assert!(s.sends.is_empty());
+    assert_eq!(r.app.sent_count, 0);
+}
+
+#[test]
+fn incomplete_or_unverifiable_writes_are_terminal() {
+    for (fault, expected) in [
+        (WriteResult::Partial, Receipt::Partial),
+        (WriteResult::Unknown, Receipt::Unknown),
+        (WriteResult::OwnerLost, Receipt::Unknown),
+        (WriteResult::Superseded, Receipt::Replaced),
+    ] {
+        let mut r = Rig::open("first");
+        r.host.state().write_result = fault;
+        r.submit(Intent::Paste);
+        r.settled();
+        assert_eq!(r.app.last_receipt, Some(expected));
+        assert_eq!(r.app.sent_count, 0);
+        let s = r.host.state();
+        assert_eq!(s.writes.len(), 1);
+        assert!(s.sends.is_empty());
+    }
+}
+
+#[test]
+fn zero_or_ambiguous_sends_do_not_emit_after_paste() {
+    for (reply, expected) in [
+        (Sent::None, Receipt::CopiedNotSent),
+        (Sent::Unknown, Receipt::SendUnknown),
+    ] {
+        let mut r = Rig::open("first");
+        r.host.state().reply = Some(reply);
+        r.submit(Intent::Paste);
+        r.settled();
+        assert_eq!(r.app.last_receipt, Some(expected));
+        assert_eq!(r.app.sent_count, 0);
+        let s = r.host.state();
+        assert_eq!(s.writes.len(), 1);
+        assert_eq!(s.sends, [3]);
+    }
+}
+
+#[test]
+fn replacement_consent_for_b_never_overwrites_c() {
+    let mut r = Rig::open("A");
+    r.host.publish("B");
+    r.submit(Intent::Copy);
+    r.conflict();
+    let old = r.key();
+    let c = r.host.publish("C");
+    r.submit(Intent::Replace);
+    r.conflict();
+    r.no_commit();
+    assert_eq!(r.host.state().text, "C");
+    assert_eq!(r.app.submit(Intent::Replace, old), Err(Fault::Expired));
+    r.submit(Intent::Replace);
+    r.settled();
+    let s = r.host.state();
+    assert_eq!(s.writes, [(c, WriteMode::ReplaceOld)]);
+    assert_eq!(s.text, "A");
+    assert!(s.sends.is_empty());
+}
+
+#[test]
+fn abandoning_a_confirmation_retires_its_button_identity() {
+    let mut r = Rig::open("A");
+    r.host.publish("B");
+    r.submit(Intent::Copy);
+    r.conflict();
+    let old = r.key();
+    r.app.cards();
+    assert!(!r.app.can_replace());
+    r.app.arm_replace();
+    assert_eq!(r.app.screen, Screen::Cards);
+    r.host.publish("C");
+    r.app.show_conflict();
+    r.conflict();
+    assert_eq!(r.app.submit(Intent::Replace, old), Err(Fault::Expired));
+    r.no_commit();
+}
+
+#[test]
+fn late_conflict_metadata_cannot_reanchor_the_original_panel() {
+    let mut r = Rig::open("A");
+    let row = r.key().entry;
+    r.host.publish("B");
+    // The inspector may complete, but do not let the UI consume its reply
+    // until the conflict has been abandoned and the row selected again.
+    r.app.show_conflict();
+    r.app.select(row);
+    r.app.cards();
+    r.wait(|app| app.count() == 2);
+    r.submit(Intent::Copy);
+    r.settled();
+    assert_eq!(r.app.screen, Screen::Conflict);
+    assert_eq!(r.host.state().text, "B");
+    r.no_commit();
+}
+
+#[test]
+fn refresh_rebinds_the_generation_and_requires_a_fresh_selection() {
+    let mut r = Rig::open("A");
+    let old = r.key();
+    let b = r.host.publish("B");
+    (r.notify)(NativeEvent::Changed);
+    r.wait(|app| app.count() == 2);
+    assert_eq!(r.key(), old);
+    r.app.refresh();
+    r.wait(Session::anchor_ready);
+    assert!(r.app.selected.ready().is_none());
+    r.app.select(old.entry);
+    assert_eq!(r.app.submit(Intent::Copy, old), Err(Fault::Expired));
+    r.submit(Intent::Copy);
+    r.settled();
+    let s = r.host.state();
+    assert_eq!(s.writes, [(b, WriteMode::User)]);
+    assert_eq!(s.text, "A");
+    assert!(s.sends.is_empty());
+}
+
+#[test]
+fn direct_without_a_target_or_while_visible_never_reads_a_body() {
+    let mut r = Rig::open("  A  ");
+    let mut inv = r.host.invocation();
+    r.app.native_event(NativeEvent::Direct(inv.clone()));
+    assert!(!r.app.busy());
+    r.app.dismiss();
+    inv.target = None;
+    r.app.native_event(NativeEvent::Direct(inv));
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::Rejected(Fault::NoTarget)));
+    assert_eq!(r.host.state().reads, 1);
+    r.no_commit();
+}
+
+#[test]
+fn direct_keydown_waits_for_release_before_issuing_a_worker_permit() {
+    let mut r = Rig::open("  A  ");
+    r.app.dismiss();
+    r.host.released.store(false, SeqCst);
+    r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+    assert!(r.app.busy());
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+    let s = r.host.state();
+    assert_eq!(s.reads, 2);
+    assert_eq!(s.writes, [(2, WriteMode::User)]);
+    assert_eq!(s.sends, [3]);
+}
+
+#[test]
+fn direct_cannot_follow_a_changed_foreground_while_keys_are_down() {
+    let mut r = Rig::open("  A  ");
+    r.app.dismiss();
+    r.host.released.store(false, SeqCst);
+    r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+    r.host.focus.store(WINDOW + 1, SeqCst);
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::Rejected(Fault::NoTarget)));
+    assert_eq!(r.host.state().reads, 1);
+    r.no_commit();
+}
+
+#[test]
+fn direct_only_skips_the_write_for_a_proven_unchanged_payload() {
+    for (text, writes, sent) in [("  A  ", 1, 3), ("A", 0, 2)] {
+        let mut r = Rig::open(text);
+        r.app.dismiss();
+        r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        r.settled();
+        assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+        let s = r.host.state();
+        assert_eq!(s.restores, 0);
+        assert_eq!(s.reads, 2);
+        assert_eq!(s.text, "A");
+        assert_eq!(s.writes.len(), writes);
+        assert_eq!(s.sends, [sent]);
+    }
+}

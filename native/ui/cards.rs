@@ -1,0 +1,895 @@
+use super::*;
+use cliploom::{model::Entry, platform::Origin};
+use cpui::CursorIcon;
+use std::time::Duration;
+
+impl Panel {
+    pub(super) fn deck(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        let compact = w < 850.;
+        let search_w = (w * 0.25).clamp(135., 260.);
+        let n = s.new_items();
+        let mut in_search = self.editing || ime;
+        let original = s.screen;
+        ui.row()
+            .w_fill()
+            .h(40)
+            .gap(if compact { 6 } else { 10 })
+            .items_center()
+            .children(|ui| {
+                if w > 680. {
+                    ui.image(logo()).size(34, 34);
+                }
+                let busy = s.busy();
+                let query = ui
+                    .text_input(&mut s.query)
+                    .placeholder(if s.demo {
+                        "搜索示例"
+                    } else {
+                        "搜索剪贴历史"
+                    })
+                    .icon(I::Search)
+                    .clearable()
+                    .w(search_w)
+                    .max_length(256)
+                    .aria_label("搜索文字或来源")
+                    .disabled(busy)
+                    .response();
+                self.editing = query.focused();
+                in_search |= self.editing;
+                if query.changed() {
+                    self.first = 0;
+                    s.apply_filter()
+                }
+                if !s.demo {
+                    self.field_intent(ui, s, &query, ime)
+                }
+                if !s.busy() {
+                    if ui.shortcut_pressed(Shortcut::command('f')) {
+                        ui.focus(&query);
+                        in_search = true;
+                    } else if query.submitted() && !ime {
+                        if !s.searching() && !s.matching().is_empty() {
+                            ui.clear_focus();
+                            s.move_selection(0);
+                            self.editing = false;
+                        } else {
+                            ui.focus(&query)
+                        }
+                        in_search = true;
+                    } else if !in_search
+                        && !ui.input().command
+                        && !ui.input().text.trim().is_empty()
+                    {
+                        // Already committed characters only. In-progress composition
+                        // is owned by the native editor, never interpreted as a command.
+                        let left = 256usize.saturating_sub(s.query.chars().count());
+                        s.query.extend(
+                            ui.input()
+                                .text
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(left),
+                        );
+                        let end = s.query.len();
+                        ui.select_text(&query, end..end);
+                        s.apply_filter();
+                        ui.focus(&query);
+                        in_search = true;
+                        self.first = 0;
+                    }
+                }
+                if s.demo {
+                    if w > 715. {
+                        chip(ui, "示例", TEAL, PALE)
+                    }
+                    if ui
+                        .button(if s.recording == Recording::Off {
+                            "返回首页"
+                        } else {
+                            "返回历史"
+                        })
+                        .ghost()
+                        .small()
+                        .icon(I::ArrowLeft)
+                        .clicked()
+                    {
+                        s.open(Invocation::default())
+                    }
+                } else {
+                    if w > 800. {
+                        chip(ui, "历史", WHITE, Color::hex(0x173f3b))
+                    }
+                    if n > 0 && w > 600. {
+                        if ui
+                            .button(format!("{n} 条新记录"))
+                            .small()
+                            .outline()
+                            .icon(I::Refresh)
+                            .disabled(s.busy())
+                            .clicked()
+                        {
+                            s.refresh();
+                            self.first = 0;
+                        }
+                    } else if icon_btn(ui, I::Refresh, "刷新并重新选择") {
+                        s.refresh();
+                        self.first = 0
+                    }
+                }
+                ui.row().w_fill().h(32).drag_window();
+                if !s.demo {
+                    let paused = s.recording == Recording::Paused;
+                    let (label, icon) = if paused {
+                        ("继续记录", I::Play)
+                    } else if !s.primed() {
+                        ("准备中", I::Hourglass)
+                    } else {
+                        ("正在记录", I::Pause)
+                    };
+                    let action = if paused {
+                        "从下一次复制继续记录"
+                    } else {
+                        "暂停记录"
+                    };
+                    let pause = ui
+                        .button(label)
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .aria_label(action)
+                        .tooltip(action);
+                    if (if w > 620. { pause } else { pause.icon_only() }).clicked() {
+                        s.toggle_pause()
+                    }
+                }
+                self.top_buttons(ui, s);
+            });
+        if original != s.screen || !s.visible {
+            return;
+        }
+        let margin = if compact { 26. } else { 38. };
+        let usable = w - margin;
+        let columns = ((usable + 12.) / 207.).floor().clamp(1., 5.) as usize;
+        let cw = ((usable + 12.) / columns as f32 - 12.).floor();
+        let count = s.matching().len();
+        let status = s
+            .selected
+            .entry()
+            .and_then(|active| s.matching().iter().position(|id| *id == active));
+        if let Some(i) = status {
+            if i < self.first {
+                self.first = i
+            }
+            if i >= self.first + columns {
+                self.first = i + 1 - columns
+            }
+        }
+        self.first = self.first.min(count.saturating_sub(columns));
+        if count == 0 {
+            self.empty(ui, s, n)
+        } else {
+            let mut picked = None;
+            ui.row().fill().gap(12).children(|ui| {
+                for (i, &id) in s
+                    .matching()
+                    .iter()
+                    .enumerate()
+                    .skip(self.first)
+                    .take(columns)
+                {
+                    if let Some(row) = s.row(id) {
+                        let on = s.selected.entry() == Some(id);
+                        let hit = ui.key(id, |ui| card(ui, row, cw, on, i + 1, s.demo));
+                        if hit {
+                            picked = Some(id)
+                        }
+                    }
+                }
+            });
+            if let Some(id) = picked {
+                ui.clear_focus();
+                self.editing = false;
+                s.select(id);
+            }
+        }
+        let enabled = s.selected.ready().is_some() && !s.busy();
+        let mut keyboard = !in_search && !s.busy() && ui.window_focused();
+        ui.row()
+            .w_fill()
+            .h(40)
+            .gap(if compact { 6 } else { 10 })
+            .items_center()
+            .children(|ui| {
+                let feedback = s.message.is_some() || s.capture_issue.is_some();
+                if count > 0 && w > 480. && (w > 745. || !feedback) {
+                    if ui
+                        .button("上一条")
+                        .aria_label("上一条")
+                        .tooltip("上一条")
+                        .icon(I::ChevronLeft)
+                        .icon_only()
+                        .small()
+                        .outline()
+                        .disabled(s.busy() || status == Some(0))
+                        .clicked()
+                    {
+                        s.move_selection(-1);
+                        ui.clear_focus()
+                    }
+                    hint(ui, format!("{} / {count}", status.map_or(0, |i| i + 1)));
+                    if ui
+                        .button("下一条")
+                        .aria_label("下一条")
+                        .tooltip("下一条")
+                        .icon(I::ChevronRight)
+                        .icon_only()
+                        .small()
+                        .outline()
+                        .disabled(s.busy() || status == Some(count - 1))
+                        .clicked()
+                    {
+                        s.move_selection(1);
+                        ui.clear_focus()
+                    }
+                    if w > 800. {
+                        ui.vertical_separator()
+                    }
+                }
+                if w > 745. || count == 0 || feedback {
+                    let (msg, color) = if let Some(m) = s.message {
+                        (m.to_string(), TEAL)
+                    } else if s.demo {
+                        ("示例操作不会读写系统剪贴板".into(), MUTED)
+                    } else if let Some(e) = s.capture_issue {
+                        (e.message().into(), WARN)
+                    } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
+                        ("请重新选择要使用的记录".into(), MUTED)
+                    } else if s.recording == Recording::Paused {
+                        ("记录已暂停".into(), WARN)
+                    } else if s.target_available() {
+                        ("纯文本 · 确认后返回原窗口".into(), INK)
+                    } else if !s.anchor_ready() {
+                        ("等待系统校验 · 可刷新重试".into(), WARN)
+                    } else {
+                        ("仅复制  ·  纯文本".into(), MUTED)
+                    };
+                    ui.text(msg)
+                        .w_fill()
+                        .truncate()
+                        .text_size(13)
+                        .text_color(color);
+                } else {
+                    ui.spacer()
+                }
+                if count > 0 {
+                    let preview = ui
+                        .button(if w >= 900. { "预览  Space" } else { "预览" })
+                        .icon(I::Eye)
+                        .outline()
+                        .disabled(!enabled)
+                        .response();
+                    keyboard &= !preview.focused();
+                    if preview.clicked() {
+                        s.screen = Screen::Preview
+                    }
+                    self.actions(ui, s, enabled, w)
+                }
+            });
+        if original != s.screen || !s.visible {
+            return;
+        }
+        if keyboard {
+            if ui.key_pressed(Key::Left) {
+                s.move_selection(-1)
+            } else if ui.key_pressed(Key::Right) {
+                s.move_selection(1)
+            } else if ui.key_pressed(Key::Space) && enabled {
+                s.screen = Screen::Preview
+            } else if ui.key_pressed(Key::Enter)
+                && enabled
+                && s.target_available()
+                && s.anchor_ready()
+            {
+                Self::submit(s, Intent::Paste)
+            }
+        }
+    }
+
+    fn field_intent(&mut self, ui: &mut Ui<'_>, s: &mut State, input: &cpui::Response, ime: bool) {
+        let Some(selection) = ui.text_selection(input).filter(|_| {
+            input.focused()
+                && ui.window_focused()
+                && !ime
+                && !input.submitted()
+                && !input.changed()
+                && s.screen == Screen::Cards
+        }) else {
+            s.cancel_field_paste();
+            self.field = None;
+            return;
+        };
+        let (anchor, caret) = (selection.anchor, selection.caret);
+        if ui.take_isolated_paste() {
+            self.field = None;
+            match s.request_field_paste() {
+                Ok(token) => {
+                    self.field = Some((token, anchor, caret));
+                    ui.request_repaint_after(cliploom::model::IO_LIMIT);
+                }
+                Err(_) => s.message = Some("只可粘贴当前已记录的纯文本"),
+            }
+        }
+        if let Some((token, a, c)) = self.field {
+            if (anchor, caret) != (a, c) || ui.input().pressed {
+                s.cancel_field_paste();
+                self.field = None
+            } else if let Some(text) = s.take_field_paste(token) {
+                let range = selection.range();
+                let remaining = 256usize.saturating_sub(
+                    s.query
+                        .chars()
+                        .count()
+                        .saturating_sub(s.query[range.clone()].chars().count()),
+                );
+                let value: String = text.chars().take(remaining).collect();
+                if !value.is_empty() {
+                    ui.replace_text(input, range, &value)
+                }
+                self.field = None
+            } else if !s.field_pending(token) {
+                self.field = None
+            }
+        }
+    }
+
+    fn empty(&mut self, ui: &mut Ui<'_>, s: &mut State, n: usize) {
+        let (icon, title, caption) = if s.searching() {
+            (I::Search, "正在搜索", "")
+        } else if n > 0 && s.query.is_empty() {
+            (
+                I::Inbox,
+                "有新的剪贴记录",
+                "刷新后选择一条记录，当前剪贴板不会改变。",
+            )
+        } else if !s.query.is_empty() {
+            (I::Search, "没有匹配的记录", "换个关键词，或清除搜索条件。")
+        } else if s.mask_reset_required() {
+            (
+                I::ShieldCheck,
+                "锁屏已清除遮盖词",
+                "点击继续，重新设置或明确停用遮盖。",
+            )
+        } else if s.recording == Recording::Paused {
+            (I::Pause, "记录已暂停", "继续后，只记录新复制的文字。")
+        } else if !s.primed() {
+            (I::Hourglass, "正在准备剪贴板", "不会读取开启记录前的内容。")
+        } else {
+            (
+                I::Clipboard,
+                "下一次复制的文字会出现在这里",
+                if s.can_hide() {
+                    "可先收起面板，在其他应用中复制文字后再呼出。"
+                } else {
+                    "请先在偏好设置中绑定面板快捷键。"
+                },
+            )
+        };
+        ui.column()
+            .fill()
+            .center()
+            .gap(10)
+            .bg(WHITE)
+            .border(1, STROKE)
+            .rounded(13)
+            .children(|ui| {
+                glyph(ui, icon, 27., TEAL);
+                ui.text(title).text_size(18).font_semibold();
+                hint(ui, caption);
+                if n > 0 && s.query.is_empty() {
+                    if ui
+                        .button(format!("显示 {n} 条新记录"))
+                        .primary()
+                        .small()
+                        .icon(I::Refresh)
+                        .clicked()
+                    {
+                        s.refresh()
+                    }
+                } else if !s.query.is_empty() {
+                    if ui.button("清除搜索").small().outline().clicked() {
+                        s.query.clear();
+                        s.apply_filter();
+                        ui.clear_focus()
+                    }
+                } else if !s.demo
+                    && ui
+                        .button("试用示例")
+                        .small()
+                        .outline()
+                        .icon(I::Layers)
+                        .clicked()
+                {
+                    s.show_demo()
+                }
+            });
+    }
+
+    fn actions(&mut self, ui: &mut Ui<'_>, s: &mut State, enabled: bool, w: f32) {
+        if s.demo {
+            if ui
+                .button("模拟复制")
+                .primary()
+                .icon(I::Copy)
+                .disabled(!enabled)
+                .clicked()
+            {
+                s.message = Some("模拟完成 · 未改动系统剪贴板")
+            }
+        } else {
+            // Never transfer a press, focus, or pending accessibility activation
+            // to another selection or a newly available permission.
+            let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
+            let paste = s.target_available();
+            ui.key((stamp, paste), |ui| {
+                let copy = ui
+                    .button(if w < 630. {
+                        "复制"
+                    } else {
+                        "复制纯文本"
+                    })
+                    .icon(I::Copy)
+                    .disabled(!enabled || !s.anchor_ready());
+                if (if paste {
+                    copy.outline()
+                } else {
+                    copy.primary()
+                })
+                .clicked()
+                {
+                    Self::submit(s, Intent::Copy)
+                }
+                if paste {
+                    let target = display_name(
+                        s.target_name().unwrap_or("原窗口"),
+                        if w > 860. { 20 } else { 10 },
+                    );
+                    let label = if w >= 780. {
+                        format!("粘贴到 {target}  Enter")
+                    } else {
+                        format!("粘贴到 {target}")
+                    };
+                    if ui
+                        .button(label)
+                        .primary()
+                        .icon(I::Clipboard)
+                        .tooltip(format!(
+                            "以纯文本粘贴到 {}",
+                            display_name(s.target_name().unwrap_or("原窗口"), 80)
+                        ))
+                        .disabled(!enabled || !s.anchor_ready())
+                        .clicked()
+                    {
+                        Self::submit(s, Intent::Paste)
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn preview(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        self.title(
+            ui,
+            s,
+            if s.demo {
+                "示例预览"
+            } else {
+                "纯文本预览"
+            },
+        );
+        if s.screen != Screen::Preview {
+            return;
+        }
+        let Some(row) = s.selected_row().cloned() else {
+            s.cards();
+            return;
+        };
+        let plain = &row.data.text;
+        let end = plain.floor_char_boundary(16384.min(plain.len()));
+        if end < plain.len() {
+            ui.text(format!(
+                "仅预览前 16 KiB · 操作使用全文（{} 字节）",
+                plain.len()
+            ))
+            .w_fill()
+            .text_size(13)
+            .text_color(WARN);
+        }
+        ui.scroll()
+            .fill()
+            .p(17)
+            .border(1, STROKE)
+            .rounded(12)
+            .bg(WHITE)
+            .children(|ui| {
+                ui.text(format!(
+                    "{}    ·    {}    ·    {} 字节",
+                    source(&row),
+                    age(&row),
+                    plain.len()
+                ))
+                .text_size(13)
+                .text_color(MUTED)
+                .w_fill()
+                .truncate();
+                ui.row().h(10);
+                ui.text(&plain[..end])
+                    .text_size(16)
+                    .line_height(24)
+                    .w_fill();
+            });
+        ui.row()
+            .w_fill()
+            .items_center()
+            .h(40)
+            .gap(12)
+            .children(|ui| {
+                let msg = if let Some(m) = s.message {
+                    m
+                } else if s.demo {
+                    "示例内容 · 不写入系统"
+                } else if row.protected {
+                    "已应用保护 · 仅纯文本"
+                } else {
+                    "仅纯文本"
+                };
+                ui.text(msg).w_fill().text_color(MUTED).truncate();
+                if ui.button("返回").outline().clicked() {
+                    self.escape(ui, s)
+                }
+                self.actions(ui, s, !s.busy(), w);
+            });
+        if s.screen == Screen::Preview
+            && !s.busy()
+            && ui.window_focused()
+            && ui.input().preedit.is_empty()
+        {
+            if ui.key_pressed(Key::Space) {
+                s.cards()
+            } else if ui.key_pressed(Key::Enter) && s.target_available() && s.anchor_ready() {
+                Self::submit(s, Intent::Paste)
+            }
+        }
+    }
+
+    pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let armed = s.screen == Screen::ConfirmReplace;
+        self.title(
+            ui,
+            s,
+            if armed {
+                "确认替换剪贴板"
+            } else {
+                "剪贴板已更新"
+            },
+        );
+        if !matches!(s.screen, Screen::Conflict | Screen::ConfirmReplace) {
+            return;
+        }
+        let can = s.can_replace();
+        if can {
+            ui.request_repaint_after(Duration::from_secs(1))
+        }
+        ui.column()
+            .fill()
+            .p(25)
+            .gap(14)
+            .bg(WHITE)
+            .border(1, STROKE)
+            .rounded(14)
+            .children(|ui| {
+                glyph(ui, I::Alert, 24., WARN);
+                ui.text(if armed {
+                    "用所选纯文本替换刚才复制的内容？"
+                } else {
+                    "已保留新内容，本次没有写入"
+                })
+                .font_bold()
+                .text_size(20);
+                ui.text(if armed {
+                    "只替换剪贴板，不会发送粘贴按键。若内容再次变化，会停止操作。"
+                } else {
+                    "刷新后可重新选择记录。只有能锁定并复核剪贴板时，才允许另行确认覆盖。"
+                })
+                .w_fill()
+                .text_color(MUTED);
+                if let Some(row) = s.selected_row() {
+                    ui.text(prefix(&row.data.text, 100))
+                        .w_fill()
+                        .truncate()
+                        .font_medium();
+                }
+            });
+        ui.row()
+            .w_fill()
+            .h(40)
+            .gap(12)
+            .items_center()
+            .children(|ui| {
+                if armed && !can {
+                    ui.text("确认已失效，请刷新").text_color(WARN);
+                }
+                if can {
+                    let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
+                    ui.key(stamp, |ui| {
+                        if armed {
+                            if ui
+                                .button("确认替换并复制")
+                                .danger()
+                                .disabled(s.busy())
+                                .clicked()
+                            {
+                                Self::submit(s, Intent::Replace)
+                            }
+                        } else if ui.button("仍要替换…").outline().clicked() {
+                            s.arm_replace()
+                        }
+                    });
+                }
+                ui.spacer();
+                if ui.button("刷新重选").outline().disabled(s.busy()).clicked() {
+                    s.refresh()
+                }
+                if ui
+                    .button("保留新内容")
+                    .primary()
+                    .disabled(s.busy())
+                    .clicked()
+                {
+                    self.hide(s)
+                }
+            });
+    }
+}
+
+fn prefix(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max.min(text.len()))]
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Link,
+    Json,
+    Color(Color),
+    Command,
+    Text,
+}
+
+fn classify(text: &str) -> (Kind, I, &'static str, Color) {
+    if text.starts_with("https://") || text.starts_with("http://") {
+        (Kind::Link, I::Globe, "链接", Color::hex(0x3569b0))
+    } else if text.starts_with('{') || text.starts_with('[') {
+        (Kind::Json, I::Braces, "代码片段", Color::hex(0x376c9d))
+    } else if let Some(code) = text.strip_prefix('#')
+        && code.len() == 6
+        && let Ok(n) = u32::from_str_radix(code, 16)
+    {
+        (
+            Kind::Color(Color::hex(n)),
+            I::Palette,
+            "颜色",
+            Color::hex(0x7051a4),
+        )
+    } else if text.starts_with("cargo ") || text.starts_with("git ") {
+        (Kind::Command, I::Terminal, "命令行", Color::hex(0x36584c))
+    } else {
+        (Kind::Text, I::FileText, "文本", Color::hex(0x976227))
+    }
+}
+fn display_name(name: &str, max: usize) -> String {
+    // Do not allow control or bidi override characters in an OS-supplied label.
+    let mut printable = name.chars().filter(|c| {
+        !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+    });
+    let mut label: String = printable.by_ref().take(max).collect();
+    if printable.next().is_some() {
+        label.push('…')
+    }
+    if label.trim().is_empty() {
+        "未知应用".to_string()
+    } else {
+        label
+    }
+}
+
+fn age(row: &Entry) -> String {
+    let age = row.seen.elapsed().as_secs();
+    if age < 60 {
+        "刚刚".into()
+    } else if age < 3600 {
+        format!("{} 分钟前", age / 60)
+    } else {
+        format!("{} 小时前", age / 3600)
+    }
+}
+fn source(row: &Entry) -> String {
+    match &row.origin {
+        Origin::Verified(s) => display_name(s, 32),
+        Origin::Inferred(s) => format!("推测 · {}", display_name(s, 24)),
+        Origin::Unknown => "来源未知".to_string(),
+    }
+}
+fn card(ui: &mut Ui<'_>, row: &Entry, width: f32, on: bool, index: usize, demo: bool) -> bool {
+    let text = prefix(&row.data.text, 512);
+    let (kind, icon, label, tint) = classify(text);
+    let ((), response) = ui
+        .column()
+        .w(width)
+        .h_fill()
+        .gap(11)
+        .p(13)
+        .bg(WHITE)
+        .rounded(13)
+        .border(if on { 2 } else { 1 }, if on { TEAL } else { STROKE })
+        .hover(|style| style.bg(Color::hex(0xfafdfe)))
+        .overflow_hidden()
+        .children_with_response(|ui| {
+            ui.row()
+                .w_fill()
+                .gap(8)
+                .items_center()
+                .h(25)
+                .children(|ui| {
+                    ui.row()
+                        .size(25, 25)
+                        .bg(tint)
+                        .center()
+                        .rounded(7)
+                        .children(|ui| glyph(ui, icon, 15., WHITE));
+                    ui.text(source(row))
+                        .w_fill()
+                        .text_size(13)
+                        .font_semibold()
+                        .truncate();
+                    if row.protected {
+                        glyph(ui, I::ShieldCheck, 16., TEAL)
+                    }
+                    if on {
+                        glyph(ui, I::Success, 18., TEAL)
+                    } else if demo {
+                        hint(ui, age(row))
+                    }
+                });
+            match kind {
+                Kind::Color(c) => {
+                    ui.column().fill().bg(c).rounded(9).p(12).children(|ui| {
+                        ui.spacer();
+                        ui.row().bg(WHITE).rounded(6).px(9).py(4).children(|ui| {
+                            ui.text(text)
+                                .text_size(17)
+                                .mono()
+                                .font_semibold()
+                                .text_color(INK);
+                        });
+                    });
+                }
+                Kind::Link => {
+                    let clean = text.split_once("://").map_or(text, |(_, v)| v);
+                    let idx = clean.find(['/', '?', '#']).unwrap_or(clean.len());
+                    ui.column().fill().gap(7).overflow_hidden().children(|ui| {
+                        ui.text(&clean[..idx])
+                            .w_fill()
+                            .truncate()
+                            .text_size(16)
+                            .font_bold();
+                        ui.text(&clean[idx..])
+                            .w_fill()
+                            .text_size(13)
+                            .line_height(20)
+                            .text_color(MUTED)
+                            .mono()
+                            .line_clamp(5);
+                    });
+                }
+                Kind::Json | Kind::Command => {
+                    ui.column()
+                        .fill()
+                        .bg(Color::hex(0xeff5f6))
+                        .p(9)
+                        .rounded(8)
+                        .overflow_hidden()
+                        .children(|ui| {
+                            ui.text(text)
+                                .w_fill()
+                                .mono()
+                                .line_clamp(6)
+                                .line_height(20)
+                                .text_size(13)
+                                .text_color(Color::hex(0x22506a));
+                        });
+                }
+                Kind::Text => {
+                    ui.column().fill().gap(8).overflow_hidden().children(|ui| {
+                        if let Some((first, rest)) = text.split_once('\n')
+                            && first.len() <= 60
+                            && !first.trim().is_empty()
+                        {
+                            ui.text(first).w_fill().truncate().font_bold().text_size(16);
+                            ui.text(rest)
+                                .w_fill()
+                                .line_height(22)
+                                .text_size(14)
+                                .text_color(MUTED)
+                                .line_clamp(5);
+                        } else {
+                            ui.text(text)
+                                .w_fill()
+                                .text_size(15)
+                                .line_height(23)
+                                .line_clamp(6);
+                        }
+                    });
+                }
+            }
+            ui.row()
+                .w_fill()
+                .h(22)
+                .items_center()
+                .gap(6)
+                .children(|ui| {
+                    hint(
+                        ui,
+                        if row.data.html.is_some() {
+                            "含富文本"
+                        } else {
+                            label
+                        },
+                    );
+                    ui.spacer();
+                    if demo {
+                        hint(ui, "示例")
+                    } else {
+                        hint(ui, age(row))
+                    }
+                    ui.row()
+                        .rounded(5)
+                        .px(6)
+                        .py(2)
+                        .bg(if on { PALE } else { WASH })
+                        .children(|ui| {
+                            ui.text(format!("{index:02}"))
+                                .text_size(12)
+                                .text_color(if on { TEAL } else { MUTED })
+                                .font_medium();
+                        });
+                });
+        });
+    if response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer)
+    }
+    response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn multibyte_displays_never_break_utf8() {
+        let text = "🗒 事务性写入".repeat(5000);
+        for n in 0..540 {
+            assert!(text.starts_with(prefix(&text, n)));
+            assert!(prefix(&text, n).len() <= n)
+        }
+    }
+    #[test]
+    fn app_label_cannot_hide_or_reverse_its_action() {
+        assert_eq!(display_name("A\nB\u{202e}cd", 5), "ABcd");
+        assert_eq!(display_name(" \n\r", 4), "未知应用");
+        assert_eq!(display_name("甲乙丙", 2), "甲乙…");
+    }
+    #[test]
+    fn color_does_not_accept_malformed_swatch() {
+        assert!(matches!(classify("#006D60").0, Kind::Color(_)));
+        assert!(matches!(classify("#ABCDEF-extra").0, Kind::Text));
+        assert!(matches!(classify("#非法").0, Kind::Text));
+    }
+}

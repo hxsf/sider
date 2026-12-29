@@ -1,0 +1,523 @@
+use super::*;
+use cliploom::{model::Policy, platform::Binding};
+
+#[derive(Default)]
+pub(super) struct Draft {
+    pub(super) tab: u8,
+    strict: bool,
+    excluded: String,
+    mask: String,
+    mask_enabled: bool,
+}
+impl From<&Policy> for Draft {
+    fn from(p: &Policy) -> Self {
+        Self {
+            strict: p.strict,
+            excluded: p.excluded.join(", "),
+            mask_enabled: p.mask.is_some(),
+            ..Default::default()
+        }
+    }
+}
+
+impl Draft {
+    pub(super) fn for_session(s: &State) -> Self {
+        let mut draft = Self::from(&s.policy);
+        if s.mask_reset_required() {
+            draft.tab = 1;
+            draft.mask_enabled = true;
+        }
+        draft
+    }
+    fn policy(&self, previous: &Policy) -> Option<Policy> {
+        let mask = if self.mask_enabled {
+            if self.mask.is_empty() {
+                Some(previous.mask.clone()?)
+            } else {
+                Some(self.mask.clone())
+            }
+        } else {
+            None
+        };
+        let excluded = self
+            .excluded
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        Some(Policy {
+            strict: self.strict,
+            excluded,
+            mask,
+        })
+    }
+}
+
+fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
+    let mut key = match which {
+        Binding::Panel => s.panel_key,
+        Binding::Direct => s.direct_key,
+    };
+    let options = [
+        None,
+        Some(Hotkey::V),
+        Some(Hotkey::B),
+        Some(Hotkey::K),
+        Some(Hotkey::J),
+        Some(Hotkey::H),
+        Some(Hotkey::Y),
+    ]
+    .map(|k| (k, chord(k)));
+    let label = if which == Binding::Panel {
+        "面板快捷键"
+    } else {
+        "直接增强快捷键"
+    };
+    if ui
+        .select(&mut key, &options)
+        .aria_label(label)
+        .w(205)
+        .small()
+        .disabled(!enabled)
+        .changed()
+    {
+        if which == Binding::Panel && key.is_none() && !s.tray() {
+            s.message = Some("当前桌面没有托盘入口，请保留面板快捷键");
+        } else {
+            s.message = Some(match s.set_binding(which, key) {
+                Ok(()) => "本次快捷键已更新",
+                Err(e) => e.message(),
+            })
+        }
+    }
+}
+
+fn pref_row(ui: &mut Ui<'_>, label: &str, text: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .h(52)
+        .gap(12)
+        .items_center()
+        .children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.text(label).text_size(15).font_semibold();
+                ui.text(text)
+                    .w_fill()
+                    .truncate()
+                    .text_size(13)
+                    .text_color(MUTED);
+            });
+            control(ui)
+        });
+}
+
+impl Panel {
+    pub(super) fn settings(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        self.title(ui, s, "偏好设置");
+        if s.screen != Screen::Settings {
+            return;
+        }
+        let narrow = w < 710.;
+        ui.row().fill().gap(14).children(|ui| {
+            ui.column()
+                .w(if narrow { 46 } else { 172 })
+                .h_fill()
+                .gap(7)
+                .children(|ui| {
+                    for (i, (icon, label)) in [
+                        (I::Keyboard, "快捷键与粘贴"),
+                        (I::ShieldCheck, "隐私与历史"),
+                        (I::Monitor, "系统能力"),
+                        (I::Cpu, "运行状态"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let b = ui.button(label).icon(icon).aria_label(label).w_fill();
+                        let b = if narrow {
+                            b.icon_only().tooltip(label)
+                        } else {
+                            b
+                        };
+                        let tab = i as u8;
+                        if (if self.prefs.tab == tab {
+                            b.primary()
+                        } else {
+                            b.ghost()
+                        })
+                        .clicked()
+                        {
+                            self.prefs.tab = tab;
+                            s.message = None;
+                            ui.clear_focus();
+                            self.editing = false;
+                        }
+                    }
+                    ui.spacer();
+                    if !narrow {
+                        hint(ui, "Cliploom  ·  M0")
+                    }
+                });
+            ui.scroll()
+                .fill()
+                .px(18)
+                .py(14)
+                .gap(10)
+                .rounded(14)
+                .border(1, STROKE)
+                .bg(WHITE)
+                .children(|ui| {
+                    ui.key(self.prefs.tab, |ui| match self.prefs.tab {
+                        0 => self.bindings(ui, s),
+                        1 => self.privacy(ui, s, w),
+                        2 => Self::capabilities(ui, s),
+                        _ => Self::diagnostics(ui, s),
+                    });
+                });
+        });
+        ui.row()
+            .w_fill()
+            .h(40)
+            .gap(12)
+            .items_center()
+            .children(|ui| {
+                let msg = s.message.unwrap_or(match self.prefs.tab {
+                    0 => "设置仅本次有效，系统粘贴快捷键保持原样。",
+                    1 => "应用保护设置会清空现有历史，从下一次复制生效。",
+                    2 => "当前页面每 2 秒复核发送权限。实际写入和发送前会再次检查。",
+                    _ => "计数仅保存在内存中，不包含剪贴板正文。",
+                });
+                ui.text(msg)
+                    .w_fill()
+                    .truncate()
+                    .text_size(13)
+                    .text_color(if s.message.is_some() { TEAL } else { MUTED });
+                if self.prefs.tab == 1 {
+                    let policy = self.prefs.policy(&s.policy);
+                    let can = policy
+                        .as_ref()
+                        .is_some_and(|p| p != &s.policy || s.mask_reset_required());
+                    if ui
+                        .button(if s.mask_reset_required() && !self.prefs.mask_enabled {
+                            "确认停用遮盖"
+                        } else if s.count() > 0 {
+                            "应用并清空历史"
+                        } else {
+                            "应用保护"
+                        })
+                        .primary()
+                        .disabled(!can)
+                        .clicked()
+                        && let Some(p) = policy
+                    {
+                        s.set_policy(p);
+                    }
+                } else if ui.button("完成").primary().w(94).clicked() {
+                    s.open(Invocation::default())
+                }
+            });
+    }
+    fn bindings(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let capable = s.has_platform() && !cfg!(target_os = "linux");
+        let active = s.recording == Recording::On;
+        pref_row(
+            ui,
+            "呼出或收起面板",
+            "选择一组独立按键。冲突时保留原设置。",
+            |ui| bind(ui, s, Binding::Panel, s.has_platform()),
+        );
+        line(ui);
+        let mut send = s.send_enabled;
+        let why = if !capable {
+            "此桌面仅支持复制。"
+        } else if !active {
+            "先开启本次记录，再单独授权发送按键。"
+        } else if send && !s.can_send() {
+            "系统权限或目标检测暂不可用，仅支持复制。"
+        } else {
+            "从目标窗口呼出面板，确认后发出一次粘贴请求。"
+        };
+        pref_row(ui, "向原窗口粘贴", why, |ui| {
+            let disabled = !capable || !active && !send;
+            if ui
+                .checkbox(&mut send, "允许发送按键")
+                .disabled(disabled)
+                .changed()
+            {
+                s.set_send(send)
+            }
+        });
+        line(ui);
+        pref_row(
+            ui,
+            "直接增强",
+            "去除首尾空白后粘贴纯文本。原样格式无法核实时停止。",
+            |ui| {
+                bind(
+                    ui,
+                    s,
+                    Binding::Direct,
+                    capable && active && s.send_enabled && s.can_send(),
+                )
+            },
+        );
+    }
+    fn privacy(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        let p = &mut self.prefs;
+        if s.mask_reset_required() {
+            ui.text("锁屏已清除遮盖词。请重新输入，或取消勾选并确认停用。")
+                .w_fill()
+                .text_color(WARN)
+                .text_size(14);
+        }
+        let width = (w * 0.28).clamp(145., 300.);
+        self.editing = false;
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            ui.checkbox(
+                &mut p.strict,
+                if w > 800. {
+                    "只采集来源已核实的内容"
+                } else {
+                    "严格模式 · 此平台将跳过所有记录"
+                },
+            );
+            if w > 800. {
+                hint(ui, "当前平台无法核实来源，严格模式会跳过所有记录。")
+            }
+        });
+        pref_row(
+            ui,
+            "排除应用",
+            "未知来源无法排除。按名称包含匹配，逗号分隔。",
+            |ui| {
+                let field = ui
+                    .text_input(&mut p.excluded)
+                    .aria_label("排除应用")
+                    .max_length(256)
+                    .w(width)
+                    .placeholder("例如 KeePass, 1Password")
+                    .response();
+                self.editing |= field.focused()
+            },
+        );
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.checkbox(&mut p.mask_enabled, "遮盖指定文字");
+            ui.spacer();
+            let field = ui
+                .text_input(&mut p.mask)
+                .password()
+                .w(width)
+                .aria_label("要遮盖的文字")
+                .max_length(128)
+                .disabled(!p.mask_enabled)
+                .placeholder(if s.policy.mask.is_some() {
+                    "留空沿用原规则"
+                } else {
+                    "按原样匹配并替换为 •••"
+                })
+                .response();
+            self.editing |= field.focused()
+        });
+        line(ui);
+        ui.row().w_fill().gap(10).items_center().children(|ui| {
+            hint(ui, format!("内存历史  {} / 24", s.count()));
+            ui.spacer();
+            if ui
+                .button("清理记录…")
+                .icon(I::Trash)
+                .small()
+                .outline()
+                .disabled(s.recording == Recording::Off)
+                .clicked()
+            {
+                s.screen = Screen::Clear
+            }
+        });
+    }
+    fn capabilities(ui: &mut Ui<'_>, s: &State) {
+        use cliploom::platform::Fault;
+        ui.request_repaint_after(std::time::Duration::from_secs(2));
+        let recording = match s.recording {
+            _ if !s.has_platform() => "当前桌面不可用 · 仅可试用示例",
+            _ if s.mask_reset_required() => "请先重新设置或明确停用遮盖",
+            Recording::Off => "尚未授权 · 从首页开启",
+            Recording::Paused if s.capture_issue == Some(Fault::ReadDenied) => {
+                "系统拒绝读取 · 在系统设置中允许后继续"
+            }
+            Recording::Paused if s.capture_issue == Some(Fault::ReadStalled) => {
+                "上次读取超时 · 检查来源后手动继续"
+            }
+            Recording::Paused => "已暂停 · 从历史页继续",
+            Recording::On if !s.primed() => "正在建立基线 · 暂不读取旧内容",
+            Recording::On if s.capture_issue == Some(Fault::Busy) => "读取延迟 · 仍可搜索或暂停",
+            Recording::On => "记录新复制的文字与可用格式",
+        };
+        let source = if !s.has_platform() {
+            "当前桌面不可用"
+        } else if cfg!(target_os = "linux") {
+            "X11 无可靠来源 · 标为未知"
+        } else if cfg!(target_os = "macos") {
+            "前台应用仅供推测 · 无法核实则标为未知"
+        } else {
+            "剪贴板所有者仅供推测 · 无法核实则标为未知"
+        };
+        let sender = if !s.has_platform() {
+            "当前桌面不可用"
+        } else if cfg!(target_os = "linux") {
+            "X11 仅支持手动复制"
+        } else if !s.send_enabled {
+            "尚未开启 · 在快捷键与粘贴中单独开启"
+        } else if !s.can_send() {
+            "系统限制 · 检查权限、会话和目标窗口"
+        } else {
+            "已开启 · 逐次核实窗口、焦点和松键状态"
+        };
+        let writer = if !s.has_platform() {
+            "当前桌面不可用"
+        } else if cfg!(target_os = "windows") {
+            "手动复制 · 冲突时可复核并再次确认"
+        } else {
+            "手动复制 · 冲突时保留新内容并要求重新选择"
+        };
+        for (title, value) in [
+            ("监听与读取", recording.into()),
+            ("来源识别", source.into()),
+            ("面板快捷键", chord(s.panel_key)),
+            ("直接增强", chord(s.direct_key)),
+            ("写入", writer.into()),
+            ("目标与发送", sender.into()),
+        ] {
+            ui.row()
+                .w_fill()
+                .h(25)
+                .items_center()
+                .gap(12)
+                .children(|ui| {
+                    ui.text(title).w(112).font_semibold();
+                    ui.text(value).w_fill().truncate().text_color(MUTED);
+                });
+        }
+    }
+    fn diagnostics(ui: &mut Ui<'_>, s: &State) {
+        let a = cpui::isolation_stats();
+        let (r, w, m) = s.stats();
+        let os = if cfg!(target_os = "macos") {
+            "macOS"
+        } else if cfg!(target_os = "windows") {
+            "Windows"
+        } else {
+            "Linux · X11 实验适配"
+        };
+        let status = if !s.has_platform() {
+            "不可用"
+        } else if s.tray() {
+            "已连接 · 托盘可用"
+        } else {
+            "已连接 · 无托盘"
+        };
+        for (key, value) in [
+            ("桌面环境", format!("{os}    /    {status}")),
+            (
+                "剪贴板适配层",
+                format!("正文读取请求 {r} 次    写入请求 {w} 次    队列丢弃 {m} 次"),
+            ),
+            (
+                "界面隔离",
+                format!(
+                    "已拦截读取 {} 次    写入 {} 次",
+                    a.blocked_reads, a.blocked_writes
+                ),
+            ),
+            (
+                "界面实际访问",
+                format!(
+                    "读取 {} 次    写入 {} 次    复位 {} 次",
+                    a.system_reads, a.system_writes, a.resets
+                ),
+            ),
+            (
+                "粘贴请求",
+                format!("已发出 {} 次    接收方结果需另行核对", s.sent_count),
+            ),
+        ] {
+            ui.row()
+                .w_fill()
+                .h(30)
+                .items_center()
+                .gap(12)
+                .children(|ui| {
+                    ui.text(key).w(125).font_semibold();
+                    ui.text(value).w_fill().truncate().text_color(MUTED);
+                });
+        }
+    }
+    pub(super) fn clear_history(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        self.title(ui, s, "清理记录");
+        ui.column()
+            .fill()
+            .center()
+            .bg(WHITE)
+            .rounded(14)
+            .gap(12)
+            .border(1, STROKE)
+            .children(|ui| {
+                glyph(ui, I::Trash, 25., DANGER);
+                ui.text(format!("清空本次的 {} 条记录？", s.count()))
+                    .text_size(20)
+                    .font_semibold();
+                hint(ui, "本操作无法撤销。系统剪贴板保持不变。");
+            });
+        ui.row()
+            .w_fill()
+            .items_center()
+            .gap(10)
+            .h(40)
+            .children(|ui| {
+                if ui.button("取消").outline().clicked() {
+                    s.show_settings()
+                }
+                ui.spacer();
+                if ui
+                    .button("只清空历史")
+                    .outline()
+                    .disabled(s.count() == 0)
+                    .clicked()
+                {
+                    s.clear()
+                }
+                if ui.button("停止记录并清空").danger().clicked() {
+                    s.set_recording(Recording::Off)
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn policy_edits_preserve_unshown_literal_until_explicitly_disabled() {
+        let p = Policy {
+            strict: true,
+            excluded: vec!["App".into()],
+            mask: Some("private".into()),
+        };
+        let mut d = Draft::from(&p);
+        assert!(d.mask.is_empty());
+        assert!(d.policy(&p) == Some(p.clone()));
+        d.mask_enabled = false;
+        d.excluded = " New， Other, ".into();
+        let new = d.policy(&p).unwrap();
+        assert!(new.mask.is_none());
+        assert_eq!(new.excluded, ["New", "Other"]);
+        assert!(
+            Draft {
+                mask_enabled: true,
+                ..Draft::default()
+            }
+            .policy(&Policy::default())
+            .is_none()
+        );
+    }
+}

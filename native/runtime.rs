@@ -1,0 +1,633 @@
+//! Bounded worker lanes. New work never waits for an unresponsive clipboard
+//! owner, spare queue capacity, or the UI thread.
+use crate::{engine::*, instance::Instance, model::*, platform::*};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub struct Stats {
+    pub reads: AtomicUsize,
+    pub writes: AtomicUsize,
+    pub missed: AtomicUsize,
+    pub searches: AtomicUsize,
+}
+struct Counted {
+    board: Arc<dyn Clipboard>,
+    stats: Arc<Stats>,
+}
+impl Clipboard for Counted {
+    fn metadata(&self) -> Result<Meta, Fault> {
+        self.board.metadata()
+    }
+    fn capture_metadata(&self) -> Result<Meta, Fault> {
+        self.board.capture_metadata()
+    }
+    fn can_replace(&self) -> bool {
+        self.board.can_replace()
+    }
+    fn read(&self, meta: &Meta, permit: &Permit) -> Result<Payload, Fault> {
+        if !permit() {
+            return Err(Fault::Expired);
+        }
+        self.stats.reads.fetch_add(1, Ordering::Relaxed);
+        self.board.read(meta, permit)
+    }
+    fn write(&self, expected: u64, data: &Payload, mode: WriteMode, permit: &Permit) -> Written {
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        self.stats.writes.fetch_add(1, Ordering::Relaxed);
+        self.board.write(expected, data, mode, permit)
+    }
+}
+
+pub enum Message {
+    Observed(Lease, Result<Observation, Fault>),
+    ReadDenied(Lease),
+    ReadStalled(Lease),
+    Metadata(u64, Result<u64, Fault>),
+    FieldProof(u64, Result<Meta, Fault>),
+    Direct(u64, Result<Option<Payload>, Fault>),
+    Wrote(u64, Verified),
+    Results(u64, Vec<u64>),
+    Slow,
+}
+
+#[derive(Clone)]
+pub struct Signals {
+    pub epoch: Epoch,
+    pub wake: cpui::Waker,
+    pub native: Sink,
+    poll: SyncSender<ReadCommand>,
+    pending: Arc<AtomicBool>,
+}
+/// Short critical section: the OS callback never waits for queue capacity.
+/// A stop/lock invalidates all previous UI invocations, including a queued
+/// activation arriving while the UI is busy. Unlock cannot erase that lock.
+#[derive(Clone, Default)]
+pub struct NativeInbox(Arc<Mutex<VecDeque<NativeEvent>>>, Arc<std::sync::Condvar>);
+fn control(ev: &NativeEvent) -> bool {
+    matches!(
+        ev,
+        NativeEvent::Lock
+            | NativeEvent::Unlock
+            | NativeEvent::Quit
+            | NativeEvent::TogglePause
+            | NativeEvent::Hide
+    )
+}
+impl NativeInbox {
+    fn push(&self, ev: NativeEvent, epoch: &Epoch) -> bool {
+        let mut q = self.0.lock().unwrap();
+        if matches!(q.front(), Some(NativeEvent::Quit)) {
+            return false;
+        }
+        match ev {
+            NativeEvent::Quit | NativeEvent::Lock => {
+                epoch.revoke();
+                q.retain(|e| matches!(e, NativeEvent::TogglePause));
+                if matches!(ev, NativeEvent::Quit) {
+                    q.clear()
+                }
+            }
+            NativeEvent::Unlock => {
+                if q.iter().any(|e| matches!(e, NativeEvent::Unlock)) {
+                    return false;
+                }
+                q.retain(control);
+            }
+            NativeEvent::TogglePause => {
+                if q.iter().any(|e| matches!(e, NativeEvent::TogglePause)) {
+                    return false;
+                }
+                epoch.revoke();
+                q.retain(control);
+            }
+            NativeEvent::Hide => {
+                // Discard any earlier activations, even when the inbox was full.
+                // A later Show may follow this reset, but must never erase it.
+                q.retain(|e| control(e) && !matches!(e, NativeEvent::Hide));
+            }
+            _ if q.len() >= 4
+                || q.iter()
+                    .any(|e| control(e) && !matches!(e, NativeEvent::Hide)) =>
+            {
+                return false;
+            }
+            _ => (),
+        }
+        q.push_back(ev);
+        self.1.notify_one();
+        true
+    }
+    pub fn try_recv(&self) -> Result<NativeEvent, mpsc::TryRecvError> {
+        self.0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(mpsc::TryRecvError::Empty)
+    }
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<NativeEvent, mpsc::RecvTimeoutError> {
+        let q = self.0.lock().unwrap();
+        let (mut ready, _) = self
+            .1
+            .wait_timeout_while(q, timeout, |events| events.is_empty())
+            .unwrap();
+        ready.pop_front().ok_or(mpsc::RecvTimeoutError::Timeout)
+    }
+    pub fn pending_control(&self) -> bool {
+        self.0.lock().unwrap().front().is_some_and(control)
+    }
+}
+fn schedule_poll(tx: &SyncSender<ReadCommand>, pending: &AtomicBool) {
+    if !pending.swap(true, Ordering::AcqRel) && tx.try_send(ReadCommand::Poll).is_err() {
+        pending.store(false, Ordering::Release);
+    }
+}
+pub struct Events {
+    pub native: NativeInbox,
+    pub signals: Signals,
+    reader: Receiver<ReadCommand>,
+}
+
+impl Events {
+    pub fn new(wake: cpui::Waker) -> Self {
+        let native = NativeInbox::default();
+        let pending = Arc::new(AtomicBool::new(false));
+        let (poll, reader) = mpsc::sync_channel(4);
+        let epoch = Epoch::default();
+        let sink = {
+            let tx = native.clone();
+            let pending = pending.clone();
+            let (epoch, wake, poll) = (epoch.clone(), wake.clone(), poll.clone());
+            Arc::new(move |ev| {
+                // Never queue a storm of duplicate clipboard notifications on the UI.
+                if matches!(ev, NativeEvent::Changed) {
+                    schedule_poll(&poll, &pending);
+                    return;
+                }
+                if tx.push(ev, &epoch) {
+                    wake.wake()
+                }
+            })
+        };
+        Self {
+            native,
+            reader,
+            signals: Signals {
+                epoch,
+                wake,
+                native: sink,
+                poll,
+                pending,
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Watch {
+    pub policy: Policy,
+    pub lease: Lease,
+}
+#[derive(Default)]
+struct Config {
+    revision: u64,
+    active: Option<Watch>,
+}
+pub enum ReadCommand {
+    Poll,
+    Inspect(u64, Lease),
+    CheckField(u64, Lease),
+    Direct(u64, u64, Policy, Permit),
+}
+struct IoOrder {
+    id: u64,
+    generation: u64,
+    intent: Intent,
+    permit: Permit,
+    data: Option<Arc<Payload>>,
+}
+
+struct Query {
+    token: u64,
+    text: String,
+    rows: Vec<Arc<Entry>>,
+}
+pub struct Workers {
+    pub events: NativeInbox,
+    pub messages: Receiver<Message>,
+    pub signals: Signals,
+    pub stats: Arc<Stats>,
+    pub replace: bool,
+    writer: SyncSender<IoOrder>,
+    watch: Arc<Mutex<Config>>,
+    search: Arc<Mutex<Option<Query>>>,
+    query_number: Arc<AtomicU64>,
+    query_wake: SyncSender<()>,
+    fast: Arc<AtomicBool>,
+    clock: thread::Thread,
+    stop: Arc<AtomicBool>,
+}
+#[derive(Clone)]
+struct Results {
+    channel: SyncSender<Message>,
+    wake: cpui::Waker,
+    stats: Arc<Stats>,
+}
+impl Results {
+    fn post(&self, msg: Message) {
+        // Only worker threads can wait here. Control events have their own lane.
+        if self.channel.send(msg).is_ok() {
+            self.wake.wake()
+        }
+    }
+    fn sample(&self, msg: Message) {
+        match self.channel.try_send(msg) {
+            Ok(()) => self.wake.wake(),
+            Err(TrySendError::Full(_)) => {
+                self.stats.missed.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => (),
+        }
+    }
+}
+impl Workers {
+    pub fn spawn(
+        board: Arc<dyn Clipboard>,
+        events: Events,
+        instance: Option<Instance>,
+    ) -> std::io::Result<Self> {
+        let Events {
+            native,
+            signals,
+            reader,
+        } = events;
+        let (tx, messages) = mpsc::sync_channel(8);
+        let (writer, orders) = mpsc::sync_channel::<IoOrder>(1);
+        let (query_wake, query_rx) = mpsc::sync_channel::<()>(1);
+        let stats = Arc::new(Stats::default());
+        let board: Arc<dyn Clipboard> = Arc::new(Counted {
+            board,
+            stats: stats.clone(),
+        });
+        let results = Results {
+            channel: tx,
+            wake: signals.wake.clone(),
+            stats: stats.clone(),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let watch = Arc::new(Mutex::new(Config::default()));
+        let start_read = Arc::new(ReadTimer::default());
+        let search = Arc::new(Mutex::new(None::<Query>));
+        let query_number = Arc::new(AtomicU64::new(0));
+        let fast = Arc::new(AtomicBool::new(false));
+
+        {
+            let pending = signals.pending.clone();
+            let stop = stop.clone();
+            let (board, out, config, busy) = (
+                board.clone(),
+                results.clone(),
+                watch.clone(),
+                start_read.clone(),
+            );
+            thread::Builder::new()
+                .name("clip-read".into())
+                .spawn(move || {
+                    read_loop(
+                        board.as_ref(),
+                        &reader,
+                        &config,
+                        &out,
+                        &busy,
+                        &pending,
+                        &stop,
+                    )
+                })?;
+        }
+        {
+            let (board, out) = (board.clone(), results.clone());
+            thread::Builder::new()
+                .name("clip-write".into())
+                .spawn(move || {
+                    for cmd in orders {
+                        let state = execute_io(
+                            &*board,
+                            cmd.generation,
+                            cmd.intent,
+                            cmd.data.as_deref(),
+                            &cmd.permit,
+                        );
+                        out.post(Message::Wrote(cmd.id, state));
+                    }
+                })?;
+        }
+        {
+            let (pending, out, latest) = (search.clone(), results.clone(), query_number.clone());
+            thread::Builder::new()
+                .name("clip-compute".into())
+                .spawn(move || {
+                    while query_rx.recv().is_ok() {
+                        let Some(q) = pending.lock().unwrap().take() else {
+                            continue;
+                        };
+                        let needle = q.text.to_lowercase();
+                        let mut ids = Vec::new();
+                        for row in &q.rows {
+                            if latest.load(Ordering::Acquire) != q.token {
+                                break;
+                            }
+                            let name = match &row.origin {
+                                Origin::Inferred(s) | Origin::Verified(s) => s.as_str(),
+                                _ => "",
+                            };
+                            if name.to_lowercase().contains(&needle)
+                                || row.data.text.to_lowercase().contains(&needle)
+                            {
+                                ids.push(row.id)
+                            }
+                        }
+                        if latest.load(Ordering::Acquire) == q.token {
+                            let token = q.token;
+                            drop(q);
+                            drop(needle);
+                            out.stats.searches.fetch_add(1, Ordering::Relaxed);
+                            out.post(Message::Results(token, ids))
+                        }
+                    }
+                })?;
+        }
+        // A clock, not an animation loop. A hidden idle window is never woken
+        // just to poll the clipboard or check a second-instance activation.
+        let clock = {
+            let (stop, fast, sink, wake) = (
+                stop.clone(),
+                fast.clone(),
+                signals.native.clone(),
+                signals.wake.clone(),
+            );
+            thread::Builder::new()
+                .name("clip-control".into())
+                .spawn(move || {
+                    let mut check_at = Instant::now();
+                    while !stop.load(Ordering::Acquire) {
+                        if Instant::now() >= check_at {
+                            if instance.as_ref().is_some_and(Instance::activation) {
+                                sink(NativeEvent::Show)
+                            }
+                            start_read.check(&results, false);
+                            check_at = Instant::now() + Duration::from_millis(500);
+                        }
+                        let spin = fast.load(Ordering::Acquire);
+                        if spin {
+                            wake.wake()
+                        }
+                        thread::park_timeout(if spin {
+                            Duration::from_millis(10)
+                        } else {
+                            Duration::from_millis(500)
+                        });
+                    }
+                })?
+                .thread()
+                .clone()
+        };
+        Ok(Self {
+            events: native,
+            messages,
+            signals,
+            writer,
+            watch,
+            search,
+            query_wake,
+            query_number,
+            stats,
+            clock,
+            stop,
+            fast,
+            replace: board.can_replace(),
+        })
+    }
+    pub fn pace(&self, active: bool) {
+        if self.fast.swap(active, Ordering::AcqRel) != active {
+            self.clock.unpark()
+        }
+    }
+    pub fn configure(&self, active: Option<Watch>) {
+        {
+            let mut config = self.watch.lock().unwrap();
+            config.revision = config.revision.wrapping_add(1);
+            config.active = active;
+        }
+        schedule_poll(&self.signals.poll, &self.signals.pending);
+    }
+    pub fn read(&self, cmd: ReadCommand) -> Result<(), Fault> {
+        self.signals.poll.try_send(cmd).map_err(|_| Fault::Busy)
+    }
+    pub fn write(
+        &self,
+        ticket: &Ticket,
+        data: Option<Arc<Payload>>,
+        permit: Permit,
+    ) -> Result<(), Fault> {
+        self.writer
+            .try_send(IoOrder {
+                id: ticket.id,
+                generation: ticket.generation,
+                intent: ticket.intent,
+                permit,
+                data,
+            })
+            .map_err(|_| Fault::Busy)
+    }
+    pub fn search(&self, text: String, rows: Vec<Arc<Entry>>) -> u64 {
+        let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.search.lock().unwrap() = Some(Query { token, text, rows });
+        let _ = self.query_wake.try_send(());
+        token
+    }
+    pub fn cancel_search(&self) {
+        self.query_number.fetch_add(1, Ordering::AcqRel);
+        *self.search.lock().unwrap() = None;
+    }
+}
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.signals.epoch.revoke();
+        self.stop.store(true, Ordering::Release);
+        self.configure(None);
+        self.cancel_search();
+        self.clock.unpark();
+    }
+}
+
+/// One slot for the single reader. Time only the provider transaction, never
+/// time spent waiting on a result queue. The clock handles a hung call, while
+/// the reader also checks the deadline before publishing a late return.
+#[derive(Default)]
+struct ReadTimer(Mutex<Option<(Instant, Option<Lease>)>>);
+
+impl ReadTimer {
+    fn measure<T>(&self, out: &Results, active: Option<&Watch>, read: impl FnOnce() -> T) -> T {
+        *self.0.lock().unwrap() = Some((Instant::now(), active.map(|a| a.lease.clone())));
+        let value = read();
+        self.check(out, true);
+        value
+    }
+    fn check(&self, out: &Results, completed: bool) {
+        let message = {
+            let mut slot = self.0.lock().unwrap();
+            if slot
+                .as_ref()
+                .is_some_and(|(start, _)| start.elapsed() >= IO_LIMIT)
+            {
+                // Invalidate before letting the reader publish. A completion,
+                // a second timer tick and a replacement lease cannot re-arm it.
+                match slot.take().unwrap().1 {
+                    Some(lease) => lease
+                        .revoke_current(Fault::ReadStalled)
+                        .map(Message::ReadStalled),
+                    None => Some(Message::Slow),
+                }
+            } else {
+                if completed {
+                    *slot = None
+                }
+                None
+            }
+        };
+        if let Some(m) = message {
+            if matches!(m, Message::Slow) {
+                out.sample(m)
+            } else {
+                out.post(m)
+            }
+        }
+    }
+}
+
+// Native providers can return a timeout before the watchdog ticks. Both
+// paths retire the same lease. Exactly one can publish the pause notice.
+fn retire_read(out: &Results, lease: &Lease, fault: Option<Fault>) {
+    let Some(fault) = fault else { return };
+    let message = match fault {
+        Fault::ReadDenied => Message::ReadDenied,
+        Fault::ReadStalled => Message::ReadStalled,
+        _ => return,
+    };
+    if let Some(token) = lease.revoke_current(fault) {
+        out.post(message(token))
+    }
+}
+
+fn read_loop(
+    board: &dyn Clipboard,
+    reader: &Receiver<ReadCommand>,
+    config: &Mutex<Config>,
+    out: &Results,
+    busy: &ReadTimer,
+    pending: &AtomicBool,
+    stop: &AtomicBool,
+) {
+    let mut revision = 0;
+    let mut active: Option<Watch> = None;
+    let mut monitor = Monitor::default();
+    let mut last_failure = None;
+    loop {
+        let cmd = if active.is_some() {
+            match reader.recv_timeout(Duration::from_millis(350)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => ReadCommand::Poll,
+                Ok(c) => c,
+            }
+        } else {
+            match reader.recv() {
+                Ok(c) => c,
+                Err(_) => return,
+            }
+        };
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        if matches!(cmd, ReadCommand::Poll) {
+            pending.store(false, Ordering::Release)
+        }
+        {
+            let cfg = config.lock().unwrap();
+            if cfg.revision != revision || active.as_ref().is_some_and(|c| !c.lease.valid()) {
+                revision = cfg.revision;
+                active = cfg.active.clone().filter(|v| v.lease.valid());
+                monitor = Monitor::default();
+                last_failure = None;
+            }
+        }
+        let proof_only = matches!(cmd, ReadCommand::CheckField(..));
+        match cmd {
+            ReadCommand::Inspect(id, lease) if lease.valid() => {
+                let result = busy.measure(out, active.as_ref(), || {
+                    board.metadata().map(|m| m.generation)
+                });
+                if lease.valid() {
+                    out.post(Message::Metadata(id, result))
+                }
+            }
+            ReadCommand::CheckField(id, lease) if lease.valid() => {
+                // A field paste must be backed by an existing approved row.
+                // Never fetch data on behalf of a control, even on a cache miss.
+                let result = busy.measure(out, active.as_ref(), || board.capture_metadata());
+                retire_read(out, &lease, result.as_ref().err().copied());
+                if lease.valid() {
+                    out.post(Message::FieldProof(id, result))
+                }
+            }
+            ReadCommand::Direct(id, generation, policy, permit) => {
+                let result = busy.measure(out, active.as_ref(), || {
+                    direct(board, generation, &policy, &permit)
+                });
+                if let Some(c) = &active {
+                    retire_read(out, &c.lease, result.as_ref().err().copied());
+                }
+                out.post(Message::Direct(id, result));
+            }
+            _ => {}
+        }
+        if !proof_only
+            && let Some(c) = &active
+            && config.lock().unwrap().revision == revision
+            && !stop.load(Ordering::Acquire)
+        {
+            let result = busy.measure(out, active.as_ref(), || {
+                monitor.observe(board, &c.policy, &c.lease)
+            });
+            let fault = match &result {
+                Err(e) | Ok(Observation::Skipped(_, e)) => Some(*e),
+                _ => None,
+            };
+            retire_read(out, &c.lease, fault);
+            let error = result.as_ref().err().copied();
+            if c.lease.valid()
+                && config.lock().unwrap().revision == revision
+                && !matches!(result, Ok(Observation::Unchanged))
+                && (error.is_none() || error != last_failure)
+            {
+                let barrier = matches!(result, Ok(Observation::Baseline(_)));
+                let msg = Message::Observed(c.lease.clone(), result);
+                if barrier {
+                    out.post(msg)
+                } else {
+                    out.sample(msg)
+                }
+            }
+            last_failure = error;
+        }
+    }
+}

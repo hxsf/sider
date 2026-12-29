@@ -1,0 +1,5 @@
+PASS dual formats bytes=14 elapsed_ms=234
+PASS dual formats bytes=3360007 elapsed_ms=296
+PASS delayed renderer revoke=true elapsed_ms=209 released=true
+PASS delayed renderer revoke=false elapsed_ms=1507 released=true
+PASS desktop_windows

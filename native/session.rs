@@ -1,0 +1,1360 @@
+//! Serial coordinator. All fields are owned by the main event loop, except
+//! revocable permits and immutable worker input. No system body reads here.
+use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Start,
+    Demo,
+    Cards,
+    Preview,
+    Settings,
+    Conflict,
+    ConfirmReplace,
+    Clear,
+    Recovery,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Recording {
+    Off,
+    On,
+    Paused,
+}
+
+enum Step {
+    AwaitPanelRelease(Arc<Payload>),
+    AwaitDirectRelease,
+    Read,
+    Focus(Option<Arc<Payload>>),
+    Write,
+}
+struct Operation {
+    ticket: Ticket,
+    step: Step,
+    source: Option<u64>,
+    detached: bool,
+}
+struct FieldPaste {
+    token: u64,
+    generation: u64,
+    entry: u64,
+    deadline: Instant,
+    lease: Lease,
+    proof: Option<Meta>,
+}
+struct Conflict {
+    key: ViewKey,
+    observed: Option<u64>,
+    deadline: Instant,
+}
+
+pub struct Session<H: Host> {
+    host: Option<H>,
+    workers: Workers,
+    pub screen: Screen,
+    pub visible: bool,
+    pub quit: bool,
+    pub recording: Recording,
+    pub panel_key: Option<Key>,
+    pub direct_key: Option<Key>,
+    pub send_enabled: bool,
+    pub policy: Policy,
+    mask_reset_required: bool,
+    pub message: Option<&'static str>,
+    pub last_receipt: Option<Receipt>,
+    pub sent_count: u64,
+    pub query: String,
+    pub examples: Vec<Arc<Entry>>,
+    history: History,
+    /// Frozen ordered IDs. No retained references to erased archive bodies.
+    ids: Vec<u64>,
+    matches: Vec<u64>,
+    filter: Option<u64>,
+    latest: Option<(u64, u64)>,
+    field: Option<FieldPaste>,
+    pub demo: bool,
+    pub selected: Selection,
+    observed_at_open: u64,
+    next_id: u64,
+    visible_serial: u64,
+    pub scope: u64,
+    anchor: Option<u64>,
+    target: Option<Target>,
+    conflict: Option<Conflict>,
+    operation: Option<Operation>,
+    needs_reset: bool,
+    raise: bool,
+    locked: bool,
+    // This is the permission of the configured reader, never a fresh epoch
+    // fetched during a paste. A watchdog may revoke it before the UI wakes.
+    watch_lease: Option<Lease>,
+    consent_ready: bool,
+    last_block: Option<Fault>,
+    pub capture_issue: Option<Fault>,
+}
+struct Offline;
+impl Clipboard for Offline {
+    fn metadata(&self) -> Result<Meta, Fault> {
+        Err(Fault::Unavailable)
+    }
+    fn read(&self, _: &Meta, _: &Permit) -> Result<Payload, Fault> {
+        Err(Fault::Unavailable)
+    }
+    fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
+        Written::Rejected(Fault::Unavailable)
+    }
+}
+impl<H: Host> Session<H> {
+    pub fn start(wake: cpui::Waker, instance: Option<Instance>) -> std::io::Result<Self> {
+        let events = Events::new(wake);
+        let host = H::start(events.signals.native.clone()).ok();
+        let board = host
+            .as_ref()
+            .map(Host::clipboard)
+            .unwrap_or_else(|| Arc::new(Offline));
+        let workers = Workers::spawn(board, events, instance)?;
+        let mut app = Self {
+            host,
+            workers,
+            screen: Screen::Start,
+            visible: true,
+            quit: false,
+            recording: Recording::Off,
+            panel_key: None,
+            direct_key: None,
+            send_enabled: false,
+            policy: Policy::default(),
+            mask_reset_required: false,
+            message: None,
+            last_receipt: None,
+            sent_count: 0,
+            query: String::new(),
+            examples: examples(),
+            history: History::default(),
+            ids: vec![],
+            matches: vec![],
+            filter: None,
+            latest: None,
+            field: None,
+            demo: false,
+            selected: Selection::default(),
+            observed_at_open: 0,
+            next_id: 0,
+            scope: 1,
+            visible_serial: 0,
+            anchor: None,
+            target: None,
+            conflict: None,
+            operation: None,
+            needs_reset: false,
+            raise: false,
+            locked: false,
+            watch_lease: None,
+            consent_ready: false,
+            last_block: None,
+            capture_issue: None,
+        };
+        if let Some(h) = app.host.as_mut() {
+            h.set_capture(None);
+            h.set_send_enabled(false)
+        }
+        app.panel_key = app
+            .host
+            .as_mut()
+            .and_then(|h| h.bind(Binding::Panel, Some(Key::V)).ok())
+            .map(|_| Key::V);
+        Ok(app)
+    }
+    pub fn take_reset(&mut self) -> bool {
+        std::mem::take(&mut self.needs_reset)
+    }
+    pub fn take_raise(&mut self) -> bool {
+        std::mem::take(&mut self.raise)
+    }
+    pub fn epoch(&self) -> Epoch {
+        self.workers.signals.epoch.clone()
+    }
+    pub fn stats(&self) -> (usize, usize, usize) {
+        let a = &self.workers.stats;
+        (
+            a.reads.load(Ordering::Relaxed),
+            a.writes.load(Ordering::Relaxed),
+            a.missed.load(Ordering::Relaxed),
+        )
+    }
+    pub fn wake(&self) {
+        self.workers.signals.wake.wake()
+    }
+    fn serial(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+    pub fn has_platform(&self) -> bool {
+        self.host.is_some()
+    }
+    pub fn tray(&self) -> bool {
+        self.host.as_ref().is_some_and(Host::tray_available)
+    }
+    pub fn can_send(&self) -> bool {
+        self.host.as_ref().is_some_and(Host::send_available)
+    }
+    pub fn panel_point(&self) -> Option<(f32, f32)> {
+        self.host.as_ref().and_then(Host::panel_point)
+    }
+    pub fn prepare_show(&mut self) {
+        if let Some(host) = self.host.as_mut() {
+            host.prepare_show()
+        }
+    }
+    pub fn display_changed(&mut self) {
+        self.cancel_panel_wait();
+        if self.target.is_some() {
+            self.forget();
+            self.cancel_conflict();
+            self.selected.select(self.selected.entry());
+            self.message = Some("显示器已变化 · 请在目标窗口重新呼出");
+        }
+        self.cancel_field_paste()
+    }
+    pub fn can_hide(&self) -> bool {
+        self.panel_key.is_some() || self.tray()
+    }
+    pub fn busy(&self) -> bool {
+        self.operation.is_some()
+    }
+    pub fn stalled(&self) -> bool {
+        self.operation
+            .as_ref()
+            .is_some_and(|o| matches!(o.step, Step::Write) && !o.ticket.valid())
+    }
+    pub fn searching(&self) -> bool {
+        self.filter.is_some()
+    }
+    pub fn count(&self) -> usize {
+        self.history.len()
+    }
+    pub fn new_items(&self) -> usize {
+        if self.demo {
+            return 0;
+        }
+        self.history.count_after(self.observed_at_open)
+    }
+    pub fn target_name(&self) -> Option<&str> {
+        self.target.as_ref().map(|t| t.app.as_str())
+    }
+    pub fn target_available(&self) -> bool {
+        self.target.is_some() && self.send_enabled && self.can_send() && !self.demo
+    }
+    pub fn mask_reset_required(&self) -> bool {
+        self.mask_reset_required
+    }
+    pub fn primed(&self) -> bool {
+        self.consent_ready && self.watch_lease.as_ref().is_some_and(Lease::valid)
+    }
+    fn monitored_lease(&self) -> Result<Lease, Fault> {
+        self.watch_lease
+            .clone()
+            .filter(Lease::valid)
+            .ok_or(Fault::Expired)
+    }
+    pub fn anchor_ready(&self) -> bool {
+        self.anchor.is_some()
+    }
+    pub fn matching(&self) -> &[u64] {
+        &self.matches
+    }
+    pub fn row(&self, id: u64) -> Option<&Arc<Entry>> {
+        if self.demo {
+            self.examples.iter().find(|r| r.id == id)
+        } else {
+            self.history.get(id)
+        }
+    }
+    pub fn selected_row(&self) -> Option<&Arc<Entry>> {
+        self.selected.entry().and_then(|id| self.row(id))
+    }
+    pub fn can_replace(&self) -> bool {
+        self.workers.replace
+            && self.conflict.as_ref().is_some_and(|c| {
+                c.observed.is_some()
+                    && Some(c.key) == self.selected.ready()
+                    && Instant::now() < c.deadline
+            })
+    }
+    pub fn set_binding(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
+        if self.quit || self.locked {
+            return Err(Fault::Denied);
+        }
+        if binding == Binding::Direct
+            && key.is_some()
+            && (!self.send_enabled || self.recording != Recording::On || !self.can_send())
+        {
+            return Err(Fault::Denied);
+        }
+        if self.busy() {
+            return Err(Fault::Busy);
+        }
+        self.host
+            .as_mut()
+            .ok_or(Fault::Unavailable)?
+            .bind(binding, key)?;
+        match binding {
+            Binding::Panel => self.panel_key = key,
+            Binding::Direct => self.direct_key = key,
+        }
+        Ok(())
+    }
+    fn forget(&mut self) {
+        self.target = None;
+        if let Some(h) = self.host.as_mut() {
+            h.forget_target()
+        }
+    }
+    fn reset_view(&mut self) {
+        self.scope = self.scope.wrapping_add(1);
+        self.selected.begin();
+        self.query = String::new();
+        self.cancel_field_paste();
+        self.filter = None;
+        self.workers.cancel_search();
+        self.visible_serial = self.serial();
+        self.anchor = None;
+        self.conflict = None;
+        self.target = None;
+        self.demo = false;
+        self.matches.clear();
+        self.ids.clear();
+        self.message = None;
+    }
+    /// The focus handoff has not been attempted yet. Dropping this ticket
+    /// cannot race an I/O worker, and must not cancel independent monitoring.
+    pub fn cancel_panel_wait(&mut self) -> bool {
+        if !self
+            .operation
+            .as_ref()
+            .is_some_and(|op| matches!(op.step, Step::AwaitPanelRelease(_)))
+        {
+            return false;
+        }
+        self.operation = None;
+        self.workers.pace(false);
+        self.forget();
+        self.selected.select(None);
+        self.message = Some("已取消 · 本次未写入");
+        true
+    }
+    /// A close gesture may neither abandon a resident collector with no way
+    /// back in nor turn Esc into a destructive exit. Lock and quit still force
+    /// the private surface to be scrubbed regardless of entry availability.
+    pub fn request_hide(&mut self) -> bool {
+        if !self.can_hide() {
+            self.cancel_panel_wait();
+            self.message = Some("无托盘和面板快捷键 · 请先绑定快捷键或点电源图标退出");
+            self.wake();
+            return false;
+        }
+        self.dismiss();
+        true
+    }
+    fn recover_access(&mut self) {
+        if !self.quit
+            && !self.visible
+            && !self.locked
+            && (!self.busy() || self.stalled())
+            && !self.can_hide()
+        {
+            // Shell recovery is not an explicit request to reveal history.
+            // Do not inspect the clipboard, a selection or the last receipt.
+            self.reset_view();
+            self.forget();
+            self.visible = true;
+            self.screen = Screen::Recovery;
+            self.wake();
+        }
+    }
+    pub fn dismiss(&mut self) {
+        self.cancel_panel_wait();
+        self.reset_view();
+        self.needs_reset = true;
+        self.visible = false;
+        self.screen = Screen::Cards;
+        if !self.busy() {
+            self.forget()
+        }
+        self.wake()
+    }
+    pub fn stop(&mut self) {
+        if self.quit {
+            return;
+        }
+        self.quit = true;
+        self.epoch().revoke();
+        self.recording = Recording::Off;
+        self.watch_lease = None;
+        self.consent_ready = false;
+        self.latest = None;
+        self.policy = Policy::default();
+        self.direct_key = None;
+        self.send_enabled = false;
+        if let Some(h) = self.host.as_mut() {
+            h.set_send_enabled(false);
+            h.set_capture(None);
+        }
+        self.workers.configure(None);
+        self.operation = None;
+        self.history.clear();
+        self.dismiss();
+    }
+    fn resume_monitor(&mut self) {
+        if self.quit {
+            return;
+        }
+        self.latest = None;
+        self.cancel_field_paste();
+        self.consent_ready = false;
+        self.capture_issue = self.epoch().pause_reason();
+        if self.capture_issue.is_some() && self.recording == Recording::On {
+            self.recording = Recording::Paused;
+            self.unbind_direct();
+        }
+        self.last_block = None;
+        self.watch_lease =
+            (self.recording == Recording::On && !self.locked).then(|| self.epoch().lease());
+        self.workers
+            .configure(self.watch_lease.clone().map(|lease| Watch {
+                policy: self.policy.clone(),
+                lease,
+            }));
+        if let Some(host) = self.host.as_mut() {
+            host.set_capture(match self.recording {
+                _ if self.locked => None,
+                Recording::Off => None,
+                Recording::Paused => Some(false),
+                Recording::On => Some(true),
+            })
+        }
+    }
+    fn invalidate(&mut self) {
+        self.epoch().revoke();
+        // A writer already inside an irreversible platform call must still report
+        // its outcome. Keep the slot occupied and never grant it another send.
+        if !self
+            .operation
+            .as_ref()
+            .is_some_and(|o| matches!(o.step, Step::Write))
+        {
+            self.operation = None;
+            self.workers.pace(false);
+        }
+        self.forget();
+        self.conflict = None;
+        self.selected.begin();
+    }
+    fn retire_feedback(&mut self) {
+        self.last_receipt = None;
+        if let Some(op) = self.operation.as_mut() {
+            op.detached = true;
+            op.source = None;
+        }
+    }
+    fn unbind_direct(&mut self) {
+        if let Some(host) = self.host.as_mut() {
+            let _ = host.bind(Binding::Direct, None);
+        }
+        self.direct_key = None;
+    }
+    pub fn set_recording(&mut self, state: Recording) {
+        self.change_recording(state, true)
+    }
+    fn change_recording(&mut self, state: Recording, inspect: bool) {
+        if self.quit || self.locked || state == self.recording {
+            return;
+        }
+        if state == Recording::On && self.mask_reset_required {
+            // A lock discarded the mask literal. Never silently resume without
+            // the user's protection, even from the tray or an old UI callback.
+            self.reset_view();
+            self.forget();
+            self.visible = true;
+            self.screen = Screen::Settings;
+            self.message = Some("锁屏已清除遮盖词 · 请重新设置或明确停用遮盖");
+            self.wake();
+            return;
+        }
+        self.retire_feedback();
+        self.invalidate();
+        self.recording = state;
+        if state != Recording::Paused {
+            self.epoch().acknowledge_pause();
+        }
+        if state != Recording::On {
+            self.unbind_direct();
+        }
+        if state == Recording::Off {
+            self.history.clear();
+            self.send_enabled = false;
+            if let Some(h) = self.host.as_mut() {
+                h.set_send_enabled(false)
+            }
+        }
+        self.resume_monitor();
+        if self.visible {
+            if inspect && self.capture_issue != Some(Fault::ReadStalled) {
+                self.open(Invocation::default())
+            } else {
+                // A provider timeout must not trigger another call just to
+                // rebuild the visible panel. Refresh is an explicit action.
+                self.reset_view();
+                self.screen = Screen::Cards;
+                self.freeze(false);
+                self.wake()
+            }
+        }
+    }
+    pub fn toggle_pause(&mut self) {
+        match self.recording {
+            Recording::Off => self.open(Invocation::default()),
+            Recording::Paused => self.set_recording(Recording::On),
+            Recording::On => self.set_recording(Recording::Paused),
+        }
+    }
+    pub fn set_send(&mut self, enabled: bool) {
+        if self.quit || self.locked {
+            return;
+        }
+        self.invalidate();
+        self.send_enabled = enabled && self.recording != Recording::Off;
+        if let Some(h) = self.host.as_mut() {
+            h.set_send_enabled(self.send_enabled);
+            if self.send_enabled && !h.send_available() {
+                h.request_send_access()
+            }
+            if !self.send_enabled {
+                let _ = h.bind(Binding::Direct, None);
+                self.direct_key = None;
+            }
+        }
+        self.resume_monitor();
+        self.message = Some(if self.send_enabled {
+            "请在目标窗口用快捷键重新呼出"
+        } else {
+            "仅复制模式 · 不会发送按键"
+        });
+    }
+    pub fn set_policy(&mut self, policy: Policy) {
+        if self.quit || self.locked {
+            return;
+        }
+        if self.policy != policy || self.mask_reset_required {
+            self.mask_reset_required = false;
+            self.policy = policy;
+            // No historical data may leak through a stricter setting.
+            self.clear();
+        }
+    }
+    pub fn clear(&mut self) {
+        if self.quit || self.locked {
+            return;
+        }
+        self.retire_feedback();
+        self.invalidate();
+        self.history.clear();
+        self.resume_monitor();
+        if self.capture_issue == Some(Fault::ReadStalled) {
+            // The empty panel has nothing to submit. Do not touch a stalled
+            // clipboard provider implicitly just to rebuild its anchor.
+            self.reset_view();
+            self.screen = Screen::Cards;
+            self.message = Some(Fault::ReadStalled.message());
+            self.freeze(false);
+            self.wake();
+        } else {
+            self.open(Invocation::default());
+        }
+    }
+    pub fn open(&mut self, inv: Invocation) {
+        if self.quit || self.locked || self.busy() && !self.stalled() {
+            return;
+        }
+        self.reset_view();
+        self.visible = true;
+        if self.stalled() {
+            self.screen = if self.recording == Recording::Off {
+                Screen::Start
+            } else {
+                Screen::Cards
+            };
+            self.freeze(false);
+            self.forget();
+            self.message = Some("系统写入尚未返回 · 仅可查看或退出");
+            self.wake();
+            return;
+        }
+        if self.recording == Recording::Off {
+            self.screen = Screen::Start;
+            self.forget();
+            self.wake();
+            return;
+        }
+        self.screen = Screen::Cards;
+        // A tray or second-instance activation has no target. Bind its copy
+        // preview to the generation at opening, never to a future worker reply.
+        self.anchor = inv
+            .generation
+            .or_else(|| self.host.as_ref().and_then(Host::current_generation));
+        if self.send_enabled && self.can_send() && inv.generation.is_some() {
+            self.target = inv.target
+        }
+        if self.target.is_none() {
+            self.forget()
+        }
+        self.freeze(self.anchor.is_some());
+        if self.anchor.is_none() {
+            self.inspect()
+        }
+        if let Some(last) = self.last_receipt.take() {
+            self.message = Some(match last {
+                Receipt::Copied => "上次已复制纯文本 · 当前内容请重新核对",
+                Receipt::CopiedNotSent => "上次已复制但未发送 · 当前内容请重新核对",
+                Receipt::Dispatched => "上次已发出粘贴请求 · 请核对原窗口",
+                _ => last.summary(),
+            })
+        }
+        self.wake()
+    }
+    pub fn show_settings(&mut self) {
+        if self.quit || self.locked || !self.visible || self.busy() {
+            return;
+        }
+        self.reset_view();
+        self.forget();
+        self.screen = Screen::Settings;
+    }
+    pub fn show_demo(&mut self) {
+        if self.quit || self.locked || !self.visible || self.busy() {
+            return;
+        }
+        self.reset_view();
+        self.forget();
+        self.demo = true;
+        self.screen = Screen::Demo;
+        self.freeze(true);
+    }
+    fn cancel_conflict(&mut self) {
+        if self.conflict.take().is_some() {
+            self.visible_serial = self.serial();
+            self.selected.select(self.selected.entry());
+        }
+    }
+    pub fn cards(&mut self) {
+        if self.screen == Screen::Preview {
+            self.cancel_panel_wait();
+        }
+        self.cancel_conflict();
+        self.screen = if self.demo {
+            Screen::Demo
+        } else {
+            Screen::Cards
+        }
+    }
+    fn freeze(&mut self, select_first: bool) {
+        self.observed_at_open = self.history.newest();
+        self.ids = if self.demo {
+            self.examples.iter().map(|e| e.id).collect()
+        } else {
+            self.history.snapshot().iter().map(|e| e.id).collect()
+        };
+        self.matches = self.ids.clone();
+        self.selected.select(if select_first {
+            self.matches.first().copied()
+        } else {
+            None
+        });
+    }
+    fn inspect(&mut self) {
+        self.visible_serial = self.serial();
+        let r = self.workers.read(ReadCommand::Inspect(
+            self.visible_serial,
+            self.epoch().lease(),
+        ));
+        if let Err(e) = r {
+            self.message = Some(e.message())
+        }
+    }
+    pub fn refresh(&mut self) {
+        if !self.visible || self.busy() || self.demo || self.recording == Recording::Off {
+            return;
+        }
+        self.screen = Screen::Cards;
+        self.cancel_field_paste();
+        self.anchor = None;
+        self.conflict = None;
+        self.message = None;
+        self.freeze(false);
+        self.inspect();
+        self.apply_filter();
+    }
+    fn field_allowed(&self) -> bool {
+        self.visible
+            && !self.locked
+            && !self.quit
+            && !self.demo
+            && !self.busy()
+            && self.screen == Screen::Cards
+            && self.recording == Recording::On
+            && self.primed()
+            && !self.workers.events.pending_control()
+    }
+    /// Authorised search is the only M0 editor accepting an external paste
+    /// intent. It can reuse only the latest *observed* approved representation.
+    pub fn request_field_paste(&mut self) -> Result<u64, Fault> {
+        self.cancel_field_paste();
+        if !self.field_allowed() {
+            return Err(Fault::Denied);
+        }
+        let (generation, entry) = self.latest.ok_or(Fault::Unavailable)?;
+        let lease = self.monitored_lease()?;
+        let token = self.serial();
+        self.workers
+            .read(ReadCommand::CheckField(token, lease.clone()))?;
+        self.field = Some(FieldPaste {
+            token,
+            generation,
+            entry,
+            lease,
+            proof: None,
+            deadline: Instant::now() + IO_LIMIT,
+        });
+        Ok(token)
+    }
+    pub fn cancel_field_paste(&mut self) {
+        self.field = None
+    }
+    pub fn field_pending(&self, token: u64) -> bool {
+        self.field
+            .as_ref()
+            .is_some_and(|v| v.token == token && v.lease.valid() && Instant::now() < v.deadline)
+    }
+    pub fn take_field_paste(&mut self, token: u64) -> Option<String> {
+        let p = self.field.as_ref().filter(|p| p.token == token)?;
+        if !self.field_allowed()
+            || !p.lease.valid()
+            || Instant::now() >= p.deadline
+            || self.latest != Some((p.generation, p.entry))
+        {
+            self.cancel_field_paste();
+            return None;
+        }
+        let _ = p.proof.as_ref()?;
+        let p = self.field.take()?;
+        let proof = p.proof?;
+        let row = self.history.get(p.entry)?;
+        if self.policy.allows(&proof).is_err()
+            || proof.own
+            || proof.generation != p.generation
+            || self.host.as_ref().and_then(Host::current_generation) != Some(p.generation)
+            || matches!(row.origin, Origin::Verified(_)) && proof.origin != row.origin
+        {
+            self.message = Some("剪贴板或授权已变化 · 未填入");
+            return None;
+        }
+        let original = Meta {
+            origin: row.origin.clone(),
+            ..proof
+        };
+        self.policy.allows(&original).ok()?;
+        if !p.lease.valid() || Instant::now() >= p.deadline {
+            return None;
+        }
+        Some(
+            row.data
+                .text
+                .chars()
+                .take(256)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect(),
+        )
+    }
+    pub fn apply_filter(&mut self) {
+        self.cancel_field_paste();
+        self.cancel_conflict();
+        self.selected.select(None);
+        self.filter = None;
+        self.message = None;
+        if self.query.is_empty() {
+            self.workers.cancel_search();
+            self.matches = self.ids.clone();
+            return;
+        }
+        self.matches.clear();
+        let rows = self
+            .ids
+            .iter()
+            .filter_map(|&id| self.row(id).cloned())
+            .collect();
+        self.filter = Some(self.workers.search(self.query.clone(), rows));
+    }
+    pub fn select(&mut self, id: u64) {
+        self.cancel_field_paste();
+        if self.matches.contains(&id) && self.row(id).is_some() && !self.busy() {
+            self.cancel_conflict();
+            self.selected.select(Some(id));
+            self.message = None;
+        }
+    }
+    pub fn move_selection(&mut self, by: isize) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let idx = self
+            .matches
+            .iter()
+            .position(|id| Some(*id) == self.selected.entry())
+            .map(|i| i.saturating_add_signed(by).min(self.matches.len() - 1))
+            .unwrap_or(0);
+        self.select(self.matches[idx]);
+    }
+    pub fn show_conflict(&mut self) {
+        if self.busy() || self.demo || !self.visible {
+            return;
+        }
+        let Some(old) = self.selected.ready() else {
+            return;
+        };
+        self.selected.select(Some(old.entry));
+        let key = self.selected.ready().unwrap();
+        self.conflict = Some(Conflict {
+            key,
+            observed: None,
+            deadline: Instant::now() + Duration::from_secs(20),
+        });
+        self.screen = Screen::Conflict;
+        self.inspect()
+    }
+    pub fn arm_replace(&mut self) {
+        if self.screen == Screen::Conflict && self.can_replace() {
+            self.screen = Screen::ConfirmReplace
+        }
+    }
+
+    pub fn submit(&mut self, intent: Intent, view: ViewKey) -> Result<(), Fault> {
+        if self.busy() || self.locked || !self.visible {
+            return Err(Fault::Busy);
+        }
+        if self.demo || self.recording == Recording::Off || intent == Intent::Direct {
+            return Err(Fault::Denied);
+        }
+        if self.selected.ready() != Some(view) {
+            return Err(Fault::Expired);
+        }
+        let generation = if intent == Intent::Replace {
+            if self.screen != Screen::ConfirmReplace || !self.can_replace() {
+                return Err(Fault::Denied);
+            }
+            self.conflict.as_ref().unwrap().observed.unwrap()
+        } else {
+            if !matches!(self.screen, Screen::Cards | Screen::Preview) {
+                return Err(Fault::Denied);
+            }
+            self.anchor.ok_or(Fault::Unavailable)?
+        };
+        let entry = self.history.get(view.entry).ok_or(Fault::Expired)?;
+        let data = Arc::new(Payload::plain(entry.data.text.clone()));
+        // Pausing disables monitoring, while deliberate use of a retained
+        // card remains possible. Bind even that choice before the host call.
+        let lease = match self.recording {
+            Recording::On => self.monitored_lease()?,
+            Recording::Paused => self.epoch().lease(),
+            Recording::Off => return Err(Fault::Denied),
+        };
+        if intent.sends() && !self.target_available() {
+            return Err(Fault::Denied);
+        }
+        if self.workers.events.pending_control() {
+            return Err(Fault::Expired);
+        }
+        let ticket = Ticket::new(
+            self.serial(),
+            intent,
+            self.target.clone(),
+            generation,
+            lease,
+        )?;
+        self.selected.claim(view)?;
+        self.cancel_field_paste();
+        // Do not return focus while Enter/Space is held. Repeated keydown
+        // events would otherwise reach the receiver before the paste request.
+        let step = if intent.sends() {
+            self.message = Some("请松开按键 · Esc 取消");
+            Step::AwaitPanelRelease(data)
+        } else {
+            self.message = Some("正在核对剪贴板…");
+            Step::Focus(Some(data))
+        };
+        self.operation = Some(Operation {
+            ticket,
+            step,
+            source: Some(view.entry),
+            detached: false,
+        });
+        self.workers.pace(true);
+        self.advance();
+        Ok(())
+    }
+    fn enhance(&mut self, inv: Invocation) -> Result<(), Fault> {
+        if self.direct_key.is_none()
+            || self.visible
+            || self.recording != Recording::On
+            || !self.primed()
+            || !self.can_send()
+            || !self.send_enabled
+            || self.locked
+            || self.busy()
+        {
+            return Err(Fault::Denied);
+        }
+        let generation = inv.generation.ok_or(Fault::Unavailable)?;
+        let lease = self.monitored_lease()?;
+        if self.workers.events.pending_control() {
+            return Err(Fault::Expired);
+        }
+        let ticket = Ticket::new(self.serial(), Intent::Direct, inv.target, generation, lease)?;
+        self.operation = Some(Operation {
+            ticket,
+            step: Step::AwaitDirectRelease,
+            source: None,
+            detached: false,
+        });
+        self.workers.pace(true);
+        self.advance();
+        Ok(())
+    }
+
+    fn resolve(&mut self, verified: Verified) {
+        let Some(op) = self.operation.take() else {
+            return;
+        };
+        self.workers.pace(false);
+        let r = if let Some(host) = self.host.as_mut() {
+            finish(host, op.ticket, verified)
+        } else {
+            Receipt::Rejected(Fault::Unavailable)
+        };
+        self.forget();
+        if self.locked || self.quit {
+            return;
+        }
+        if op.detached {
+            if self.visible
+                && self.screen == Screen::Cards
+                && self.anchor.is_none()
+                && self.selected.ready().is_none()
+            {
+                self.message = Some("上次写入已结束 · 请刷新重选");
+            }
+            return;
+        }
+        if r.after_paste() {
+            self.sent_count += 1;
+        }
+        if self.visible {
+            self.message = Some(r.summary());
+            if let Some(id) = self
+                .selected
+                .entry()
+                .filter(|&id| self.history.get(id).is_some())
+            {
+                self.selected.select(Some(id));
+                if r == Receipt::Rejected(Fault::Changed) {
+                    self.show_conflict();
+                    return;
+                }
+            }
+            // A completed preview remains spent. A second click, even after a
+            // very fast write receipt, cannot submit a freshly armed preview.
+            self.selected.select(None);
+            self.conflict = None;
+            self.cards();
+            self.anchor = match (r, verified) {
+                (Receipt::Copied, Verified::Written(g)) => Some(g),
+                (Receipt::Rejected(_), _) => self.anchor,
+                _ => None,
+            };
+        } else {
+            self.last_receipt = Some(r)
+        }
+    }
+    fn advance(&mut self) {
+        let Some(op) = self.operation.as_ref() else {
+            return;
+        };
+        if matches!(op.step, Step::Write) {
+            if !op.ticket.valid() {
+                self.message = Some("写入仍在等待 · 不会自动重试");
+                self.workers.pace(false)
+            }
+            return;
+        }
+        if !op.ticket.valid() {
+            self.resolve(Verified::Failed(Fault::Expired));
+            return;
+        }
+        if let Step::AwaitPanelRelease(data) = &op.step {
+            let Some(target) = op.ticket.target.as_ref() else {
+                self.resolve(Verified::Failed(Fault::NoTarget));
+                return;
+            };
+            if !self.visible
+                || self.target.as_ref() != Some(target)
+                || self.workers.events.pending_control()
+            {
+                self.cancel_panel_wait();
+                return;
+            }
+            let Some(host) = self.host.as_mut().filter(|h| h.send_available()) else {
+                self.resolve(Verified::Failed(Fault::Denied));
+                return;
+            };
+            if !host.released() {
+                return;
+            }
+            if !op.ticket.valid() {
+                self.resolve(Verified::Failed(Fault::Expired));
+                return;
+            }
+            // restore() itself requires our panel to still be in the foreground.
+            if let Err(e) = host.restore(target) {
+                self.resolve(Verified::Failed(e));
+                return;
+            }
+            self.operation.as_mut().unwrap().step = Step::Focus(Some(data.clone()));
+            self.dismiss();
+        }
+        let Some(op) = self.operation.as_ref() else {
+            return;
+        };
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        if matches!(op.step, Step::Read) {
+            return;
+        }
+        match op.ticket.ready(host) {
+            Err(e) => self.resolve(Verified::Failed(e)),
+            Ok(false) => (),
+            Ok(true) => {
+                let permit = op.ticket.write_permit(host);
+                if matches!(op.step, Step::AwaitDirectRelease) {
+                    let read = ReadCommand::Direct(
+                        op.ticket.id,
+                        op.ticket.generation,
+                        self.policy.clone(),
+                        permit,
+                    );
+                    match self.workers.read(read) {
+                        Ok(()) => self.operation.as_mut().unwrap().step = Step::Read,
+                        Err(e) => self.resolve(Verified::Failed(e)),
+                    }
+                    return;
+                }
+                let Step::Focus(data) = &op.step else { return };
+                match self.workers.write(&op.ticket, data.clone(), permit) {
+                    Err(e) => self.resolve(Verified::Failed(e)),
+                    Ok(()) => self.operation.as_mut().unwrap().step = Step::Write,
+                }
+            }
+        }
+    }
+    fn observe(&mut self, result: Result<Observation, Fault>) {
+        if !matches!(result, Ok(Observation::Unchanged)) {
+            self.latest = None;
+            self.cancel_field_paste();
+        }
+        match result {
+            Ok(Observation::Baseline(_)) => {
+                self.consent_ready = true;
+                self.capture_issue = None
+            }
+            Ok(Observation::Captured(g, snap)) => {
+                self.capture_issue = None;
+                match self.history.insert(snap.data, snap.origin, snap.protected) {
+                    Ok(id) => self.latest = Some((g, id)),
+                    Err(e) => self.capture_issue = Some(e),
+                }
+                if self
+                    .operation
+                    .as_ref()
+                    .and_then(|op| op.source)
+                    .is_some_and(|id| self.history.get(id).is_none())
+                {
+                    self.invalidate();
+                    self.resume_monitor();
+                    self.message = Some("原记录已移出历史 · 取消未完成的操作");
+                }
+                if !self.demo {
+                    self.ids.retain(|&id| self.history.get(id).is_some());
+                    self.matches.retain(|&id| self.history.get(id).is_some());
+                    if self
+                        .selected
+                        .entry()
+                        .is_some_and(|id| self.history.get(id).is_none())
+                    {
+                        self.cancel_conflict();
+                        self.selected.select(None);
+                        self.message = Some("已选记录不再可用");
+                        if matches!(
+                            self.screen,
+                            Screen::Preview | Screen::Conflict | Screen::ConfirmReplace
+                        ) {
+                            self.cards()
+                        }
+                    }
+                }
+            }
+            Ok(Observation::Skipped(_, Fault::Expired) | Observation::Unchanged) => (),
+            Ok(Observation::Skipped(_, e)) | Err(e) => {
+                self.capture_issue = Some(e);
+                self.last_block = Some(e)
+            }
+        }
+    }
+
+    fn receive(&mut self, message: Message) {
+        match message {
+            Message::Observed(lease, result) if lease.valid() => self.observe(result),
+            Message::ReadStalled(token) if token.valid() && self.recording == Recording::On => {
+                self.change_recording(Recording::Paused, false);
+                self.capture_issue = Some(Fault::ReadStalled);
+                self.message = Some(Fault::ReadStalled.message());
+            }
+            Message::ReadDenied(token) if token.valid() && self.recording == Recording::On => {
+                self.set_recording(Recording::Paused);
+                self.capture_issue = Some(Fault::ReadDenied);
+                self.message = Some(Fault::ReadDenied.message());
+            }
+            Message::Metadata(seq, result) if seq == self.visible_serial && self.visible => {
+                match result {
+                    Ok(g) => {
+                        if let Some(c) = self.conflict.as_mut() {
+                            if c.observed.is_none() {
+                                c.observed = Some(g)
+                            }
+                        } else {
+                            self.anchor = Some(g)
+                        }
+                    }
+                    Err(e) => self.message = Some(e.message()),
+                }
+            }
+            Message::FieldProof(token, result) if self.field_pending(token) => match result {
+                Ok(meta) => self.field.as_mut().unwrap().proof = Some(meta),
+                Err(e) => {
+                    self.cancel_field_paste();
+                    self.message = Some(e.message())
+                }
+            },
+            Message::Results(token, ids) if self.filter == Some(token) => {
+                self.matches = ids.into_iter().filter(|i| self.ids.contains(i)).collect();
+                self.filter = None;
+            }
+            Message::Direct(id, result)
+                if self
+                    .operation
+                    .as_ref()
+                    .is_some_and(|o| o.ticket.id == id && matches!(o.step, Step::Read)) =>
+            {
+                match result {
+                    Ok(data) => {
+                        self.operation.as_mut().unwrap().step = Step::Focus(data.map(Arc::new))
+                    }
+                    Err(e) => self.resolve(Verified::Failed(e)),
+                }
+            }
+            Message::Wrote(id, status)
+                if self
+                    .operation
+                    .as_ref()
+                    .is_some_and(|o| o.ticket.id == id && matches!(o.step, Step::Write)) =>
+            {
+                self.resolve(status);
+            }
+            Message::Slow if self.epoch().pause_reason().is_none() => {
+                self.capture_issue = Some(Fault::Busy)
+            }
+            _ => (),
+        }
+    }
+
+    pub fn native_event(&mut self, ev: NativeEvent) {
+        if self.quit {
+            return;
+        }
+        match ev {
+            NativeEvent::Quit => self.stop(),
+            NativeEvent::Lock => {
+                self.locked = true;
+                self.retire_feedback();
+                self.invalidate();
+                self.history.clear();
+                if self.policy.mask.take().is_some() {
+                    self.mask_reset_required = true;
+                    if self.recording == Recording::On {
+                        self.recording = Recording::Paused;
+                    }
+                }
+                // The OS can deliver Lock + Unlock in the same frame. Do not
+                // let timing determine whether a global direct key survives.
+                self.unbind_direct();
+                self.last_receipt = None;
+                self.resume_monitor();
+                self.dismiss()
+            }
+            NativeEvent::Unlock if self.locked => {
+                self.locked = false;
+                self.resume_monitor()
+            }
+            NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
+            NativeEvent::Panel(inv) if (!self.busy() || self.stalled()) && !self.locked => {
+                if self.visible {
+                    self.dismiss()
+                } else {
+                    self.open(inv)
+                }
+            }
+            NativeEvent::Hide if self.visible => self.dismiss(),
+            NativeEvent::Show if (!self.busy() || self.stalled()) && !self.locked => {
+                if !self.visible {
+                    self.open(Invocation::default())
+                } else {
+                    self.raise = true
+                }
+            }
+            NativeEvent::Direct(inv) if !self.busy() => {
+                if let Err(e) = self.enhance(inv) {
+                    if self.target.is_none() {
+                        self.forget()
+                    }
+                    if !self.visible {
+                        self.last_receipt = Some(Receipt::Rejected(e))
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    pub fn pump(&mut self) {
+        self.pump_with_escape(false)
+    }
+    pub fn pump_with_escape(&mut self, pending_escape: bool) {
+        if self.quit {
+            return;
+        }
+        let start = Instant::now();
+        if let Some(host) = self.host.as_mut() {
+            host.tick()
+        }
+        let sending = self
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.ticket.intent.sends() && op.ticket.lease.valid());
+        // A transient failure in this pass retires every related capability,
+        // even if a second system probe would already report success.
+        let lost_send =
+            (self.direct_key.is_some() || sending || self.target.is_some()) && !self.can_send();
+        if self.direct_key.is_some() && lost_send {
+            // Never silently reactivate a global key on a later permission grant.
+            self.unbind_direct();
+            self.message = Some("发送权限已失效 · 直接增强已解绑");
+        }
+        if sending && lost_send {
+            // Revocation is irreversible for this operation. Keep only the
+            // write receipt slot, even if permission is granted again.
+            self.invalidate();
+            self.resume_monitor();
+            if self.operation.is_none() {
+                if self.visible {
+                    self.message = Some("发送权限已失效 · 未发送，请重新选择");
+                } else {
+                    self.last_receipt = Some(Receipt::Rejected(Fault::Denied))
+                }
+            }
+        }
+        if self
+            .field
+            .as_ref()
+            .is_some_and(|f| Instant::now() >= f.deadline)
+        {
+            self.cancel_field_paste();
+            self.message = Some("读取超时 · 搜索内容未改动");
+        }
+        if self.target.is_some() && lost_send {
+            self.forget();
+            self.cancel_conflict();
+            self.selected.select(self.selected.entry());
+            self.message = Some("发送权限已失效 · 重新确认可仅复制");
+        }
+        for i in 0..16 {
+            if let Ok(signal) = self.workers.events.try_recv() {
+                self.native_event(signal);
+                if self.quit {
+                    return;
+                }
+            } else if let Ok(message) = self.workers.messages.try_recv() {
+                self.receive(message);
+            } else {
+                break;
+            }
+            if i == 15 || start.elapsed() >= Duration::from_millis(2) {
+                self.wake();
+                break;
+            }
+        }
+        // A native cancel may already be queued for the next UI pass. Never
+        // hand off focus ahead of it. Control and revocation still run first.
+        if pending_escape
+            && self.operation.as_ref().is_some_and(|op| {
+                op.ticket.valid() && matches!(op.step, Step::AwaitPanelRelease(_))
+            })
+        {
+            return;
+        }
+        self.advance();
+        self.recover_access()
+    }
+}
+
+pub fn examples() -> Vec<Arc<Entry>> {
+    [
+        (
+            "Safari",
+            "https://example.com/guide?id=42&utm_source=newsletter#install",
+        ),
+        (
+            "备忘录",
+            "出发前的清单\n备份项目文件和文档\n导出常用快捷键\n整理设备安装笔记",
+        ),
+        (
+            "VS Code",
+            "{\n  \"theme\": \"forest\",\n  \"padding\": 16,\n  \"compact\": true\n}",
+        ),
+        ("设计稿", "#006D60"),
+        ("终端", "cargo test --locked\ncargo build --release"),
+        ("备忘录", "资料整理\n检查剩余空间\n归档本次测试结果"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (app, text))| {
+        Arc::new(Entry {
+            id: i as u64 + 1,
+            data: Arc::new(Payload::plain(text)),
+            origin: Origin::Verified(app.into()),
+            seen: Instant::now() - Duration::from_secs((i * i * 33) as u64),
+            protected: false,
+        })
+    })
+    .collect()
+}

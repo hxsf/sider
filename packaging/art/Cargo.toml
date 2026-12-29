@@ -1,0 +1,15 @@
+[package]
+name = "cliploom-art"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Offline app builds use the checked-in icons and never run this tool.
+[workspace]
+
+[[bin]]
+name = "export-icons"
+path = "export.rs"
+
+[dependencies]
+png = "0.18"

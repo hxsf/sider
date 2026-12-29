@@ -1,0 +1,250 @@
+//! Status item and session notifications share AppKit's main run loop.
+//! No second application delegate, event tap, helper, or login item.
+use super::*;
+use objc2::{MainThreadOnly, define_class, rc::Retained, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationDidHideNotification, NSMenu, NSMenuItem, NSRunningApplication,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
+    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
+};
+use objc2_foundation::{
+    NSCopying, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+    NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol, NSString, ns_string,
+};
+
+const LOCK: u8 = 1;
+const SLEEP: u8 = 2;
+const INACTIVE: u8 = 4;
+
+define_class!(
+    // SAFETY: no subclass restrictions for NSObject. This delegate is
+    // created and registered with the two notification centers on main.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CliploomM0Actions"]
+    struct Actions;
+
+    unsafe impl NSObjectProtocol for Actions {}
+
+    impl Actions {
+        // SAFETY: selectors below match their NSMenuItem and NSNotification
+        // callbacks. Only an application menu item can have a key equivalent.
+        #[unsafe(method(cliploomMenu:))]
+        fn action(&self, sender: &NSMenuItem) {
+            let action = match sender.tag() {
+                1 => NativeEvent::Panel(Invocation::default()),
+                2 => NativeEvent::TogglePause,
+                3 => NativeEvent::Quit,
+                4 => NativeEvent::Hide,
+                _ => return,
+            };
+            with_state(|s| {
+                if matches!(action, NativeEvent::Quit) {
+                    // A menu can still be tracking before winit next pumps.
+                    // Do not let this interval retain or inspect a target.
+                    s.send_enabled.set(false);
+                    s.forget();
+                }
+                (s.sink)(action)
+            });
+        }
+
+        #[unsafe(method(cliploomHidden:))]
+        fn hidden(&self, _: &NSNotification) {
+            // Hide Others in another app can hide NSApp without ever
+            // calling the window's close delegate. Reset the same session.
+            with_state(|s| {
+                s.forget();
+                (s.sink)(NativeEvent::Hide)
+            });
+        }
+
+        #[unsafe(method(cliploomActivation:))]
+        fn activation(&self, note: &NSNotification) {
+            with_state(|s| {
+                let Some(session) = s.current() else { return };
+                // SAFETY: this is the published NSWorkspace activation key.
+                let key = unsafe { NSWorkspaceApplicationKey };
+                let pid = note.userInfo().and_then(|info| info.objectForKey(key))
+                    .and_then(|item| item.downcast::<NSRunningApplication>().ok())
+                    .map(|app| app.processIdentifier());
+                session.activation(pid);
+            });
+        }
+
+        #[unsafe(method(cliploomSession:))]
+        fn session(&self, note: &NSNotification) {
+            let name = note.name();
+            // SAFETY: workspace notification name constants are immutable.
+            let (bit, active) = unsafe {
+                if *name == *NSWorkspaceWillSleepNotification { (SLEEP, true) }
+                else if *name == *NSWorkspaceDidWakeNotification { (SLEEP, false) }
+                else if *name == *NSWorkspaceSessionDidResignActiveNotification { (INACTIVE, true) }
+                else if *name == *NSWorkspaceSessionDidBecomeActiveNotification { (INACTIVE, false) }
+                else if *name == *ns_string!("com.apple.screenIsLocked") { (LOCK, true) }
+                else if *name == *ns_string!("com.apple.screenIsUnlocked") { (LOCK, false) }
+                else { return; }
+            };
+            with_state(|s| s.suspend(bit, active));
+        }
+    }
+);
+
+pub(super) struct Menu {
+    actions: Retained<Actions>,
+    item: Retained<NSStatusItem>,
+    pause: Retained<NSMenuItem>,
+    inherited: Option<Retained<NSMenu>>,
+    services: Option<Retained<NSMenu>>,
+    available: bool,
+}
+
+impl Menu {
+    pub(super) fn new(mtm: MainThreadMarker) -> Self {
+        // SAFETY: standard inherited NSObject initialization, no ivars.
+        let actions: Retained<Actions> = unsafe { objc2::msg_send![Actions::alloc(mtm), init] };
+        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let button = item.button(mtm);
+        if let Some(button) = button.as_ref() {
+            button.setTitle(ns_string!("Cliploom"));
+        }
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Cliploom"));
+        menu.setAutoenablesItems(false);
+        let make = |menu: &NSMenu, tag, title: &NSString, key: &NSString| {
+            // SAFETY: the retained Actions instance implements cliploomMenu:
+            // and lives at least as long as the status item and its menu.
+            unsafe {
+                let entry = menu.addItemWithTitle_action_keyEquivalent(
+                    title,
+                    Some(sel!(cliploomMenu:)),
+                    key,
+                );
+                entry.setTag(tag);
+                entry.setTarget(Some(&actions));
+                entry
+            }
+        };
+        let no_key = ns_string!("");
+        make(&menu, 1, ns_string!("显示 / 收起"), no_key);
+        let pause = make(&menu, 2, ns_string!("开启记录…"), no_key);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        make(&menu, 3, ns_string!("退出 Cliploom"), no_key);
+        item.setMenu(Some(&menu));
+
+        // winit installs a general-purpose app menu at launch. Do not offer
+        // Services a route to the private editor. Both app-specific keyboard
+        // equivalents go through the coordinator, not directly to AppKit.
+        let app = NSApplication::sharedApplication(mtm);
+        let inherited = app.mainMenu();
+        let services = app.servicesMenu();
+        let bar = NSMenu::new(mtm);
+        let root = NSMenuItem::new(mtm);
+        let local = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Cliploom"));
+        local.setAutoenablesItems(false);
+        make(&local, 4, ns_string!("收起面板"), ns_string!("h"));
+        // Preserve standard Hide Others and Show All shortcuts and targets.
+        if let Some(previous) = inherited
+            .as_ref()
+            .filter(|bar| bar.numberOfItems() > 0)
+            .and_then(|bar| bar.itemAtIndex(0))
+            .and_then(|root| root.submenu())
+        {
+            for entry in previous.itemArray().to_vec() {
+                if entry.action().is_some_and(|a| {
+                    a == sel!(hideOtherApplications:) || a == sel!(unhideAllApplications:)
+                }) {
+                    local.addItem(&entry.copy());
+                }
+            }
+        }
+        local.addItem(&NSMenuItem::separatorItem(mtm));
+        make(&local, 3, ns_string!("退出 Cliploom"), ns_string!("q"));
+        bar.addItem(&root);
+        root.setSubmenu(Some(&local));
+        app.setServicesMenu(None);
+        app.setMainMenu(Some(&bar));
+
+        // SAFETY: documented notifications post an NSNotification. No raw
+        // callback references outlive the observer, removed in Drop.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &actions,
+                sel!(cliploomHidden:),
+                Some(NSApplicationDidHideNotification),
+                Some(&app),
+            );
+            let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+            workspace.addObserver_selector_name_object(
+                &actions,
+                sel!(cliploomActivation:),
+                Some(NSWorkspaceDidActivateApplicationNotification),
+                None,
+            );
+            for name in [
+                NSWorkspaceWillSleepNotification,
+                NSWorkspaceDidWakeNotification,
+                NSWorkspaceSessionDidResignActiveNotification,
+                NSWorkspaceSessionDidBecomeActiveNotification,
+            ] {
+                workspace.addObserver_selector_name_object(
+                    &actions,
+                    sel!(cliploomSession:),
+                    Some(name),
+                    None,
+                );
+            }
+            let center = NSDistributedNotificationCenter::defaultCenter();
+            for name in [
+                ns_string!("com.apple.screenIsLocked"),
+                ns_string!("com.apple.screenIsUnlocked"),
+            ] {
+                center.addObserver_selector_name_object_suspensionBehavior(
+                    &actions,
+                    sel!(cliploomSession:),
+                    Some(name),
+                    None,
+                    NSNotificationSuspensionBehavior::DeliverImmediately,
+                );
+            }
+        }
+        Self {
+            actions,
+            item,
+            pause,
+            inherited,
+            services,
+            available: button.is_some(),
+        }
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.available
+    }
+    pub(super) fn capture(&self, active: Option<bool>) {
+        self.pause.setTitle(match active {
+            None => ns_string!("开启记录…"),
+            Some(true) => ns_string!("暂停记录"),
+            Some(false) => ns_string!("继续记录"),
+        });
+    }
+}
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        // SAFETY: unregister before the Objective-C observer is released.
+        unsafe {
+            NSNotificationCenter::defaultCenter().removeObserver(&self.actions);
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver(&self.actions);
+            NSDistributedNotificationCenter::defaultCenter().removeObserver(&self.actions);
+        }
+        let app = NSApplication::sharedApplication(self.actions.mtm());
+        app.setMainMenu(self.inherited.as_deref());
+        app.setServicesMenu(self.services.as_deref());
+        self.item.setMenu(None);
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+    }
+}

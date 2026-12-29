@@ -1,0 +1,389 @@
+//! The only paths from an approved intent to a platform read, write or dispatch.
+//! No system access from preview, search, settings, simulation or widget callbacks.
+use crate::model::{IO_LIMIT, Lease, OP_LIMIT, Policy};
+use crate::platform::*;
+use std::{sync::Arc, time::Instant};
+
+pub struct Snapshot {
+    pub data: Payload,
+    pub origin: Origin,
+    pub protected: bool,
+    pub complete: bool,
+}
+
+pub fn read_allowed(
+    board: &dyn Clipboard,
+    meta: &Meta,
+    policy: &Policy,
+    permit: &Permit,
+) -> Result<Snapshot, Fault> {
+    policy.allows(meta)?;
+    if !permit() {
+        return Err(Fault::Expired);
+    }
+    let body = board.read(meta, permit)?;
+    if !permit() {
+        return Err(Fault::Expired);
+    }
+    if meta.html != body.html.is_some() {
+        return Err(Fault::Changed);
+    }
+    let after = board.capture_metadata()?;
+    if after.generation != meta.generation
+        || after.own != meta.own
+        || after.text != meta.text
+        || after.html != meta.html
+    {
+        return Err(Fault::Changed);
+    }
+    policy.allows(&after)?;
+    if meta.origin != after.origin && matches!(&meta.origin, Origin::Verified(_)) {
+        return Err(Fault::Changed);
+    }
+    if !permit() {
+        return Err(Fault::Expired);
+    }
+    let data = policy.protect(body)?;
+    let complete = meta.complete
+        && after.complete
+        && policy.mask.is_none()
+        && meta.html == data.html.is_some();
+    Ok(Snapshot {
+        data,
+        origin: meta.origin.clone(),
+        protected: policy.mask.is_some(),
+        complete,
+    })
+}
+
+pub enum Observation {
+    Baseline(u64),
+    Unchanged,
+    Captured(u64, Snapshot),
+    Skipped(u64, Fault),
+}
+
+/// One observer per consent period. Re-baseline on permission changes or resume.
+/// A blocked or rejected generation is never retried under a more permissive policy.
+#[derive(Default)]
+pub struct Monitor {
+    last: Option<u64>,
+}
+impl Monitor {
+    pub fn observe(
+        &mut self,
+        board: &dyn Clipboard,
+        policy: &Policy,
+        lease: &Lease,
+    ) -> Result<Observation, Fault> {
+        if !lease.valid() {
+            return Err(Fault::Expired);
+        }
+        let deadline = Instant::now() + IO_LIMIT;
+        let before = board.capture_metadata()?;
+        if !lease.valid() || Instant::now() >= deadline {
+            return Err(Fault::Expired);
+        }
+        let generation = before.generation;
+        let prev = self.last.replace(generation);
+        if prev.is_none_or(|p| p > generation) {
+            return Ok(Observation::Baseline(generation));
+        }
+        if prev == Some(generation) {
+            return Ok(Observation::Unchanged);
+        }
+        if before.own {
+            return Ok(Observation::Skipped(generation, Fault::Expired));
+        }
+        let permit = lease.permit(deadline);
+        match read_allowed(board, &before, policy, &permit) {
+            Ok(snap) if permit() => Ok(Observation::Captured(generation, snap)),
+            Err(e) => Ok(Observation::Skipped(generation, e)),
+            _ => Err(Fault::Expired),
+        }
+    }
+}
+
+/// M0's opt-in direct shortcut removes edge whitespace as plain text. If the
+/// content would not change we can only use the proven all-formats path.
+pub fn direct(
+    board: &dyn Clipboard,
+    generation: u64,
+    policy: &Policy,
+    permit: &Permit,
+) -> Result<Option<Payload>, Fault> {
+    if !permit() {
+        return Err(Fault::Expired);
+    }
+    let expires = Instant::now() + IO_LIMIT;
+    let original = permit.clone();
+    let bounded: Permit = Arc::new(move || Instant::now() < expires && original());
+    let meta = board.capture_metadata()?;
+    if !bounded() {
+        return Err(Fault::Expired);
+    }
+    if meta.generation != generation {
+        return Err(Fault::Changed);
+    }
+    let snap = read_allowed(board, &meta, policy, &bounded)?;
+    let trimmed = snap.data.text.trim();
+    if trimmed.is_empty() {
+        return Err(Fault::Invalid);
+    }
+    if trimmed != snap.data.text || snap.protected {
+        Ok(Some(Payload::plain(trimmed)))
+    } else if snap.complete {
+        Ok(None)
+    } else {
+        Err(Fault::Unsupported)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Intent {
+    Copy,
+    Replace,
+    Paste,
+    Direct,
+}
+impl Intent {
+    pub fn sends(self) -> bool {
+        matches!(self, Self::Paste | Self::Direct)
+    }
+}
+pub struct Ticket {
+    pub id: u64,
+    pub intent: Intent,
+    pub target: Option<Target>,
+    pub generation: u64,
+    pub lease: Lease,
+    pub deadline: Instant,
+}
+impl Ticket {
+    pub fn new(
+        id: u64,
+        intent: Intent,
+        target: Option<Target>,
+        generation: u64,
+        lease: Lease,
+    ) -> Result<Self, Fault> {
+        if intent.sends() && target.is_none() {
+            return Err(Fault::NoTarget);
+        }
+        if !lease.valid() {
+            return Err(Fault::Expired);
+        }
+        Ok(Self {
+            id,
+            intent,
+            target: target.filter(|_| intent.sends()),
+            generation,
+            lease,
+            deadline: Instant::now() + OP_LIMIT,
+        })
+    }
+    pub fn valid(&self) -> bool {
+        self.lease.valid() && Instant::now() < self.deadline
+    }
+    pub fn permit(&self) -> Permit {
+        self.lease.permit(self.deadline)
+    }
+
+    /// A waiting return to the original window may finish asynchronously. A
+    /// caller can wait, but must never request another focus transfer.
+    pub fn ready(&self, host: &impl Host) -> Result<bool, Fault> {
+        if !self.valid() {
+            return Err(Fault::Expired);
+        }
+        if let Some(target) = &self.target {
+            if !host.send_available() {
+                return Err(Fault::Denied);
+            }
+            if !host.focused(target) {
+                return if self.intent == Intent::Direct {
+                    Err(Fault::NoTarget)
+                } else {
+                    Ok(false)
+                };
+            }
+            if !host.released() {
+                return Ok(false);
+            }
+        }
+        // Native trust and focus checks can cross the ticket's deadline.
+        // Only the original live grant can survive a successful probe.
+        self.valid().then_some(true).ok_or(Fault::Expired)
+    }
+    pub fn write_permit(&self, host: &impl Host) -> Permit {
+        let valid = self.permit();
+        if let Some(t) = &self.target {
+            let focus = host.focus_permit(t);
+            Arc::new(move || valid() && focus() && valid())
+        } else {
+            valid
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Verified {
+    Written(u64),
+    Untouched(u64),
+    Failed(Fault),
+    Partial,
+    Unknown,
+    Replaced,
+}
+/// Worker side. Only an explicit fresh confirmation can request ReplaceOld.
+/// No caller retries or restores previous clipboard data, even after a partial write.
+pub fn execute_io(
+    board: &dyn Clipboard,
+    expected: u64,
+    intent: Intent,
+    data: Option<&Payload>,
+    permit: &Permit,
+) -> Verified {
+    if !permit() {
+        return Verified::Failed(Fault::Expired);
+    }
+    if intent == Intent::Replace && !board.can_replace() {
+        return Verified::Failed(Fault::Unsupported);
+    }
+    let meta = match board.metadata() {
+        Ok(m) => m,
+        Err(e) => return Verified::Failed(e),
+    };
+    if meta.generation != expected {
+        return Verified::Failed(Fault::Changed);
+    }
+    if !permit() {
+        return Verified::Failed(Fault::Expired);
+    }
+    let Some(data) = data else {
+        return if intent == Intent::Direct && meta.complete && !meta.sensitive {
+            Verified::Untouched(expected)
+        } else {
+            Verified::Failed(Fault::Unsupported)
+        };
+    };
+    if data.text.is_empty()
+        || data.text.len() > FORMAT_LIMIT
+        || data.text.contains('\0')
+        || data
+            .html
+            .as_ref()
+            .is_some_and(|s| s.len() > FORMAT_LIMIT || s.contains('\0'))
+    {
+        return Verified::Failed(Fault::Invalid);
+    }
+    let mode = if intent == Intent::Replace {
+        WriteMode::ReplaceOld
+    } else {
+        WriteMode::User
+    };
+    match board.write(expected, data, mode, permit) {
+        Written::Rejected(e) => Verified::Failed(e),
+        Written::Partial => Verified::Partial,
+        Written::Unknown => Verified::Unknown,
+        Written::Complete(ours) => match board.metadata() {
+            Ok(m) if m.generation != ours => Verified::Replaced,
+            Ok(m) if m.own && m.text && !m.sensitive && (data.html.is_none() || m.html) => {
+                Verified::Written(ours)
+            }
+            _ => Verified::Unknown,
+        },
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Receipt {
+    Copied,
+    Dispatched,
+    CopiedNotSent,
+    SendUnknown,
+    Partial,
+    Unknown,
+    Replaced,
+    Rejected(Fault),
+}
+impl Receipt {
+    pub fn after_paste(&self) -> bool {
+        *self == Self::Dispatched
+    }
+    pub fn summary(&self) -> &'static str {
+        match self {
+            Self::Copied => "已复制纯文本 · 粘贴前请核对",
+            Self::Dispatched => "已发出粘贴请求 · 请核对原窗口",
+            Self::CopiedNotSent => "已复制，未发送 · 请核对内容与目标",
+            Self::SendUnknown => "发送状态未知 · 请检查原窗口",
+            Self::Partial => "写入不完整，未发送",
+            Self::Unknown => "无法确认剪贴板内容，未发送",
+            Self::Replaced => "剪贴板已更新，未发送",
+            Self::Rejected(e) => e.message(),
+        }
+    }
+}
+impl Fault {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Busy => "系统繁忙 · 请稍后重新选择",
+            Self::Changed => "剪贴板已更新 · 已保留新内容",
+            Self::Unavailable => "平台暂不可用",
+            Self::Denied => "权限或隐私限制 · 未执行",
+            Self::ReadStalled => "读取超时 · 已暂停记录，请检查来源后继续",
+            Self::ReadDenied => "系统拒绝读取 · 记录已暂停",
+            Self::Unsupported => "当前格式或平台不支持此操作",
+            Self::TooLarge => "内容超出安全上限",
+            Self::Sensitive => "已按隐私设置跳过",
+            Self::Invalid => "没有可用的文本",
+            Self::Conflict => "快捷键已被占用 · 原设置未更改",
+            Self::Expired => "操作已过期 · 请重新选择",
+            Self::NoTarget => "目标已变化 · 未发送",
+            Self::Unknown => "无法核实系统状态",
+        }
+    }
+}
+
+/// Consumes the operation. Even if the OS did not acknowledge the send, this
+/// function never retries. No write happens here and no unconfirmed target is used.
+pub fn finish(host: &mut impl Host, ticket: Ticket, verified: Verified) -> Receipt {
+    let (generation, wrote) = match verified {
+        Verified::Failed(f) => return Receipt::Rejected(f),
+        Verified::Partial => return Receipt::Partial,
+        Verified::Unknown => return Receipt::Unknown,
+        Verified::Replaced => return Receipt::Replaced,
+        Verified::Written(g) => (g, true),
+        Verified::Untouched(g) if ticket.intent == Intent::Direct && ticket.generation == g => {
+            (g, false)
+        }
+        Verified::Untouched(_) => return Receipt::Rejected(Fault::Invalid),
+    };
+    // A worker receipt may wait in a queue. No live identity at settlement
+    // means neither "ready to paste" nor permission to issue a key event.
+    let current = |host: &_| match Host::current_generation(host) {
+        None => Err(Receipt::Unknown),
+        Some(g) if g != generation => Err(Receipt::Replaced),
+        Some(_) => Ok(()),
+    };
+    if let Err(receipt) = current(host) {
+        return receipt;
+    }
+    if !ticket.intent.sends() {
+        return Receipt::Copied;
+    }
+    let refused = if wrote {
+        Receipt::CopiedNotSent
+    } else {
+        Receipt::Rejected(Fault::NoTarget)
+    };
+    if ticket.ready(host) != Ok(true) {
+        return current(host).err().unwrap_or(refused);
+    }
+    let Some(t) = &ticket.target else {
+        return refused;
+    };
+    match host.send(t, generation, &ticket.permit()) {
+        Sent::Dispatched => Receipt::Dispatched,
+        Sent::None => current(host).err().unwrap_or(refused),
+        Sent::Unknown => Receipt::SendUnknown,
+    }
+}

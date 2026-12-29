@@ -1,0 +1,312 @@
+//! Immediate-mode surface for the volatile M0 session. Only explicit buttons
+//! cross into the coordinator. A card is a selection, never a paste gesture.
+mod activation;
+mod cards;
+mod preferences;
+mod welcome;
+
+use cliploom::{
+    engine::Intent,
+    platform::{Desktop, Invocation, Key as Hotkey},
+    session::{Recording, Screen, Session},
+};
+use cpui::{Color, IconName as I, Key, Shortcut, Theme, Ui};
+
+type State = Session<Desktop>;
+const INK: Color = Color::hex(0x152e2c);
+const MUTED: Color = Color::hex(0x506964);
+const STROKE: Color = Color::hex(0xd4e1dc);
+const PALE: Color = Color::hex(0xe6f3ef);
+const WASH: Color = Color::hex(0xf4f8f6);
+const TEAL: Color = Color::hex(0x006d60);
+const WHITE: Color = Color::hex(0xffffff);
+const WARN: Color = Color::hex(0x965119);
+const DANGER: Color = Color::hex(0xa13229);
+
+pub fn theme() -> Theme {
+    Theme {
+        foreground: INK,
+        background: WASH,
+        surface: WHITE,
+        muted: Color::hex(0xeaf0ed),
+        muted_foreground: MUTED,
+        border: STROKE,
+        border_strong: Color::hex(0x9bb6ad),
+        accent: TEAL,
+        accent_hover: Color::hex(0x00584d),
+        accent_active: Color::hex(0x06483f),
+        accent_foreground: WHITE,
+        success: TEAL,
+        danger: DANGER,
+        ring: TEAL,
+        selection: Color::hex(0xc7e6dd),
+        control_height: 38.,
+        control_height_sm: 32.,
+        control_height_lg: 44.,
+        font_size: 14.,
+        font_size_sm: 12.,
+        radius: 9.,
+        radius_lg: 14.,
+        motion: 0.,
+        ..Theme::light()
+    }
+}
+
+fn chord(key: Option<Hotkey>) -> String {
+    match key {
+        None => "未绑定".into(),
+        Some(k) if cfg!(target_os = "macos") => format!("Control + Option + {k:?}"),
+        Some(k) => format!("Ctrl + Alt + {k:?}"),
+    }
+}
+
+fn icon_btn(ui: &mut Ui<'_>, icon: I, label: &str) -> bool {
+    ui.button(label)
+        .icon(icon)
+        .icon_only()
+        .ghost()
+        .small()
+        .tooltip(label)
+        .aria_label(label)
+        .clicked()
+}
+fn glyph(ui: &mut Ui<'_>, icon: I, size: f32, color: Color) {
+    ui.icon(icon).size(size).text_color(color);
+}
+pub fn logo() -> &'static cpui::Bitmap {
+    static MARK: std::sync::OnceLock<cpui::Bitmap> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| cpui::Bitmap::from_rgba(64, 64, crate::brand::rgba(64, false)).unwrap())
+}
+fn mark(ui: &mut Ui<'_>) {
+    ui.image(logo()).size(32, 32);
+    ui.text("Cliploom")
+        .text_size(19)
+        .font_bold()
+        .text_color(INK);
+}
+fn line(ui: &mut Ui<'_>) {
+    ui.row().w_fill().h(1).bg(STROKE);
+}
+fn hint(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    ui.text(text).text_size(13).text_color(MUTED);
+}
+fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
+    ui.row()
+        .h(26)
+        .rounded(7)
+        .px(10)
+        .bg(bg)
+        .items_center()
+        .children(|ui| {
+            ui.text(text).font_medium().text_size(13).text_color(color);
+        });
+}
+
+#[derive(Default)]
+pub struct Panel {
+    last: Option<Screen>,
+    screens: Vec<cpui::Monitor>,
+    focused: bool,
+    editing: bool,
+    preedit: bool,
+    field: Option<(u64, usize, usize)>,
+    first: usize,
+    prefs: preferences::Draft,
+}
+
+impl Panel {
+    pub fn scope(&self, s: &State) -> u64 {
+        let tab = if s.screen == Screen::Settings {
+            self.prefs.tab as u64
+        } else {
+            0
+        };
+        (s.scope << 16) | ((s.screen as u64) << 8) | tab
+    }
+    pub fn clear(&mut self) {
+        if self.last.is_some() {
+            *self = Self::default()
+        }
+    }
+    fn hide(&mut self, s: &mut State) {
+        if s.request_hide() {
+            self.clear()
+        }
+    }
+    fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if s.cancel_panel_wait() {
+            s.cards();
+            return;
+        }
+        if s.busy() {
+            self.hide(s);
+            return;
+        }
+        match s.screen {
+            Screen::Preview | Screen::ConfirmReplace | Screen::Conflict => s.cards(),
+            Screen::Settings | Screen::Demo if self.editing => {
+                ui.clear_focus();
+                self.editing = false
+            }
+            Screen::Settings | Screen::Demo => s.open(Invocation::default()),
+            Screen::Clear => s.show_settings(),
+            Screen::Cards if self.editing || !s.query.is_empty() => {
+                ui.clear_focus();
+                self.editing = false;
+                s.query.clear();
+                s.apply_filter()
+            }
+            _ => self.hide(s),
+        }
+    }
+    fn top_buttons(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if s.screen != Screen::Settings && !s.busy() && icon_btn(ui, I::Settings, "偏好设置") {
+            s.show_settings()
+        }
+        if icon_btn(ui, I::Power, "退出 Cliploom") {
+            s.stop()
+        }
+        if s.can_hide() && icon_btn(ui, I::Close, "收起面板  Esc") {
+            self.hide(s)
+        }
+    }
+    fn title(&mut self, ui: &mut Ui<'_>, s: &mut State, title: &str) {
+        ui.row()
+            .w_fill()
+            .h(38)
+            .items_center()
+            .gap(10)
+            .children(|ui| {
+                if icon_btn(ui, I::ArrowLeft, "返回") {
+                    self.escape(ui, s)
+                }
+                ui.text(title).text_size(18).font_semibold();
+                ui.row().w_fill().h(32).drag_window();
+                self.top_buttons(ui, s);
+            });
+    }
+    fn submit(s: &mut State, intent: Intent) {
+        if let Some(key) = s.selected.ready()
+            && let Err(error) = s.submit(intent, key)
+        {
+            s.message = Some(error.message());
+        }
+    }
+    fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let displays = ui.monitors();
+        if !self.screens.is_empty() && displays == self.screens {
+            return;
+        }
+        if !self.screens.is_empty() {
+            s.display_changed()
+        }
+        self.screens = displays.to_vec();
+        let target = s.panel_point().and_then(|(x, y)| {
+            #[cfg(target_os = "windows")]
+            {
+                ui.monitor_at_physical(x, y)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                displays.iter().find(|m| m.bounds.contains(x, y)).copied()
+            }
+        });
+        if let Some(m) = target
+            .or_else(|| ui.window_monitor())
+            .or_else(|| displays.first().copied())
+        {
+            let r = m.work_area;
+            let w = (r.w - 32.).clamp(360., 1120.);
+            let h = (r.h - 32.).clamp(300., 380.);
+            let (ww, wh) = ui.window_size();
+            if (w - ww).abs() >= 1. || (h - wh).abs() >= 1. {
+                ui.set_window_size(w, h)
+            }
+            ui.set_window_position_on_monitor(
+                m,
+                (r.x + (r.w - w) / 2.).round(),
+                (r.y + r.h - h - 16.).round(),
+            );
+        }
+    }
+    pub fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        self.place(ui, s);
+        let focused = ui.window_focused();
+        if !focused
+            && self.focused
+            && s.can_hide()
+            && !matches!(s.screen, Screen::Settings | Screen::Start)
+        {
+            self.hide(s);
+            return;
+        }
+        self.focused = focused;
+        let screen = s.screen;
+        if self.last != Some(screen) {
+            ui.clear_focus();
+            self.editing = false;
+            self.field = None;
+            s.cancel_field_paste();
+            if !matches!(
+                (self.last, screen),
+                (
+                    Some(Screen::Preview | Screen::ConfirmReplace | Screen::Conflict),
+                    _
+                )
+            ) {
+                self.first = 0;
+            }
+            self.prefs = if screen == Screen::Settings {
+                preferences::Draft::for_session(s)
+            } else {
+                Default::default()
+            };
+            self.last = Some(screen)
+        }
+        activation::guard(ui);
+        let composing = !ui.input().preedit.is_empty();
+        let ime = composing || self.preedit;
+        self.preedit = composing;
+        // Drain a queued cancellation before any button activation or panel
+        // shortcut. Settings popups and IME composition own Escape themselves.
+        if !ime && screen != Screen::Settings && ui.take_key(Key::Escape) {
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+            self.escape(ui, s);
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
+        let (w, _) = ui.window_size();
+        ui.column()
+            .fill()
+            .p(if w >= 850. { 18 } else { 12 })
+            .gap(12)
+            .bg(if screen == Screen::Start { WHITE } else { WASH })
+            .border(1, STROKE)
+            .overflow_hidden()
+            .children(|ui| {
+                ui.key(screen as u8, |ui| match screen {
+                    Screen::Start => self.welcome(ui, s, w),
+                    Screen::Recovery => self.recovery(ui, s),
+                    Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
+                    Screen::Preview => self.preview(ui, s, w),
+                    Screen::Settings => self.settings(ui, s, w),
+                    Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
+                    Screen::Clear => self.clear_history(ui, s),
+                });
+            });
+        if !ime
+            && screen == Screen::Settings
+            && s.screen == screen
+            && s.visible
+            && ui.key_pressed(Key::Escape)
+        {
+            self.escape(ui, s)
+        }
+        if s.screen != screen || !s.visible {
+            ui.request_repaint();
+            s.wake()
+        }
+    }
+}

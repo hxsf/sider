@@ -1,0 +1,178 @@
+//! Platform handles never cross the desktop boundary. The UI owns Desktop, the I/O
+//! workers own the shared clipboard adapter. Neither layer can mint a paste ticket.
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Binding {
+    Panel,
+    Direct,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Key {
+    V,
+    B,
+    K,
+    J,
+    H,
+    Y,
+} // Ctrl+Alt (macOS Control+Option) plus this letter
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Target {
+    /// Opaque identifier for the original foreground process/window/focus snapshot.
+    pub token: u64,
+    /// Application name only. Do not include the document or window title.
+    pub app: String,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Invocation {
+    pub target: Option<Target>,
+    pub generation: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub enum NativeEvent {
+    Panel(Invocation),
+    Direct(Invocation),
+    Changed,
+    TogglePause,
+    /// Re-evaluate the available panel entry points without reading data.
+    AccessChanged,
+    Show,
+    Hide,
+    Quit,
+    Lock,
+    Unlock, // also used for sleep and session changes
+}
+pub type Sink = Arc<dyn Fn(NativeEvent) + Send + Sync>;
+/// Called again in the platform thread immediately before irreversible work.
+pub type Permit = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    Busy,
+    Changed,
+    Unavailable,
+    Denied,
+    ReadDenied,
+    ReadStalled,
+    Unsupported,
+    TooLarge,
+    Sensitive,
+    Invalid,
+    Conflict,
+    Expired,
+    NoTarget,
+    Unknown,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Origin {
+    Verified(String),
+    Inferred(String),
+    Unknown,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Meta {
+    pub generation: u64, // no reliable identity => return Fault::Unavailable
+    pub origin: Origin,
+    pub sensitive: bool,
+    pub own: bool,
+    pub text: bool,
+    pub html: bool,
+    /// false for unchecked, delayed or unsupported representations.
+    pub complete: bool,
+}
+#[derive(Clone, Eq, PartialEq)]
+pub struct Payload {
+    pub text: String,
+    pub html: Option<String>,
+}
+pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteMode {
+    User,
+    ReplaceOld,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Written {
+    Complete(u64),
+    Partial,
+    Unknown,
+    Rejected(Fault),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sent {
+    Dispatched,
+    None,
+    Unknown,
+}
+
+pub trait Clipboard: Send + Sync + 'static {
+    /// No body access. Safe to call on a worker. Sensitive markers by format only.
+    fn metadata(&self) -> Result<Meta, Fault>;
+    /// A platform may deny reading while still permitting a deliberate copy.
+    /// Query authorization before exposing a provider or any of its formats.
+    fn capture_metadata(&self) -> Result<Meta, Fault> {
+        self.metadata()
+    }
+    /// Return only one coherent snapshot, rechecking the permit and generation.
+    fn read(&self, expected: &Meta, permit: &Permit) -> Result<Payload, Fault>;
+    /// Prepare outside lock; reject stale results before clearing the clipboard.
+    fn write(&self, expected: u64, payload: &Payload, mode: WriteMode, permit: &Permit) -> Written;
+    fn can_replace(&self) -> bool {
+        false
+    }
+}
+
+/// Installed once on CPUI's main thread. Native callbacks only enqueue events.
+/// Dropping the instance unregisters all shortcuts, listeners and tray resources.
+pub trait Host: Sized + 'static {
+    fn start(sink: Sink) -> Result<Self, Fault>;
+    fn clipboard(&self) -> Arc<dyn Clipboard>;
+    /// Register the new combination first. Conflicts must preserve old binding.
+    fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault>;
+    fn tray_available(&self) -> bool;
+    /// None = no consent, true = watching, false = paused.
+    fn set_capture(&mut self, _active: Option<bool>) {}
+    /// Only a fast generation token, never a body read. None requires an
+    /// asynchronous anchor at open and fails closed at final settlement.
+    fn current_generation(&self) -> Option<u64> {
+        None
+    }
+    fn tick(&mut self) {}
+    /// Screen hint only. Physical desktop pixels on Windows, logical points on macOS.
+    fn panel_point(&self) -> Option<(f32, f32)> {
+        None
+    }
+    fn prepare_show(&mut self) {}
+    fn forget_target(&mut self) {}
+    /// Foreground identity and accessibility probes are separately opt-in.
+    fn set_send_enabled(&mut self, _enabled: bool) {}
+    fn send_available(&self) -> bool;
+    /// Only after a deliberate user action; no implicit permission prompts.
+    fn request_send_access(&mut self) {}
+    fn released(&self) -> bool;
+    /// One allowed return from the panel to the captured target.
+    fn restore(&mut self, target: &Target) -> Result<(), Fault>;
+    /// False after unrelated focus changes, even if the old window returns.
+    fn focused(&self, target: &Target) -> bool;
+    /// An invalidation check safe to call on the writer thread.
+    fn focus_permit(&self, target: &Target) -> Permit;
+    /// Recheck target, release and generation at the actual platform boundary.
+    fn send(&mut self, target: &Target, generation: u64, permit: &Permit) -> Sent;
+}
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::Desktop;
+#[cfg(all(target_os = "windows", not(test)))]
+pub use windows::capture_child;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::Desktop;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::Desktop;
