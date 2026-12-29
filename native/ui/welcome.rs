@@ -40,6 +40,7 @@ impl Panel {
         });
     }
     pub(super) fn welcome(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        let short = ui.window_size().1 < 352.;
         ui.row()
             .w_fill()
             .h(38)
@@ -61,7 +62,7 @@ impl Panel {
         ui.row().fill().gap(24).items_center().children(|ui| {
             ui.column()
                 .w_fill()
-                .gap(13)
+                .gap(if short { 8 } else { 13 })
                 .px(if w > 950. { 16 } else { 4 })
                 .children(|ui| {
                     ui.text(if !s.has_platform() {
@@ -71,12 +72,14 @@ impl Panel {
                     } else {
                         "从下一次复制开始记录"
                     })
-                    .text_size(if w > 820. { 27 } else { 22 })
+                    .text_size(if w > 820. && !short { 27 } else { 22 })
                     .font_bold();
                     ui.text(if !s.has_platform() {
                         "未连接系统剪贴板。你可以使用内置示例，或点击电源图标退出。"
                     } else if !s.can_hide() {
                         "托盘与快捷键不可用。可在偏好设置重新绑定面板键，或点电源图标退出。"
+                    } else if w < 500. {
+                        "仅记录开启后的新复制，不补录旧内容。"
                     } else {
                         "随时找回刚复制的文字和链接。不会补录开启前的内容。"
                     })
@@ -84,13 +87,16 @@ impl Panel {
                     .line_height(23)
                     .text_color(MUTED)
                     .w_fill();
-                    ui.column().w_fill().gap(9).children(|ui| {
-                        detail(ui, I::History, "内存最多保留 24 条、共 8 MiB，退出即清空");
-                        detail(ui, I::ShieldCheck, "跳过已识别的敏感内容，可设置排除应用");
-                        detail(ui, I::Keyboard, "保留系统粘贴快捷键，默认只复制");
-                        #[cfg(target_os = "windows")]
-                        detail(ui, I::Cpu, "读取时短暂启动采集进程，超时自动暂停");
-                    });
+                    ui.column()
+                        .w_fill()
+                        .gap(if short { 5 } else { 9 })
+                        .children(|ui| {
+                            detail(ui, I::History, "内存最多保留 24 条、共 8 MiB，退出即清空");
+                            detail(ui, I::ShieldCheck, "跳过已识别的敏感内容，可设置排除应用");
+                            detail(ui, I::Keyboard, "保留系统粘贴快捷键，默认只复制");
+                            #[cfg(target_os = "windows")]
+                            detail(ui, I::Cpu, "读取时短暂启动采集进程，超时自动暂停");
+                        });
                 });
             if w > 840. {
                 ui.column()
@@ -101,7 +107,9 @@ impl Panel {
                     .rounded(14)
                     .bg(Color::hex(0xe9f4ef))
                     .children(|ui| {
-                        illustration(ui);
+                        if !short {
+                            illustration(ui);
+                        }
                         ui.text(chord(s.panel_key)).font_semibold().text_size(18);
                         hint(
                             ui,

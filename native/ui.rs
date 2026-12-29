@@ -5,9 +5,10 @@ mod cards;
 mod preferences;
 mod welcome;
 
+use crate::Desktop;
 use cliploom::{
     engine::Intent,
-    platform::{Desktop, Invocation, Key as Hotkey},
+    platform::{Invocation, Key as Hotkey},
     session::{Recording, Screen, Session},
 };
 use cpui::{Color, IconName as I, Key, Shortcut, Theme, Ui};
@@ -283,11 +284,18 @@ impl Panel {
             s.wake();
             return;
         }
-        let (w, _) = ui.window_size();
+        let (w, h) = ui.window_size();
+        let short = h < 352.;
         ui.column()
             .fill()
-            .p(if w >= 850. { 18 } else { 12 })
-            .gap(12)
+            .p(if short {
+                10
+            } else if w >= 850. {
+                18
+            } else {
+                12
+            })
+            .gap(if short { 8 } else { 12 })
             .bg(if screen == Screen::Start { WHITE } else { WASH })
             .border(1, STROKE)
             .overflow_hidden()

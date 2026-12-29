@@ -1,5 +1,10 @@
 use super::*;
 use cliploom::{model::Policy, platform::Binding};
+use cpui::Sizing;
+
+// Below this width the shortcut picker leaves too little room for its
+// caption. Keep the same control order while moving values below labels.
+const STACK_BELOW: f32 = 540.;
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -74,10 +79,15 @@ fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
     } else {
         "直接增强快捷键"
     };
+    let width = if ui.window_size().0 < STACK_BELOW {
+        Sizing::FILL
+    } else {
+        Sizing::Fixed(205.)
+    };
     if ui
         .select(&mut key, &options)
         .aria_label(label)
-        .w(205)
+        .w(width)
         .small()
         .disabled(!enabled)
         .changed()
@@ -94,22 +104,30 @@ fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
 }
 
 fn pref_row(ui: &mut Ui<'_>, label: &str, text: &str, control: impl FnOnce(&mut Ui<'_>)) {
-    ui.row()
-        .w_fill()
-        .h(52)
-        .gap(12)
-        .items_center()
-        .children(|ui| {
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(label).text_size(15).font_semibold();
-                ui.text(text)
-                    .w_fill()
-                    .truncate()
-                    .text_size(13)
-                    .text_color(MUTED);
-            });
-            control(ui)
+    let row = if ui.window_size().0 < STACK_BELOW {
+        ui.column().gap(6)
+    } else {
+        ui.row().min_h(52).gap(12).items_center()
+    };
+    row.w_fill().children(|ui| {
+        ui.column().w_fill().gap(4).children(|ui| {
+            ui.text(label).text_size(15).font_semibold();
+            ui.text(text).w_fill().text_size(13).text_color(MUTED);
         });
+        control(ui)
+    });
+}
+
+fn status_row(ui: &mut Ui<'_>, label: &str, value: String) {
+    let row = if ui.window_size().0 < STACK_BELOW {
+        ui.column().gap(3)
+    } else {
+        ui.row().min_h(26).gap(12).items_center()
+    };
+    row.w_fill().children(|ui| {
+        ui.text(label).w(112).font_semibold();
+        ui.text(value).w_fill().text_color(MUTED);
+    });
 }
 
 impl Panel {
@@ -119,11 +137,13 @@ impl Panel {
             return;
         }
         let narrow = w < 710.;
-        ui.row().fill().gap(14).children(|ui| {
+        let short = ui.window_size().1 < 352.;
+        let gap = if narrow { 8 } else { 14 };
+        ui.row().fill().gap(gap).children(|ui| {
             ui.column()
                 .w(if narrow { 46 } else { 172 })
                 .h_fill()
-                .gap(7)
+                .gap(if short { 4 } else { 7 })
                 .children(|ui| {
                     for (i, (icon, label)) in [
                         (I::Keyboard, "快捷键与粘贴"),
@@ -135,6 +155,7 @@ impl Panel {
                     .enumerate()
                     {
                         let b = ui.button(label).icon(icon).aria_label(label).w_fill();
+                        let b = if short { b.small() } else { b };
                         let b = if narrow {
                             b.icon_only().tooltip(label)
                         } else {
@@ -154,16 +175,16 @@ impl Panel {
                             self.editing = false;
                         }
                     }
-                    ui.spacer();
-                    if !narrow {
+                    if !narrow && !short {
+                        ui.spacer();
                         hint(ui, "Cliploom  ·  M0")
                     }
                 });
             ui.scroll()
                 .fill()
-                .px(18)
-                .py(14)
-                .gap(10)
+                .px(if narrow { 12 } else { 18 })
+                .py(if short { 10 } else { 14 })
+                .gap(if short { 8 } else { 10 })
                 .rounded(14)
                 .border(1, STROKE)
                 .bg(WHITE)
@@ -190,7 +211,8 @@ impl Panel {
                 });
                 ui.text(msg)
                     .w_fill()
-                    .truncate()
+                    .line_height(17)
+                    .line_clamp(2)
                     .text_size(13)
                     .text_color(if s.message.is_some() { TEAL } else { MUTED });
                 if self.prefs.tab == 1 {
@@ -271,7 +293,12 @@ impl Panel {
                 .text_color(WARN)
                 .text_size(14);
         }
-        let width = (w * 0.28).clamp(145., 300.);
+        let stacked = w < STACK_BELOW;
+        let width = if stacked {
+            Sizing::FILL
+        } else {
+            Sizing::Fixed((w * 0.28).clamp(145., 300.))
+        };
         self.editing = false;
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             ui.checkbox(
@@ -301,9 +328,16 @@ impl Panel {
                 self.editing |= field.focused()
             },
         );
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
+        let mask = if stacked {
+            ui.column().gap(6)
+        } else {
+            ui.row().gap(8).items_center()
+        };
+        mask.w_fill().children(|ui| {
             ui.checkbox(&mut p.mask_enabled, "遮盖指定文字");
-            ui.spacer();
+            if !stacked {
+                ui.spacer();
+            }
             let field = ui
                 .text_input(&mut p.mask)
                 .password()
@@ -388,15 +422,7 @@ impl Panel {
             ("写入", writer.into()),
             ("目标与发送", sender.into()),
         ] {
-            ui.row()
-                .w_fill()
-                .h(25)
-                .items_center()
-                .gap(12)
-                .children(|ui| {
-                    ui.text(title).w(112).font_semibold();
-                    ui.text(value).w_fill().truncate().text_color(MUTED);
-                });
+            status_row(ui, title, value);
         }
     }
     fn diagnostics(ui: &mut Ui<'_>, s: &State) {
@@ -441,15 +467,7 @@ impl Panel {
                 format!("已发出 {} 次    接收方结果需另行核对", s.sent_count),
             ),
         ] {
-            ui.row()
-                .w_fill()
-                .h(30)
-                .items_center()
-                .gap(12)
-                .children(|ui| {
-                    ui.text(key).w(125).font_semibold();
-                    ui.text(value).w_fill().truncate().text_color(MUTED);
-                });
+            status_row(ui, key, value);
         }
     }
     pub(super) fn clear_history(&mut self, ui: &mut Ui<'_>, s: &mut State) {

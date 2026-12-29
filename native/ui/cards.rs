@@ -6,7 +6,11 @@ use std::time::Duration;
 impl Panel {
     pub(super) fn deck(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         let compact = w < 850.;
-        let search_w = (w * 0.25).clamp(135., 260.);
+        let search_w = if s.demo && w < 410. {
+            116.
+        } else {
+            (w * 0.25).clamp(135., 260.)
+        };
         let n = s.new_items();
         let mut in_search = self.editing || ime;
         let original = s.screen;
@@ -192,6 +196,17 @@ impl Panel {
                 s.select(id);
             }
         }
+        // On small panels reserve a separate line for navigation and receipts.
+        // A one-column panel must still let a pointer reach older cards.
+        let stacked = count > 0 && w <= 745.;
+        if stacked {
+            ui.row()
+                .w_fill()
+                .h(32)
+                .gap(6)
+                .items_center()
+                .children(|ui| Self::navigation(ui, s, w, status, count));
+        }
         let enabled = s.selected.ready().is_some() && !s.busy();
         let mut keyboard = !in_search && !s.busy() && ui.window_focused();
         ui.row()
@@ -200,66 +215,10 @@ impl Panel {
             .gap(if compact { 6 } else { 10 })
             .items_center()
             .children(|ui| {
-                let feedback = s.message.is_some() || s.capture_issue.is_some();
-                if count > 0 && w > 480. && (w > 745. || !feedback) {
-                    if ui
-                        .button("上一条")
-                        .aria_label("上一条")
-                        .tooltip("上一条")
-                        .icon(I::ChevronLeft)
-                        .icon_only()
-                        .small()
-                        .outline()
-                        .disabled(s.busy() || status == Some(0))
-                        .clicked()
-                    {
-                        s.move_selection(-1);
-                        ui.clear_focus()
-                    }
-                    hint(ui, format!("{} / {count}", status.map_or(0, |i| i + 1)));
-                    if ui
-                        .button("下一条")
-                        .aria_label("下一条")
-                        .tooltip("下一条")
-                        .icon(I::ChevronRight)
-                        .icon_only()
-                        .small()
-                        .outline()
-                        .disabled(s.busy() || status == Some(count - 1))
-                        .clicked()
-                    {
-                        s.move_selection(1);
-                        ui.clear_focus()
-                    }
-                    if w > 800. {
-                        ui.vertical_separator()
-                    }
-                }
-                if w > 745. || count == 0 || feedback {
-                    let (msg, color) = if let Some(m) = s.message {
-                        (m.to_string(), TEAL)
-                    } else if s.demo {
-                        ("示例操作不会读写系统剪贴板".into(), MUTED)
-                    } else if let Some(e) = s.capture_issue {
-                        (e.message().into(), WARN)
-                    } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
-                        ("请重新选择要使用的记录".into(), MUTED)
-                    } else if s.recording == Recording::Paused {
-                        ("记录已暂停".into(), WARN)
-                    } else if s.target_available() {
-                        ("纯文本 · 确认后返回原窗口".into(), INK)
-                    } else if !s.anchor_ready() {
-                        ("等待系统校验 · 可刷新重试".into(), WARN)
-                    } else {
-                        ("仅复制  ·  纯文本".into(), MUTED)
-                    };
-                    ui.text(msg)
-                        .w_fill()
-                        .truncate()
-                        .text_size(13)
-                        .text_color(color);
-                } else {
+                if stacked {
                     ui.spacer()
+                } else {
+                    Self::navigation(ui, s, w, status, count);
                 }
                 if count > 0 {
                     let preview = ui
@@ -293,6 +252,65 @@ impl Panel {
                 Self::submit(s, Intent::Paste)
             }
         }
+    }
+
+    fn navigation(ui: &mut Ui<'_>, s: &mut State, w: f32, status: Option<usize>, count: usize) {
+        if count > 1 || (count == 1 && w > 745.) {
+            if ui
+                .button("上一条")
+                .aria_label("上一条")
+                .tooltip("上一条")
+                .icon(I::ChevronLeft)
+                .icon_only()
+                .small()
+                .outline()
+                .disabled(s.busy() || status == Some(0))
+                .clicked()
+            {
+                s.move_selection(-1);
+                ui.clear_focus()
+            }
+            hint(ui, format!("{} / {count}", status.map_or(0, |i| i + 1)));
+            if ui
+                .button("下一条")
+                .aria_label("下一条")
+                .tooltip("下一条")
+                .icon(I::ChevronRight)
+                .icon_only()
+                .small()
+                .outline()
+                .disabled(s.busy() || status == Some(count - 1))
+                .clicked()
+            {
+                s.move_selection(1);
+                ui.clear_focus()
+            }
+            if w > 800. {
+                ui.vertical_separator()
+            }
+        }
+        let (msg, color) = if let Some(m) = s.message {
+            (m.to_string(), TEAL)
+        } else if s.demo {
+            ("示例操作不会读写系统剪贴板".into(), MUTED)
+        } else if let Some(e) = s.capture_issue {
+            (e.message().into(), WARN)
+        } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
+            ("请重新选择要使用的记录".into(), MUTED)
+        } else if s.recording == Recording::Paused {
+            ("记录已暂停".into(), WARN)
+        } else if s.target_available() {
+            ("纯文本 · 确认后返回原窗口".into(), INK)
+        } else if !s.anchor_ready() {
+            ("等待系统校验 · 可刷新重试".into(), WARN)
+        } else {
+            ("仅复制  ·  纯文本".into(), MUTED)
+        };
+        ui.text(msg)
+            .w_fill()
+            .truncate()
+            .text_size(13)
+            .text_color(color);
     }
 
     fn field_intent(&mut self, ui: &mut Ui<'_>, s: &mut State, input: &cpui::Response, ime: bool) {
@@ -437,6 +455,7 @@ impl Panel {
                     } else {
                         "复制纯文本"
                     })
+                    .aria_label("复制纯文本")
                     .icon(I::Copy)
                     .disabled(!enabled || !s.anchor_ready());
                 if (if paste {
@@ -449,25 +468,35 @@ impl Panel {
                     Self::submit(s, Intent::Copy)
                 }
                 if paste {
-                    let target = display_name(
-                        s.target_name().unwrap_or("原窗口"),
-                        if w > 860. { 20 } else { 10 },
-                    );
+                    let app = s.target_name().unwrap_or("原窗口");
+                    let max = if w < 410. {
+                        4
+                    } else if w < 500. {
+                        7
+                    } else if w > 860. {
+                        20
+                    } else {
+                        10
+                    };
+                    let target = display_name(app, max);
                     let label = if w >= 780. {
                         format!("粘贴到 {target}  Enter")
                     } else {
                         format!("粘贴到 {target}")
                     };
-                    if ui
+                    let action = format!("以纯文本粘贴到 {}", display_name(app, 80));
+                    let paste = ui
                         .button(label)
                         .primary()
-                        .icon(I::Clipboard)
-                        .tooltip(format!(
-                            "以纯文本粘贴到 {}",
-                            display_name(s.target_name().unwrap_or("原窗口"), 80)
-                        ))
-                        .disabled(!enabled || !s.anchor_ready())
-                        .clicked()
+                        .aria_label(&action)
+                        .tooltip(action)
+                        .disabled(!enabled || !s.anchor_ready());
+                    if (if w < 410. {
+                        paste
+                    } else {
+                        paste.icon(I::Clipboard)
+                    })
+                    .clicked()
                     {
                         Self::submit(s, Intent::Paste)
                     }
@@ -527,22 +556,30 @@ impl Panel {
                     .line_height(24)
                     .w_fill();
             });
+        let msg = if let Some(m) = s.message {
+            m
+        } else if s.demo {
+            "示例内容 · 不写入系统"
+        } else if row.protected {
+            "已应用保护 · 仅纯文本"
+        } else {
+            "仅纯文本"
+        };
+        let stacked = w < 640.;
+        if stacked {
+            hint(ui, msg);
+        }
         ui.row()
             .w_fill()
             .items_center()
             .h(40)
-            .gap(12)
+            .gap(if stacked { 6 } else { 12 })
             .children(|ui| {
-                let msg = if let Some(m) = s.message {
-                    m
-                } else if s.demo {
-                    "示例内容 · 不写入系统"
-                } else if row.protected {
-                    "已应用保护 · 仅纯文本"
+                if stacked {
+                    ui.spacer()
                 } else {
-                    "仅纯文本"
-                };
-                ui.text(msg).w_fill().text_color(MUTED).truncate();
+                    ui.text(msg).w_fill().text_color(MUTED).truncate();
+                }
                 if ui.button("返回").outline().clicked() {
                     self.escape(ui, s)
                 }
@@ -563,6 +600,8 @@ impl Panel {
 
     pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let armed = s.screen == Screen::ConfirmReplace;
+        let (width, height) = ui.window_size();
+        let compact = width < 540. || height < 352.;
         self.title(
             ui,
             s,
@@ -581,8 +620,8 @@ impl Panel {
         }
         ui.column()
             .fill()
-            .p(25)
-            .gap(14)
+            .p(if compact { 14 } else { 25 })
+            .gap(if compact { 8 } else { 14 })
             .bg(WHITE)
             .border(1, STROKE)
             .rounded(14)
@@ -597,6 +636,8 @@ impl Panel {
                 .text_size(20);
                 ui.text(if armed {
                     "只替换剪贴板，不会发送粘贴按键。若内容再次变化，会停止操作。"
+                } else if !can {
+                    "可刷新后重新选择记录，或保留新内容并收起面板。"
                 } else {
                     "刷新后可重新选择记录。只有能锁定并复核剪贴板时，才允许另行确认覆盖。"
                 })
@@ -612,7 +653,7 @@ impl Panel {
         ui.row()
             .w_fill()
             .h(40)
-            .gap(12)
+            .gap(if compact { 6 } else { 12 })
             .items_center()
             .children(|ui| {
                 if armed && !can {
@@ -622,12 +663,8 @@ impl Panel {
                     let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
                     ui.key(stamp, |ui| {
                         if armed {
-                            if ui
-                                .button("确认替换并复制")
-                                .danger()
-                                .disabled(s.busy())
-                                .clicked()
-                            {
+                            let replace = ui.button("确认替换并复制").danger().disabled(s.busy());
+                            if (if compact { replace.small() } else { replace }).clicked() {
                                 Self::submit(s, Intent::Replace)
                             }
                         } else if ui.button("仍要替换…").outline().clicked() {

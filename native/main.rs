@@ -1,10 +1,16 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 //! Cliploom M0. A single native event loop owns every window and OS registration.
 mod brand;
+#[cfg(test)]
+mod offscreen;
 mod ui;
 
-use cliploom::{instance::Instance, platform::Desktop, session::Session};
+#[cfg(not(test))]
+use cliploom::platform::Desktop;
+use cliploom::{instance::Instance, session::Session};
 use cpui::{App, AppControl, Options, Ui, Window};
+#[cfg(test)]
+use offscreen::Desktop;
 use ui::Panel;
 
 struct Shell {
