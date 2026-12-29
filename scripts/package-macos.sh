@@ -38,19 +38,18 @@ short=${version%%[-+]*}
 build=${CLIPLOOM_BUILD_NUMBER:-1}
 [[ "$build" =~ ^[1-9][0-9]{0,3}$ ]] || die 'invalid build number'
 export MACOSX_DEPLOYMENT_TARGET=11.0
+source_icon="$assets/Cliploom.icns"
+[[ -f "$source_icon" && -s "$source_icon" && ! -L "$source_icon" ]] || die 'missing or invalid source icon'
 
 make_plist() {
-    local icon=''
-    if [[ -f "$assets/Cliploom.icns" ]]; then
-        icon='<key>CFBundleIconFile</key><string>Cliploom.icns</string>'
-    fi
+    local icon='<key>CFBundleIconFile</key><string>Cliploom.icns</string>'
     sed -e "s/@VERSION@/$version/g" -e "s/@SHORT_VERSION@/$short/g" \
         -e "s/@BUILD@/$build/g" -e "s/@MIN_OS@/$MACOSX_DEPLOYMENT_TARGET/g" \
         -e "s|<!-- @ICON@ -->|$icon|" "$assets/Info.plist.in" > "$1"
 }
 
 check_plist() {
-    local icon_file=$2
+    local icon_file=$2 revision=${3:-current}
     if [[ $(uname -s) == Darwin ]]; then
         /usr/bin/plutil -lint "$1"
         local full product number
@@ -60,6 +59,14 @@ check_plist() {
         [[ "$product" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
            "$product" == "${full%%[-+]*}" &&
            "$number" =~ ^[1-9][0-9]{0,3}$ ]] || die 'unexpected bundle version'
+        if [[ "$revision" == current ]]; then
+            [[ "$full" == "$version" ]] || die 'bundle version differs from Cargo.toml'
+            # A previously built app may have a custom build number. Only pin
+            # it on re-verification if the caller explicitly supplied one.
+            if [[ "$mode" != --verify || -n "${CLIPLOOM_BUILD_NUMBER:-}" ]]; then
+                [[ "$number" == "$build" ]] || die 'unexpected build number'
+            fi
+        fi
         [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$1") == Cliploom &&
            $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1") == org.cliploom.desktop &&
            $(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$1") == APPL &&
@@ -67,9 +74,12 @@ check_plist() {
            $(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$1") == true ]] || die 'unexpected bundle identity'
         local icon_name
         icon_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$1" 2>/dev/null || true)
-        if [[ -f "$icon_file" || -n "$icon_name" ]]; then
-            [[ "$icon_name" == Cliploom.icns && -s "$icon_file" && ! -L "$icon_file" ]] || die 'missing or mismatched icon'
+        if [[ "$revision" == current || -f "$icon_file" || -n "$icon_name" ]]; then
+            [[ "$icon_name" == Cliploom.icns && -f "$icon_file" && -s "$icon_file" && ! -L "$icon_file" ]] || die 'missing or mismatched icon'
             [[ $(/usr/bin/sips -g format "$icon_file") == *'format: icns'* ]] || die 'invalid icon'
+            if [[ "$revision" == current ]]; then
+                /usr/bin/cmp -s "$source_icon" "$icon_file" || die 'bundle icon differs from source'
+            fi
         fi
         printf 'Bundle version %s (%s)\n' "$full" "$number"
     else
@@ -80,23 +90,22 @@ with open(sys.argv[1], 'rb') as stream:
 expected = dict(CFBundleExecutable="Cliploom", CFBundleIdentifier="org.cliploom.desktop",
                 LSUIElement=True, CFBundlePackageType="APPL", CliploomVersion=sys.argv[2],
                 CFBundleShortVersionString=sys.argv[3], CFBundleVersion=sys.argv[4],
-                LSMinimumSystemVersion=sys.argv[5])
+                LSMinimumSystemVersion=sys.argv[5], CFBundleIconFile="Cliploom.icns")
 for key, value in expected.items():
     if data.get(key) != value:
         sys.exit(f"invalid {key}")
 icon = pathlib.Path(sys.argv[6])
-if icon.exists() or "CFBundleIconFile" in data:
-    if data.get("CFBundleIconFile") != "Cliploom.icns" or not icon.is_file() or icon.is_symlink():
-        sys.exit("missing or mismatched icon")
-    raw = icon.read_bytes()
-    if len(raw) <= 8 or raw[:8] != struct.pack(">4sI", b"icns", len(raw)):
-        sys.exit("invalid icns header")
-    at = 8
-    while at < len(raw):
-        length = int.from_bytes(raw[at + 4:at + 8], "big")
-        if length <= 8 or at + length > len(raw):
-            sys.exit("invalid icns entry")
-        at += length
+if not icon.is_file() or icon.is_symlink():
+    sys.exit("missing or mismatched icon")
+raw = icon.read_bytes()
+if len(raw) <= 8 or raw[:8] != struct.pack(">4sI", b"icns", len(raw)):
+    sys.exit("invalid icns header")
+at = 8
+while at < len(raw):
+    length = int.from_bytes(raw[at + 4:at + 8], "big")
+    if length <= 8 or at + length > len(raw):
+        sys.exit("invalid icns entry")
+    at += length
 PY
     fi
 }
@@ -109,7 +118,7 @@ verify_app() {
         ! \( -type f \( -path ./Contents/Info.plist -o -path ./Contents/MacOS/Cliploom \
         -o -path ./Contents/Resources/Cliploom.icns -o -path ./Contents/_CodeSignature/CodeResources \) \) -print)
     [[ -z "$other" ]] || die 'unexpected file or symlink in the app'
-    check_plist "$app/Contents/Info.plist" "$app/Contents/Resources/Cliploom.icns"
+    check_plist "$app/Contents/Info.plist" "$app/Contents/Resources/Cliploom.icns" "${2:-current}"
     [[ $(/usr/bin/file -b "$exe") == *Mach-O*executable* ]] || die 'expected a Mach-O executable'
     linked=$(/usr/bin/otool -L "$exe" | awk 'NR>1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print $1}')
     [[ -z "$linked" ]] || die "non-system dependency: $linked"
@@ -151,9 +160,7 @@ app="$stage/Cliploom.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$target/$host/release/cliploom" "$app/Contents/MacOS/Cliploom"
 make_plist "$app/Contents/Info.plist"
-if [[ -f "$assets/Cliploom.icns" ]]; then
-    install -m 644 "$assets/Cliploom.icns" "$app/Contents/Resources/Cliploom.icns"
-fi
+install -m 644 "$source_icon" "$app/Contents/Resources/Cliploom.icns"
 
 identity=${CLIPLOOM_SIGN_IDENTITY:--}
 stamp=--timestamp
@@ -161,7 +168,9 @@ stamp=--timestamp
 /usr/bin/codesign --force --options runtime "$stamp" --sign "$identity" "$app"
 verify_app "$app"
 if [[ -e "$bundle" || -L "$bundle" ]]; then
-    verify_app "$bundle"
+    # A previously signed version may have a different version and artwork.
+    # Retain its identity, layout, dependency and signature checks.
+    verify_app "$bundle" previous
     mv "$bundle" "$stage/previous.app"
 fi
 mv "$app" "$bundle"

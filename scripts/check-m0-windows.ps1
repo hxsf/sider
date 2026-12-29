@@ -97,10 +97,12 @@ try {
         }
         $oldInstall = $env:RUSTUP_AUTO_INSTALL
         $oldOffline = $env:CARGO_NET_OFFLINE
+        $oldDesktop = $env:CLIPLOOM_DISPOSABLE_DESKTOP
         Push-Location -LiteralPath $root
         try {
             $env:RUSTUP_AUTO_INSTALL = '0'
             $env:CARGO_NET_OFFLINE = 'true'
+            $env:CLIPLOOM_DISPOSABLE_DESKTOP = $null
             $compiler = & rustc.exe -vV 2>$null
             if ($LASTEXITCODE -ne 0) { throw 'toolchain' }
             $msvc = Get-CliploomRustHost $compiler
@@ -110,11 +112,24 @@ try {
             $stage = 'native-MSVC-required-no-emulation-or-cross-builds'
             if (!(Test-CliploomNativeTarget $arch $msvc)) { throw 'architecture' }
 
-            # Only named synthetic suites. No desktop harness or ignored tests.
+            # Only libtest harnesses, including offscreen CPUI frames.
+            # Never run desktop harnesses or rely on exit code alone.
             $stage = 'offline-logic-tests-or-cached-dependencies'
-            & cargo.exe test --locked --offline --target $msvc --target-dir .stage/windows --quiet --test capture --test history --test keyboard --test lifecycle --test runtime --test submission *> $null
-            if ($LASTEXITCODE -ne 0) { throw 'tests' }
-            Write-Output 'PASS local synthetic tests | capture, history, keyboard, lifecycle, runtime, submission'
+            $suites = @('capture', 'cpui_isolation', 'history', 'keyboard', 'lifecycle', 'runtime', 'submission')
+            $testArgs = @('test', '--locked', '--offline', '--target', $msvc, '--target-dir', '.stage/windows',
+                '--quiet', '--color', 'never', '--lib', '--bin', 'cliploom')
+            foreach ($suite in $suites) { $testArgs += @('--test', $suite) }
+            $testArgs += @('--', '--color', 'never',
+                '--skip', 'platform::windows::clipboard::tests::isolated_windows_roundtrip',
+                '--skip', 'platform::windows::delivery::isolated_receiver')
+            $counts = @(& cargo.exe @testArgs 2>$null | ForEach-Object {
+                if ($_ -cmatch '^test result: ok\. ([0-9]+) passed; 0 failed;') { [int]$Matches[1] }
+            })
+            if ($LASTEXITCODE -ne 0 -or $counts.Count -ne ($suites.Count + 2) -or $counts -contains 0) {
+                throw 'tests'
+            }
+            $passed = ($counts | Measure-Object -Sum).Sum
+            Write-Output "PASS local synthetic tests | $passed passed | lib, bin, $($suites -join ', ')"
 
             $stage = 'offline-MSVC-package-and-verification'
             & $pack -Offline -Target $msvc -OutputPath $localExe *> $null
@@ -125,6 +140,7 @@ try {
         } finally {
             $env:RUSTUP_AUTO_INSTALL = $oldInstall
             $env:CARGO_NET_OFFLINE = $oldOffline
+            $env:CLIPLOOM_DISPOSABLE_DESKTOP = $oldDesktop
             Pop-Location
         }
     }

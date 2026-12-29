@@ -76,10 +76,16 @@ stage='包描述和图标预检'
 /bin/bash scripts/package-macos.sh --check
 
 stage='离线逻辑测试与依赖缓存'
-passed=$(cargo test --frozen --target "$host" --lib --test capture --test history \
-    --test lifecycle --test runtime --test submission -- --skip platform::macos::board::isolated |
-    awk '/^test result: ok\. [1-9][0-9]* passed;/ {sets++; n += $4}
-         END {if (sets != 6) exit 1; print n}')
+# Only libtest harnesses, including offscreen CPUI frames. Do not run any
+# harness-free desktop target, even if the caller left a test switch set.
+suites=(capture cpui_isolation history keyboard lifecycle runtime submission)
+targets=(--lib --bin cliploom)
+for suite in "${suites[@]}"; do targets+=(--test "$suite"); done
+passed=$(cargo test --frozen --target "$host" --color never "${targets[@]}" \
+    -- --color never --skip platform::macos::board::isolated |
+    awk -v expected=$((${#suites[@]} + 2)) '
+         /^test result: ok\. [0-9]+ passed; 0 failed;/ {sets++; n += $4; if (!$4) empty=1}
+         END {if (sets != expected || empty) exit 1; print n}')
 printf '离线逻辑测试 · %s 项通过\n' "$passed" >&3
 stage='本机 release 构建与链接'
 cargo build --frozen --release --target "$host" --bin cliploom
