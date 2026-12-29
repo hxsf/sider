@@ -949,7 +949,18 @@ impl Input {
                 end = i;
             }
         }
-        self.held_keys.extend(later.iter().map(|&(key, from)| (key, from - at)));
+        // A later pass replays editing keys without their shortcuts. In an
+        // isolated panel a modified Return must never become a bare activation
+        // after Tab or text. Match the panel guard for mixed Return batches.
+        let enter = Shortcut::new(Key::Enter);
+        let block_enter = crate::isolation::enabled()
+            && self.shortcuts.iter().any(|s| s.key == enter.key && *s != enter);
+        self.held_keys.extend(
+            later
+                .iter()
+                .filter(|&&(key, _)| !block_enter || key != Key::Enter)
+                .map(|&(key, from)| (key, from - at)),
+        );
         self.key_text.truncate(n + 1);
         self.held_text.push_str(&self.text[at..]);
         self.text.truncate(at);
