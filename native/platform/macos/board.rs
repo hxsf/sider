@@ -125,6 +125,45 @@ fn decode(data: &NSData) -> Result<String, Fault> {
     Ok(s)
 }
 
+// A provider may render each representation separately. Check access, origin,
+// generation and the operation lease on both sides of each data request.
+fn read_items(
+    items: &NSArray<NSPasteboardItem>,
+    with_html: bool,
+    check: impl Fn() -> Result<(), Fault>,
+) -> Result<Payload, Fault> {
+    if items.len() != 1 {
+        return Err(Fault::Unsupported);
+    }
+    let item = items.objectAtIndex(0);
+    let formats = item.types();
+    if formats.len() > 128 {
+        return Err(Fault::TooLarge);
+    }
+    if formats
+        .to_vec()
+        .iter()
+        .any(|s| s.length() > 512 || sensitive(&s.to_string()))
+    {
+        return Err(Fault::Sensitive);
+    }
+    let fetch = |ty: &NSString| {
+        check()?;
+        let value = item.dataForType(ty);
+        check()?;
+        let value = value.ok_or(Fault::Unavailable)?;
+        decode(&value)
+    };
+    let text = fetch(ns_string!("public.utf8-plain-text"))?;
+    let html = if with_html {
+        Some(fetch(ns_string!("public.html"))?)
+    } else {
+        None
+    };
+    check()?;
+    Ok(Payload { text, html })
+}
+
 struct WriteLock<'a>(&'a AtomicBool);
 impl Drop for WriteLock<'_> {
     fn drop(&mut self) {
@@ -225,36 +264,7 @@ impl Clipboard for Board {
             let items = board.pasteboardItems();
             check()?;
             let items = items.ok_or(Fault::Unavailable)?;
-            if items.len() != 1 {
-                return Err(Fault::Unsupported);
-            }
-            let item = items.objectAtIndex(0);
-            let formats = item.types();
-            if formats.len() > 128 {
-                return Err(Fault::TooLarge);
-            }
-            if formats
-                .to_vec()
-                .iter()
-                .any(|s| s.length() > 512 || sensitive(&s.to_string()))
-            {
-                return Err(Fault::Sensitive);
-            }
-            let fetch = |ty: &NSString| {
-                check()?;
-                let value = item.dataForType(ty);
-                check()?;
-                let value = value.ok_or(Fault::Unavailable)?;
-                decode(&value)
-            };
-            let text = fetch(ns_string!("public.utf8-plain-text"))?;
-            let html = if expected.html {
-                Some(fetch(ns_string!("public.html"))?)
-            } else {
-                None
-            };
-            check()?;
-            Ok(Payload { text, html })
+            read_items(&items, expected.html, check)
         })
     }
 
@@ -414,3 +424,6 @@ mod tests {
 
 #[cfg(test)]
 mod isolated;
+
+#[cfg(test)]
+mod unpublished;
