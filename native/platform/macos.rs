@@ -136,7 +136,7 @@ impl Host for Desktop {
         }
         let state = Rc::new(State {
             keys: keys::Keys::install(),
-            sink,
+            sink: sink.clone(),
             active: RefCell::new(None),
             serial: Cell::new(0),
             suspended: Cell::new(0),
@@ -145,7 +145,7 @@ impl Host for Desktop {
         ACTIVE.with(|slot| slot.replace(Rc::downgrade(&state)));
         Ok(Self {
             state,
-            menu: menu::Menu::new(mtm),
+            menu: menu::Menu::new(mtm, sink),
             board: Arc::default(),
         })
     }

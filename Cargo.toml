@@ -36,7 +36,7 @@ objc2 = "0.6.5"
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "AuthSession"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std", "NSArray", "NSData", "NSString", "NSNotification", "NSDistributedNotificationCenter",
-    "NSObject", "NSRunLoop", "NSThread", "NSDate", "NSDictionary"
+    "NSObject", "NSRunLoop", "NSThread", "NSDate", "NSDictionary", "NSKeyValueObserving"
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSPasteboard",

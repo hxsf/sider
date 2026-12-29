@@ -1,7 +1,10 @@
 //! Status item and session notifications share AppKit's main run loop.
 //! No second application delegate, event tap, helper, or login item.
 use super::*;
-use objc2::{MainThreadOnly, define_class, rc::Retained, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained,
+    runtime::AnyObject, sel,
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationDidHideNotification, NSMenu, NSMenuItem, NSRunningApplication,
     NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace, NSWorkspaceApplicationKey,
@@ -10,13 +13,75 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
-    NSCopying, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
-    NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol, NSString, ns_string,
+    NSCopying, NSDictionary, NSDistributedNotificationCenter, NSKeyValueObservingOptions,
+    NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior, NSObject,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, ns_string,
 };
+use std::ffi::c_void;
 
 const LOCK: u8 = 1;
 const SLEEP: u8 = 2;
 const INACTIVE: u8 = 4;
+
+define_class!(
+    // SAFETY: NSObject has no subclassing restrictions. KVO can deliver on
+    // the thread that changed the property. Only the thread-safe sink is
+    // accessible here; all status item queries stay on the main loop.
+    #[unsafe(super = NSObject)]
+    #[name = "CliploomM0StatusVisibility"]
+    #[ivars = Sink]
+    struct VisibilityObserver;
+
+    impl VisibilityObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn changed(
+            &self,
+            path: Option<&NSString>,
+            object: Option<&AnyObject>,
+            change: Option<&NSDictionary<NSString, AnyObject>>,
+            context: *mut c_void,
+        ) {
+            if context == self.context() && path == Some(ns_string!("visible")) {
+                (self.ivars())(NativeEvent::AccessChanged);
+            } else {
+                // SAFETY: forward the original KVO arguments unchanged.
+                unsafe {
+                    let _: () = msg_send![super(self), observeValueForKeyPath: path,
+                        ofObject: object, change: change, context: context];
+                }
+            }
+        }
+    }
+);
+
+impl VisibilityObserver {
+    fn context(&self) -> *mut c_void {
+        std::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    fn install(item: &NSObject, sink: Sink) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(sink);
+        // SAFETY: NSObject init, then observe the documented KVO-compliant
+        // NSStatusItem.visible key. Menu retains both objects until remove.
+        unsafe {
+            let observer: Retained<Self> = msg_send![super(this), init];
+            item.addObserver_forKeyPath_options_context(
+                &observer,
+                ns_string!("visible"),
+                NSKeyValueObservingOptions::empty(),
+                observer.context(),
+            );
+            observer
+        }
+    }
+
+    fn remove(&self, item: &NSObject) {
+        // SAFETY: pair the exact registration before removing the status item.
+        unsafe {
+            item.removeObserver_forKeyPath_context(self, ns_string!("visible"), self.context());
+        }
+    }
+}
 
 define_class!(
     // SAFETY: no subclass restrictions for NSObject. This delegate is
@@ -98,16 +163,15 @@ pub(super) struct Menu {
     pause: Retained<NSMenuItem>,
     inherited: Option<Retained<NSMenu>>,
     services: Option<Retained<NSMenu>>,
-    available: bool,
+    visibility: Retained<VisibilityObserver>,
 }
 
 impl Menu {
-    pub(super) fn new(mtm: MainThreadMarker) -> Self {
+    pub(super) fn new(mtm: MainThreadMarker, sink: Sink) -> Self {
         // SAFETY: standard inherited NSObject initialization, no ivars.
         let actions: Retained<Actions> = unsafe { objc2::msg_send![Actions::alloc(mtm), init] };
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-        let button = item.button(mtm);
-        if let Some(button) = button.as_ref() {
+        if let Some(button) = item.button(mtm) {
             button.setTitle(ns_string!("Cliploom"));
         }
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Cliploom"));
@@ -132,6 +196,7 @@ impl Menu {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         make(&menu, 3, ns_string!("退出 Cliploom"), no_key);
         item.setMenu(Some(&menu));
+        let visibility = VisibilityObserver::install(&item, sink);
 
         // winit installs a general-purpose app menu at launch. Do not offer
         // Services a route to the private editor. Both app-specific keyboard
@@ -215,12 +280,22 @@ impl Menu {
             pause,
             inherited,
             services,
-            available: button.is_some(),
+            visibility,
         }
     }
 
     pub(super) fn available(&self) -> bool {
-        self.available
+        // A status item may keep its button after removal. Use its logical
+        // visibility, not window geometry or temporary menu bar occlusion.
+        let mtm = self.actions.mtm();
+        self.item.isVisible()
+            && self.item.statusBar().is_some()
+            && self.item.button(mtm).is_some_and(|b| b.isEnabled())
+            && self
+                .item
+                .menu(mtm)
+                .and_then(|menu| menu.itemWithTag(1))
+                .is_some_and(|entry| entry.isEnabled() && !entry.isHidden())
     }
     pub(super) fn capture(&self, active: Option<bool>) {
         self.pause.setTitle(match active {
@@ -233,6 +308,7 @@ impl Menu {
 
 impl Drop for Menu {
     fn drop(&mut self) {
+        self.visibility.remove(&self.item);
         // SAFETY: unregister before the Objective-C observer is released.
         unsafe {
             NSNotificationCenter::defaultCenter().removeObserver(&self.actions);
@@ -246,5 +322,58 @@ impl Drop for Menu {
         app.setServicesMenu(self.services.as_deref());
         self.item.setMenu(None);
         NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    define_class!(
+        // SAFETY: Foundation-only fixture with the same KVO key and BOOL
+        // accessors as NSStatusItem. No app, status bar or GUI session.
+        #[unsafe(super = NSObject)]
+        #[name = "CliploomM0VisibilityFixture"]
+        #[ivars = Cell<bool>]
+        struct Fixture;
+
+        impl Fixture {
+            #[unsafe(method(isVisible))]
+            fn visible(&self) -> bool {
+                self.ivars().get()
+            }
+
+            #[unsafe(method(setVisible:))]
+            fn set_visible(&self, value: bool) {
+                self.ivars().set(value);
+            }
+        }
+    );
+
+    #[test]
+    fn visibility_changes_wake_the_coordinator_until_detached() {
+        objc2::rc::autoreleasepool(|_| {
+            let (tx, rx) = mpsc::channel();
+            let sink: Sink = Arc::new(move |event| {
+                let _ = tx.send(event);
+            });
+            let this = Fixture::alloc().set_ivars(Cell::new(true));
+            // SAFETY: NSObject initialization followed by the fixture's own
+            // setter via Objective-C dispatch so Foundation KVO can intercept.
+            let item: Retained<Fixture> = unsafe { msg_send![super(this), init] };
+            let set = |value: bool| unsafe {
+                let _: () = msg_send![&*item, setVisible: value];
+            };
+            let observer = VisibilityObserver::install(&item, sink);
+            assert!(rx.try_recv().is_err());
+            for value in [false, true] {
+                set(value);
+                assert!(matches!(rx.try_recv(), Ok(NativeEvent::AccessChanged)));
+            }
+            observer.remove(&item);
+            set(false);
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        });
     }
 }
