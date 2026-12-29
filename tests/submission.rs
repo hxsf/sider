@@ -42,6 +42,7 @@ struct Trace {
     reply: Option<Sent>,
     write_result: WriteResult,
     before_commit: Option<(Sender<()>, Receiver<()>)>,
+    during_restore: Option<(Sink, NativeEvent)>,
 }
 
 #[derive(Clone, Default)]
@@ -174,7 +175,11 @@ impl Host for Fake {
         self.released.load(SeqCst)
     }
     fn restore(&mut self, t: &Target) -> Result<(), Fault> {
-        self.state().restores += 1;
+        let mut state = self.state();
+        state.restores += 1;
+        if let Some((sink, event)) = state.during_restore.take() {
+            sink(event);
+        }
         self.focused(t).then_some(()).ok_or(Fault::NoTarget)
     }
     fn focused(&self, t: &Target) -> bool {
@@ -349,6 +354,20 @@ fn a_queued_panel_toggle_preempts_confirmation_in_the_current_frame() {
     assert_eq!(r.host.state().restores, 0);
     assert_eq!(r.app.stats().1, 0);
     r.no_commit();
+}
+
+#[test]
+fn a_close_received_inside_restore_cannot_proceed_to_write() {
+    for event in [NativeEvent::Hide, NativeEvent::Panel(Invocation::default())] {
+        let mut r = Rig::open("first");
+        r.host.state().during_restore = Some((r.notify.clone(), event));
+        r.submit(Intent::Paste);
+        r.settled();
+        assert!(!r.app.visible);
+        assert_eq!(r.host.state().restores, 1);
+        assert_eq!(r.app.stats().1, 0);
+        r.no_commit();
+    }
 }
 
 #[test]
@@ -586,6 +605,37 @@ fn replacement_consent_for_b_never_overwrites_c() {
     assert_eq!(s.writes, [(c, WriteMode::ReplaceOld)]);
     assert_eq!(s.text, "A");
     assert!(s.sends.is_empty());
+}
+
+#[test]
+#[ignore = "20-second wall-clock check, synthetic clipboard only"]
+fn replacement_expires_while_waiting_to_write() {
+    let mut r = Rig::open("A");
+    r.host.publish("B");
+    r.app.show_conflict();
+    let latest_expiry = Instant::now() + Duration::from_secs(20);
+    r.conflict();
+    let (enter, entered) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    r.host.state().before_commit = Some((enter, resumed));
+    // Confirm near the end of the 20-second window. The ordinary 3-second
+    // operation budget would outlive it if the original deadline were lost.
+    thread::sleep(
+        (latest_expiry - Duration::from_secs(1)).saturating_duration_since(Instant::now()),
+    );
+    let confirmed = Instant::now();
+    r.submit(Intent::Replace);
+    entered.recv_timeout(WAIT).unwrap();
+    thread::sleep(latest_expiry.saturating_duration_since(Instant::now()));
+    resume.send(()).unwrap();
+    r.settled();
+    assert!(
+        confirmed.elapsed() < OP_LIMIT,
+        "test missed the intended interval"
+    );
+    assert_eq!(r.host.state().text, "B");
+    assert_eq!(r.app.stats().1, 1);
+    r.no_commit();
 }
 
 #[test]

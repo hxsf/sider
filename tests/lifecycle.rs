@@ -36,6 +36,7 @@ struct State {
     change_at_use: AtomicBool,
     delay_generation: AtomicBool,
     generation_unavailable: AtomicBool,
+    close_during_generation: Mutex<Option<Sink>>,
     hold_metadata: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     hold_body: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     hold_receipt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
@@ -171,6 +172,9 @@ impl Host for Device {
     }
     fn current_generation(&self) -> Option<u64> {
         self.0.generation_checks.fetch_add(1, SeqCst);
+        if let Some(close) = self.0.close_during_generation.lock().unwrap().take() {
+            close(NativeEvent::Panel(Invocation::default()));
+        }
         if self.0.delay_generation.swap(false, SeqCst) {
             wait_out_io_limit();
         }
@@ -798,6 +802,18 @@ fn field_paste_cannot_leave_a_pending_editor_or_cross_a_scope_change() {
     assert!(r.app.take_field_paste(cleared).is_none());
     assert!(r.app.request_field_paste().is_err());
     assert_eq!(r.host.0.reads.load(SeqCst), 1);
+}
+
+#[test]
+fn panel_toggle_during_search_verification_does_not_fill_the_old_field() {
+    let mut r = Rig::ready();
+    let token = r.app.request_field_paste().unwrap();
+    *r.host.0.close_during_generation.lock().unwrap() = Some(r.signal.clone());
+    assert!(r.field_result(token).is_none());
+    r.until(|a| !a.visible);
+    assert!(r.app.query.is_empty());
+    assert_eq!(r.host.0.reads.load(SeqCst), 1);
+    assert_eq!(r.host.0.writes.load(SeqCst), 0);
 }
 
 #[test]

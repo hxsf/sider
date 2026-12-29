@@ -711,7 +711,7 @@ impl<H: Host> Session<H> {
             && self.screen == Screen::Cards
             && self.recording == Recording::On
             && self.primed()
-            && !self.workers.events.pending_control()
+            && !self.workers.events.pending_panel_close()
     }
     /// Authorised search is the only M0 editor accepting an external paste
     /// intent. It can reuse only the latest *observed* approved representation.
@@ -771,7 +771,7 @@ impl<H: Host> Session<H> {
             ..proof
         };
         self.policy.allows(&original).ok()?;
-        if !p.lease.valid() || Instant::now() >= p.deadline {
+        if !p.lease.valid() || Instant::now() >= p.deadline || !self.field_allowed() {
             return None;
         }
         Some(
@@ -888,13 +888,19 @@ impl<H: Host> Session<H> {
         if self.workers.events.pending_panel_close() {
             return Err(Fault::Expired);
         }
-        let ticket = Ticket::new(
+        let mut ticket = Ticket::new(
             self.serial(),
             intent,
             self.target.clone(),
             generation,
             lease,
         )?;
+        if intent == Intent::Replace {
+            // The last confirmation must not extend the original 20 seconds
+            // while waiting for the worker or for the platform write lock.
+            let conflict = self.conflict.as_ref().ok_or(Fault::Expired)?;
+            ticket.deadline = ticket.deadline.min(conflict.deadline);
+        }
         self.selected.claim(view)?;
         self.cancel_field_paste();
         // Do not return focus while Enter/Space is held. Repeated keydown
@@ -1045,6 +1051,12 @@ impl<H: Host> Session<H> {
             // restore() itself requires our panel to still be in the foreground.
             if let Err(e) = host.restore(target) {
                 self.resolve(Verified::Failed(e));
+                return;
+            }
+            // Returning focus can synchronously deliver a close. The request
+            // cannot be undone, but no write or send has been handed off yet.
+            if self.workers.events.pending_panel_close() {
+                self.cancel_panel_wait();
                 return;
             }
             self.operation.as_mut().unwrap().step = Step::Focus(Some(data.clone()));
