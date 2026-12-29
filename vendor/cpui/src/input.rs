@@ -827,6 +827,9 @@ pub struct Input {
     pub(crate) wheel_control: bool,
     /// One native paste request for this pass. Never carries text or enters held input.
     pub(crate) isolated_paste: bool,
+    /// Preedit was visible last frame or an IME event arrived before redraw.
+    /// Never retain the candidate text itself for this check.
+    pub(crate) composition_pending: bool,
     /// The keys added with [`push_key`](Input::push_key), each with the length `text` had then.
     key_text: Vec<(Key, usize)>,
     /// Text and keys held back for a later pass, as in `text` and `key_text`.

@@ -1558,9 +1558,11 @@ impl View {
             WindowEvent::Ime(ime) => {
                 match ime {
                     Ime::Preedit(text, cursor) => {
+                        self.ctx.input.composition_pending |= !text.is_empty();
                         (self.ctx.input.preedit, self.ctx.input.preedit_cursor) = (text, cursor);
                     }
                     Ime::Commit(text) => {
+                        self.ctx.input.composition_pending = true;
                         self.ctx.input.preedit.clear();
                         self.ctx.input.text.push_str(&text);
                         self.touched = true;

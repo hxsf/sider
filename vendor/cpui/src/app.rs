@@ -221,7 +221,7 @@ impl<'a> AppControl<'a> {
     }
 
     /// Whether a visible window has an unclaimed Escape, a primary pointer
-    /// press, hold or release, or an accessibility click awaiting UI handling.
+    /// press, hold or release, an IME transition or a pending accessibility click.
     /// See [`crate::Context::pending_panel_input`]. Hidden windows never defer
     /// a handoff. No input is consumed and no redraw is scheduled here.
     pub fn pending_panel_input(&self, window: Window) -> bool {

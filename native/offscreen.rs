@@ -531,6 +531,26 @@ fn candidate_selection_and_modified_space_cannot_grant_consent() {
 }
 
 #[test]
+fn finishing_composition_cannot_replay_consent_after_tab() {
+    for key in [InputKey::Enter, InputKey::Space] {
+        let mut f = Fixture::new(1120., 380.);
+        let consent = f.button("开启本次记录");
+        assert!(f.action(f.button("试用示例"), Action::Focus));
+        f.frame();
+        f.ctx.input.preedit.push_str("候选");
+        f.frame();
+        f.ctx.input.preedit.clear();
+        f.ctx.input.push_shortcut(Shortcut::new(InputKey::Tab));
+        f.key(key);
+        assert_eq!(f.state().recording, Recording::Off);
+        assert_eq!(f.ctx.accessibility().focus, consent);
+        f.key(key);
+        f.wait(Session::primed);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+    }
+}
+
+#[test]
 fn a_queued_cancel_wins_over_enter_in_the_same_batch() {
     for (click, redraw_first) in [(true, true), (true, false), (false, false)] {
         let mut f = Fixture::new(1120., 380.);

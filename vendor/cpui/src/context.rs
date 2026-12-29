@@ -1144,11 +1144,13 @@ impl Context {
     /// In input isolation, let the UI handle a possible panel cancellation
     /// before handing off focus. A primary press stays pending across redraws
     /// while held, and through the UI pass that processes its release.
-    /// Like queued accessibility clicks, it is independent of IME composition.
+    /// IME input includes the frame accepting or dismissing a candidate.
     /// This snapshot neither consumes input nor requests another frame.
     pub fn pending_panel_input(&self) -> bool {
         crate::isolation::enabled()
             && (self.pending_escape()
+                || self.input.composition_pending
+                || !self.input.preedit.is_empty()
                 || self.input.pressed
                 || self.input.down
                 || self.input.released
@@ -1305,10 +1307,12 @@ impl Context {
         // Redraw may precede the next app update. Never let Enter/Space
         // overtake queued cancellation, double-activate a click, or turn
         // candidate selection into a command. Keep the actual click and text.
-        let composing = !self.input.preedit.is_empty() && crate::isolation::enabled();
-        if composing || self.pending_panel_input() {
+        if self.pending_panel_input() {
             self.input.cancel_panel_activation();
         }
+        // Sample before splitting: Tab can move the selection key into a
+        // later layout pass which would otherwise see an empty preedit.
+        self.input.composition_pending = !self.input.preedit.is_empty();
         // Input that has to follow a key's effect waits for a later pass, as do requests from
         // assistive technology after the first.
         self.input.hold_later();
