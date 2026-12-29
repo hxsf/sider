@@ -16,6 +16,7 @@ use std::{
 pub struct Stats {
     pub reads: AtomicUsize,
     pub writes: AtomicUsize,
+    pub verified_writes: AtomicUsize,
     pub missed: AtomicUsize,
     pub searches: AtomicUsize,
 }
@@ -345,6 +346,11 @@ impl Workers {
                             cmd.data.as_deref(),
                             &cmd.permit,
                         );
+                        // Record the worker's metadata check even if a lock or
+                        // reset detaches its UI receipt. Never read a body back.
+                        if matches!(state, Verified::Written(_)) {
+                            out.stats.verified_writes.fetch_add(1, Ordering::Release);
+                        }
                         out.post(Message::Wrote(cmd.id, state));
                     }
                 })?;

@@ -67,6 +67,7 @@ pub struct Session<H: Host> {
     pub message: Option<&'static str>,
     pub last_receipt: Option<Receipt>,
     pub sent_count: u64,
+    pub send_unknown_count: u64,
     pub query: String,
     pub examples: Vec<Arc<Entry>>,
     history: History,
@@ -135,6 +136,7 @@ impl<H: Host> Session<H> {
             message: None,
             last_receipt: None,
             sent_count: 0,
+            send_unknown_count: 0,
             query: String::new(),
             examples: examples(),
             history: History::default(),
@@ -189,6 +191,10 @@ impl<H: Host> Session<H> {
             a.writes.load(Ordering::Relaxed),
             a.missed.load(Ordering::Relaxed),
         )
+    }
+    /// Sample before stats() so its request count includes each matched write.
+    pub fn verified_writes(&self) -> usize {
+        self.workers.stats.verified_writes.load(Ordering::Acquire)
     }
     pub fn wake(&self) {
         self.workers.signals.wake.wake()
@@ -965,6 +971,13 @@ impl<H: Host> Session<H> {
         } else {
             Receipt::Rejected(Fault::Unavailable)
         };
+        // A complete dispatch and an uncertain dispatch are distinct. Neither
+        // tells us whether the receiver inserted anything.
+        if r.after_paste() {
+            self.sent_count += 1;
+        } else if r == Receipt::SendUnknown {
+            self.send_unknown_count += 1;
+        }
         self.forget();
         if self.locked || self.quit {
             return;
@@ -978,9 +991,6 @@ impl<H: Host> Session<H> {
                 self.message = Some("上次写入已结束 · 请刷新重选");
             }
             return;
-        }
-        if r.after_paste() {
-            self.sent_count += 1;
         }
         if self.visible {
             self.message = Some(r.summary());

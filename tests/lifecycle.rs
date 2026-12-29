@@ -404,6 +404,8 @@ fn late_write_after_lock_and_unlock_cannot_restore_a_receipt_or_target() {
     r.until(|s| s.primed() && !s.visible && s.count() == 0);
     assert!(!r.app.mask_reset_required());
     r.settle_without_dispatch(release);
+    assert_eq!(r.app.verified_writes(), 1);
+    assert_eq!(r.app.send_unknown_count, 0);
     assert_eq!(r.app.last_receipt, None);
     assert_eq!(r.app.count(), 0);
     assert!(r.app.selected.ready().is_none());

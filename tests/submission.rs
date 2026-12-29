@@ -562,6 +562,8 @@ fn incomplete_or_unverifiable_writes_are_terminal() {
         r.settled();
         assert_eq!(r.app.last_receipt, Some(expected));
         assert_eq!(r.app.sent_count, 0);
+        assert_eq!(r.app.send_unknown_count, 0);
+        assert_eq!((r.app.stats().1, r.app.verified_writes()), (1, 0));
         let s = r.host.state();
         assert_eq!(s.writes.len(), 1);
         assert!(s.sends.is_empty());
@@ -580,6 +582,8 @@ fn zero_or_ambiguous_sends_do_not_emit_after_paste() {
         r.settled();
         assert_eq!(r.app.last_receipt, Some(expected));
         assert_eq!(r.app.sent_count, 0);
+        assert_eq!(r.app.send_unknown_count, u64::from(reply == Sent::Unknown));
+        assert_eq!((r.app.stats().1, r.app.verified_writes()), (1, 1));
         let s = r.host.state();
         assert_eq!(s.writes.len(), 1);
         assert_eq!(s.sends, [3]);
@@ -767,6 +771,8 @@ fn direct_only_skips_the_write_for_a_proven_unchanged_payload() {
         r.app.native_event(NativeEvent::Direct(r.host.invocation()));
         r.settled();
         assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+        assert_eq!((r.app.sent_count, r.app.send_unknown_count), (1, 0));
+        assert_eq!(r.app.verified_writes(), writes);
         let s = r.host.state();
         assert_eq!(s.restores, 0);
         assert_eq!(s.reads, 2);

@@ -39,10 +39,11 @@ impl Metrics {
     fn report(&self, s: &Session<Desktop>) {
         use std::io::Write;
         let iso = cpui::isolation_stats();
+        let verified = s.verified_writes();
         let (reads, writes, missed) = s.stats();
         let _ = writeln!(
             std::io::stdout(),
-            "M0 transitions={} ui_passes={} hidden_passes={} resets={} widget_reads={} widget_writes={} adapter_reads={} adapter_writes={} dropped={}",
+            "M0 transitions={} ui_passes={} hidden_passes={} resets={} widget_reads={} widget_writes={} adapter_reads={} adapter_writes={} dropped={} verified_writes={} dispatched={} send_unknown={}",
             self.transitions,
             self.passes,
             self.hidden_passes,
@@ -51,7 +52,10 @@ impl Metrics {
             iso.system_writes,
             reads,
             writes,
-            missed
+            missed,
+            verified,
+            s.sent_count,
+            s.send_unknown_count
         );
     }
 }

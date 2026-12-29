@@ -427,6 +427,7 @@ impl Panel {
     }
     fn diagnostics(ui: &mut Ui<'_>, s: &State) {
         let a = cpui::isolation_stats();
+        let verified = s.verified_writes();
         let (r, w, m) = s.stats();
         let os = if cfg!(target_os = "macos") {
             "macOS"
@@ -449,6 +450,10 @@ impl Panel {
                 format!("正文读取请求 {r} 次    写入请求 {w} 次    队列丢弃 {m} 次"),
             ),
             (
+                "写后核验",
+                format!("代次与归属匹配 {verified} 次    未读回正文"),
+            ),
+            (
                 "界面隔离",
                 format!(
                     "已拦截读取 {} 次    写入 {} 次",
@@ -464,7 +469,10 @@ impl Panel {
             ),
             (
                 "粘贴请求",
-                format!("已发出 {} 次    接收方结果需另行核对", s.sent_count),
+                format!(
+                    "完整发出 {} 次    发送未知 {} 次    实际插入请查接收端",
+                    s.sent_count, s.send_unknown_count
+                ),
             ),
         ] {
             status_row(ui, key, value);

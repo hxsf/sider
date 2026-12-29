@@ -362,6 +362,10 @@ fn default_panel_copies_only_the_explicit_selection_and_rejects_stale_actions() 
         assert!(f.state().query.is_empty());
         assert_eq!(f.state().stats(), (2, 1, 0));
         assert_eq!(f.state().sent_count, 0);
+        f.click("偏好设置");
+        f.click("运行状态");
+        assert!(f.exposed("代次与归属匹配 1 次"));
+        assert!(f.exposed("完整发出 0 次") && f.exposed("发送未知 0 次"));
         let state = f.board.0.lock().unwrap();
         assert!(state.own && state.data.html.is_none());
         assert_eq!(state.data.text, "第一段 🧪");
