@@ -644,6 +644,62 @@ fn losing_the_live_generation_after_a_worker_receipt_never_claims_copy_or_dispat
 }
 
 #[test]
+fn refresh_binds_before_a_busy_reader_can_observe_a_newer_copy() {
+    let mut r = Rig::ready();
+    let row = r.app.selected.ready().unwrap().entry;
+    let release = r.block_capture(true);
+    r.app.refresh();
+    r.app.select(row);
+    let key = r.app.selected.ready().unwrap();
+    *r.host.0.contents.lock().unwrap() = (4, false);
+    release.send(()).unwrap();
+    r.until(Session::anchor_ready);
+    r.app.submit(Intent::Copy, key).unwrap();
+    r.until(|app| !app.busy());
+    assert_eq!(r.app.screen, Screen::Conflict);
+    assert_eq!(*r.host.0.contents.lock().unwrap(), (4, false));
+    assert_eq!(r.app.stats().1, 0);
+    assert_eq!(r.host.0.sends.load(SeqCst), 0);
+}
+
+#[test]
+fn delayed_generation_cannot_enable_a_preview_made_before_the_check() {
+    for refresh in [false, true] {
+        let mut r = Rig::ready();
+        let row = r.app.selected.ready().unwrap().entry;
+        let release = r.block_capture(true);
+        r.host.0.generation_unavailable.store(true, SeqCst);
+        if refresh {
+            r.app.refresh();
+        } else {
+            r.app.open(Invocation::default());
+        }
+        r.app.select(row);
+        let preview = r.app.selected.ready().unwrap();
+        r.app.screen = Screen::Preview;
+        assert!(!r.app.anchor_ready());
+        *r.host.0.contents.lock().unwrap() = (4, false);
+        r.host.0.generation_unavailable.store(false, SeqCst);
+        release.send(()).unwrap();
+        r.until(Session::anchor_ready);
+        assert_eq!(r.app.submit(Intent::Copy, preview), Err(Fault::Expired));
+        assert_eq!(r.app.screen, Screen::Cards);
+        assert!(r.app.selected.ready().is_none());
+        assert_eq!(r.app.stats().1, 0);
+        assert_eq!(r.host.0.sends.load(SeqCst), 0);
+
+        // The user can still copy after a fresh, deliberate selection.
+        r.app.select(row);
+        r.app
+            .submit(Intent::Copy, r.app.selected.ready().unwrap())
+            .unwrap();
+        r.until(|app| !app.busy());
+        assert_eq!(*r.host.0.contents.lock().unwrap(), (5, true));
+        assert_eq!(r.host.0.writes.load(SeqCst), 1);
+    }
+}
+
+#[test]
 fn late_copy_clears_a_stalled_view_without_reusing_its_old_selection() {
     let mut r = Rig::ready();
     let release = r.submit_and_hold(Intent::Copy);

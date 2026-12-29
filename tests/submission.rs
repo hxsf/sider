@@ -50,6 +50,7 @@ struct Fake {
     // A different focused control in the same application gets a new token.
     focus: Arc<AtomicU64>,
     released: Arc<AtomicBool>,
+    missing_generation: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -164,7 +165,7 @@ impl Host for Fake {
         true
     }
     fn current_generation(&self) -> Option<u64> {
-        Some(self.state().generation)
+        (!self.missing_generation.load(SeqCst)).then(|| self.state().generation)
     }
     fn send_available(&self) -> bool {
         true
@@ -606,20 +607,39 @@ fn abandoning_a_confirmation_retires_its_button_identity() {
 }
 
 #[test]
-fn late_conflict_metadata_cannot_reanchor_the_original_panel() {
+fn abandoning_conflict_never_reanchors_the_original_panel() {
     let mut r = Rig::open("A");
     let row = r.key().entry;
     r.host.publish("B");
-    // The inspector may complete, but do not let the UI consume its reply
-    // until the conflict has been abandoned and the row selected again.
     r.app.show_conflict();
     r.app.select(row);
     r.app.cards();
+    (r.notify)(NativeEvent::Changed);
     r.wait(|app| app.count() == 2);
     r.submit(Intent::Copy);
     r.settled();
     assert_eq!(r.app.screen, Screen::Conflict);
     assert_eq!(r.host.state().text, "B");
+    r.no_commit();
+}
+
+#[test]
+fn missing_conflict_generation_cannot_be_filled_by_a_later_copy() {
+    let mut r = Rig::open("A");
+    r.host.publish("B");
+    r.host.missing_generation.store(true, SeqCst);
+    r.submit(Intent::Copy);
+    r.settled();
+    assert_eq!(r.app.screen, Screen::Conflict);
+    assert!(!r.app.can_replace());
+    r.host.missing_generation.store(false, SeqCst);
+    r.host.publish("C");
+    (r.notify)(NativeEvent::Changed);
+    r.wait(|app| app.count() >= 2);
+    r.app.arm_replace();
+    assert_eq!(r.app.screen, Screen::Conflict);
+    assert_eq!(r.app.submit(Intent::Replace, r.key()), Err(Fault::Denied));
+    assert_eq!(r.host.state().text, "C");
     r.no_commit();
 }
 

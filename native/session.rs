@@ -647,7 +647,6 @@ impl<H: Host> Session<H> {
     }
     fn cancel_conflict(&mut self) {
         if self.conflict.take().is_some() {
-            self.visible_serial = self.serial();
             self.selected.select(self.selected.entry());
         }
     }
@@ -677,7 +676,6 @@ impl<H: Host> Session<H> {
         });
     }
     fn inspect(&mut self) {
-        self.visible_serial = self.serial();
         let r = self.workers.read(ReadCommand::Inspect(
             self.visible_serial,
             self.epoch().lease(),
@@ -692,12 +690,17 @@ impl<H: Host> Session<H> {
         }
         self.screen = Screen::Cards;
         self.cancel_field_paste();
-        self.anchor = None;
+        // Supersede *all* older inspections, even when the new gesture can
+        // obtain its change token immediately and needs no worker reply.
+        self.visible_serial = self.serial();
+        self.anchor = self.host.as_ref().and_then(Host::current_generation);
         self.conflict = None;
         self.message = None;
         self.freeze(false);
-        self.inspect();
         self.apply_filter();
+        if self.anchor.is_none() {
+            self.inspect();
+        }
     }
     fn field_allowed(&self) -> bool {
         self.visible
@@ -828,13 +831,20 @@ impl<H: Host> Session<H> {
         };
         self.selected.select(Some(old.entry));
         let key = self.selected.ready().unwrap();
+        // Replacement consent must not silently follow a newer clipboard.
+        // Without a live token at conflict time, offer only keep or refresh.
+        self.visible_serial = self.serial();
+        let observed = if self.workers.replace {
+            self.host.as_ref().and_then(Host::current_generation)
+        } else {
+            None
+        };
         self.conflict = Some(Conflict {
             key,
-            observed: None,
+            observed,
             deadline: Instant::now() + Duration::from_secs(20),
         });
         self.screen = Screen::Conflict;
-        self.inspect()
     }
     pub fn arm_replace(&mut self) {
         if self.screen == Screen::Conflict && self.can_replace() {
@@ -1142,16 +1152,21 @@ impl<H: Host> Session<H> {
                 self.capture_issue = Some(Fault::ReadDenied);
                 self.message = Some(Fault::ReadDenied.message());
             }
-            Message::Metadata(seq, result) if seq == self.visible_serial && self.visible => {
+            Message::Metadata(seq, result)
+                if seq == self.visible_serial && self.visible && self.anchor.is_none() =>
+            {
                 match result {
                     Ok(g) => {
-                        if let Some(c) = self.conflict.as_mut() {
-                            if c.observed.is_none() {
-                                c.observed = Some(g)
+                        // Browsing while a token is unavailable is safe.
+                        // Never attach a later generation to an earlier choice.
+                        if self.selected.entry().is_some() {
+                            self.selected.select(None);
+                            if self.screen == Screen::Preview {
+                                self.cards();
                             }
-                        } else {
-                            self.anchor = Some(g)
+                            self.message = Some("已核对剪贴板 · 请重新选择记录");
                         }
+                        self.anchor = Some(g);
                     }
                     Err(e) => self.message = Some(e.message()),
                 }
