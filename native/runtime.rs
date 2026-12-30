@@ -403,22 +403,32 @@ impl Workers {
                 .name("clip-control".into())
                 .spawn(move || {
                     let mut check_at = Instant::now();
+                    let mut activation_at = check_at;
+                    let idle = Duration::from_millis(500);
                     while !stop.load(Ordering::Acquire) {
-                        if Instant::now() >= check_at {
-                            if instance.as_ref().is_some_and(Instance::activation) {
-                                sink(NativeEvent::Show)
+                        let now = Instant::now();
+                        if now >= check_at {
+                            // A new read has a 1.5s budget, longer than an idle
+                            // tick. Wake at its deadline, then rejoin the same
+                            // idle cadence instead of running a second timer.
+                            let due = start_read.check(&results, false);
+                            if now >= activation_at {
+                                if instance.as_ref().is_some_and(Instance::activation) {
+                                    sink(NativeEvent::Show)
+                                }
+                                activation_at = now + idle;
                             }
-                            start_read.check(&results, false);
-                            check_at = Instant::now() + Duration::from_millis(500);
+                            check_at = due.map_or(activation_at, |at| activation_at.min(at));
                         }
                         let spin = fast.load(Ordering::Acquire);
                         if spin {
                             wake.wake()
                         }
+                        let wait = check_at.saturating_duration_since(Instant::now());
                         thread::park_timeout(if spin {
-                            Duration::from_millis(10)
+                            wait.min(Duration::from_millis(10))
                         } else {
-                            Duration::from_millis(500)
+                            wait
                         });
                     }
                 })?
@@ -507,26 +517,24 @@ impl ReadTimer {
         self.check(out, true);
         value
     }
-    fn check(&self, out: &Results, completed: bool) {
+    fn check(&self, out: &Results, completed: bool) -> Option<Instant> {
         let message = {
             let mut slot = self.0.lock().unwrap();
-            if slot
-                .as_ref()
-                .is_some_and(|(start, _)| start.elapsed() >= IO_LIMIT)
-            {
-                // Invalidate before letting the reader publish. A completion,
-                // a second timer tick and a replacement lease cannot re-arm it.
-                match slot.take().unwrap().1 {
-                    Some(lease) => lease
-                        .revoke_current(Fault::ReadStalled)
-                        .map(Message::ReadStalled),
-                    None => Some(Message::Slow),
-                }
-            } else {
+            let due = slot.as_ref()?.0 + IO_LIMIT;
+            if Instant::now() < due {
                 if completed {
-                    *slot = None
+                    *slot = None;
+                    return None;
                 }
-                None
+                return Some(due);
+            }
+            // Invalidate before letting the reader publish. A completion,
+            // a second timer tick and a replacement lease cannot re-arm it.
+            match slot.take().unwrap().1 {
+                Some(lease) => lease
+                    .revoke_current(Fault::ReadStalled)
+                    .map(Message::ReadStalled),
+                None => Some(Message::Slow),
             }
         };
         if let Some(m) = message {
@@ -536,6 +544,7 @@ impl ReadTimer {
                 out.post(m)
             }
         }
+        None
     }
 }
 

@@ -209,6 +209,35 @@ fn notification_bursts_leave_room_for_explicit_reads() {
 }
 
 #[test]
+fn a_read_starting_just_after_a_control_tick_keeps_its_own_deadline() {
+    let board = Board::new();
+    let (w, wakes) = launch(board.clone(), None);
+    // Observe that the control thread has started. Let it go back to
+    // idle before entering a non-cancellable metadata operation.
+    w.pace(true);
+    until(|| wakes.load(SeqCst) > 0);
+    w.pace(false);
+    thread::sleep(Duration::from_millis(60));
+    let (entered, release) = board.inspect_gate.arm();
+    let before = Instant::now();
+    let lease = w.signals.epoch.lease();
+    watch(&w);
+    entered.recv_timeout(WAIT).unwrap();
+    // Leave scheduler slack, but not a second half-second idle tick.
+    let reply = w
+        .messages
+        .recv_timeout(IO_LIMIT + Duration::from_millis(300));
+    let elapsed = before.elapsed();
+    drop(release);
+    assert!(
+        matches!(reply, Ok(Message::ReadStalled(ref token)) if token.valid()),
+        "reader was not paused near its deadline: {elapsed:?}"
+    );
+    assert!(elapsed >= IO_LIMIT && !lease.valid());
+    assert_eq!(board.reads.load(SeqCst), 0);
+}
+
+#[test]
 fn hung_provider_does_not_block_compute_copy_control_or_shutdown() {
     let board = Board::new();
     let (w, _) = launch(board.clone(), None);
