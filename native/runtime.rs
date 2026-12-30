@@ -456,12 +456,13 @@ impl Workers {
             self.clock.unpark()
         }
     }
+    fn set_watch(&self, active: Option<Watch>) {
+        let mut config = self.watch.lock().unwrap();
+        config.revision = config.revision.wrapping_add(1);
+        config.active = active;
+    }
     pub fn configure(&self, active: Option<Watch>) {
-        {
-            let mut config = self.watch.lock().unwrap();
-            config.revision = config.revision.wrapping_add(1);
-            config.active = active;
-        }
+        self.set_watch(active);
         schedule_poll(&self.signals.poll, &self.signals.pending);
     }
     pub fn read(&self, cmd: ReadCommand) -> Result<(), Fault> {
@@ -498,7 +499,11 @@ impl Drop for Workers {
     fn drop(&mut self) {
         self.signals.epoch.revoke();
         self.stop.store(true, Ordering::Release);
-        self.configure(None);
+        self.set_watch(None);
+        // A native callback can outlive us and keep the sender open. The
+        // coalescing flag can still be set for an already dequeued Poll.
+        // Wake unconditionally. A full queue already has work to wake on.
+        let _ = self.signals.poll.try_send(ReadCommand::Poll);
         self.cancel_search();
         self.clock.unpark();
     }
@@ -588,14 +593,14 @@ fn read_loop(
                 Err(_) => return,
             }
         };
-        if stop.load(Ordering::Acquire) {
-            return;
-        }
         if matches!(cmd, ReadCommand::Poll) {
             pending.store(false, Ordering::Release)
         }
         {
             let cfg = config.lock().unwrap();
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             if cfg.revision != revision || active.as_ref().is_some_and(|c| !c.lease.valid()) {
                 revision = cfg.revision;
                 active = cfg.active.clone().filter(|v| v.lease.valid());
@@ -662,5 +667,46 @@ fn read_loop(
             }
             last_failure = error;
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown {
+    use super::*;
+
+    struct IdleBoard(mpsc::Sender<()>);
+    impl Drop for IdleBoard {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    impl Clipboard for IdleBoard {
+        fn metadata(&self) -> Result<Meta, Fault> {
+            panic!("idle shutdown inspected the board")
+        }
+        fn read(&self, _: &Meta, _: &Permit) -> Result<Payload, Fault> {
+            panic!("idle shutdown read a body")
+        }
+        fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
+            panic!("idle shutdown wrote a body")
+        }
+    }
+
+    #[test]
+    fn a_retained_callback_cannot_swallow_the_final_reader_wakeup() {
+        let (dropped, released) = mpsc::channel();
+        let events = Events::new(cpui::Waker::new(|| {}));
+        let callback = events.signals.native.clone();
+        // Model the instant between dequeuing a Poll and clearing the flag.
+        // A failed try_send on a previously full queue can leave the same state.
+        callback(NativeEvent::Changed);
+        assert!(matches!(events.reader.try_recv(), Ok(ReadCommand::Poll)));
+        assert!(events.signals.pending.load(Ordering::Acquire));
+        let workers = Workers::spawn(Arc::new(IdleBoard(dropped)), events, None).unwrap();
+        drop(workers);
+        released
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reader retained its board");
+        drop(callback);
     }
 }
