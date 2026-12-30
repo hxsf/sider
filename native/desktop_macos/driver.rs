@@ -289,6 +289,10 @@ impl App for Probe {
         assert_eq!(window, Window::MAIN);
         let native = self.window.as_ref().unwrap();
         assert!(native.isVisible() && !native.isMiniaturized());
+        assert!(
+            !native.isKeyWindow(),
+            "private fixture unexpectedly has keyboard focus"
+        );
         self.presented += 1;
         let s = self.shell.session.as_mut().unwrap();
         check(s);

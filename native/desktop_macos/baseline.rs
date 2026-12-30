@@ -225,6 +225,7 @@ impl Baseline {
         match self.step {
             Interval::Opening | Interval::Restore => {
                 assert_eq!(s.screen, Screen::Cards);
+                assert_eq!((s.stats(), s.verified_writes()), ((1, 0, 0), 0));
                 assert!(
                     s.query.is_empty() && s.selected.ready().is_some() && s.matching().len() == 1
                 );
@@ -272,7 +273,13 @@ impl Baseline {
                     .iter()
                     .map(|id| s.row(*id).unwrap().data.size())
                     .sum();
+                assert_eq!(bytes, 7_728_692);
                 assert!(bytes <= cliploom::model::HISTORY_BYTES);
+                assert!(
+                    s.matching()
+                        .iter()
+                        .all(|id| s.row(*id).unwrap().data.html.is_some())
+                );
                 println!("M0_LOAD count=24 bytes={bytes}");
                 self.issue(ctx, s);
             }
@@ -298,6 +305,15 @@ impl Baseline {
             }
             Interval::Cancel if !s.searching() && s.query.is_empty() => {
                 assert_eq!(s.matching().len(), 24);
+                let tree = ctx.accessibility();
+                assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::TextInput
+                    && n.label() == Some("搜索文字或来源")
+                    && n.value().is_none_or(str::is_empty)));
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.value().is_some_and(|v| v.starts_with("样本 #24#")))
+                );
                 self.timings
                     .push((self.last, self.start.elapsed().as_micros()));
                 self.search += 1;
