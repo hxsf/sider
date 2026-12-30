@@ -3,20 +3,6 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-struct Private(Retained<NSPasteboard>);
-
-impl Drop for Private {
-    fn drop(&mut self) {
-        self.0.clearContents();
-        // SAFETY: the documented oneway void method unregisters precisely the
-        // temporary board returned by pasteboardWithUniqueName. objc2-app-kit
-        // omits the declaration because of its oneway qualifier.
-        unsafe {
-            let _: () = objc2::msg_send![&*self.0, releaseGlobally];
-        }
-    }
-}
-
 impl Private {
     fn publish(&self, text: &[u8], extra: Option<(&str, &[u8])>) {
         let item = NSPasteboardItem::new();
@@ -28,8 +14,8 @@ impl Private {
             put(ty, value);
         }
         let obj: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
-        self.0.clearContents();
-        assert!(self.0.writeObjects(&NSArray::from_slice(&[obj])));
+        self.pasteboard().clearContents();
+        assert!(self.pasteboard().writeObjects(&NSArray::from_slice(&[obj])));
     }
 }
 
@@ -41,13 +27,8 @@ fn named_pasteboard_roundtrip() {
         "set CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only to opt in"
     );
     autoreleasepool(|_| {
-        let private = Private(NSPasteboard::pasteboardWithUniqueName());
-        let name = private.0.name().to_string();
-        assert!(!name.is_empty());
-        let board = Board {
-            test_name: Some(name),
-            ..Board::default()
-        };
+        let private = Private::new().expect("unique private pasteboard");
+        let board = private.adapter();
         let allow: Permit = Arc::new(|| true);
         let deny: Permit = Arc::new(|| false);
         let data = Payload {
@@ -56,6 +37,7 @@ fn named_pasteboard_roundtrip() {
         };
         private.publish(b"seed", None);
         let start = board.capture_metadata().unwrap();
+        assert_eq!(private.generation(), Some(start.generation));
         assert!(start.text && !start.html && !start.own);
         assert_eq!(start.origin, Origin::Unknown);
         assert_eq!(
@@ -73,6 +55,7 @@ fn named_pasteboard_roundtrip() {
             panic!("unexpected named pasteboard result {outcome:?}");
         };
         let own = board.metadata().unwrap();
+        assert_eq!(private.generation(), Some(after));
         assert_eq!(own.generation, after);
         assert!(own.own && own.text && own.html && !own.sensitive && !own.complete);
         assert!(matches!(board.read(&own, &deny), Err(Fault::Expired)));
@@ -108,5 +91,8 @@ fn named_pasteboard_roundtrip() {
         let bad_html = board.metadata().unwrap();
         assert!(bad_html.html);
         assert!(matches!(board.read(&bad_html, &allow), Err(Fault::Invalid)));
+
+        drop(private);
+        assert_eq!(board.metadata(), Err(Fault::Denied));
     });
 }

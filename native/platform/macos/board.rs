@@ -26,12 +26,16 @@ pub(super) struct Board {
     // with identical bytes must never inherit an old operation's identity.
     ownership: std::sync::Mutex<Ownership>,
     attempt: AtomicU64,
-    // Unit tests can only open a private, explicitly supplied pasteboard.
+    // Only the test guard can issue a name. No path or environment override.
     // The production build has no override for the system pasteboard.
     #[cfg(test)]
-    test_name: Option<String>,
+    test_name: Option<private::Name>,
 }
 
+#[cfg_attr(
+    test,
+    allow(dead_code, reason = "the standalone test uses Private::generation")
+)]
 pub(super) fn generation() -> Option<u64> {
     #[cfg(test)]
     {
@@ -175,8 +179,7 @@ impl Board {
     fn open(&self) -> Result<Retained<NSPasteboard>, Fault> {
         #[cfg(test)]
         {
-            let name = self.test_name.as_ref().ok_or(Fault::Denied)?;
-            Ok(NSPasteboard::pasteboardWithName(&NSString::from_str(name)))
+            self.test_name.as_ref().ok_or(Fault::Denied)?.open()
         }
         #[cfg(not(test))]
         {
@@ -371,6 +374,7 @@ impl Clipboard for Board {
 }
 
 #[cfg(test)]
+#[allow(unused_imports, reason = "the harness-free test omits libtest cases")]
 mod tests {
     use super::*;
     #[test]
@@ -422,8 +426,29 @@ mod tests {
     }
 }
 
+// Keep the module paths identical when the standalone test harness includes
+// this adapter directly. Its normal library dependency is a non-test build.
 #[cfg(test)]
+#[path = "board/private.rs"]
+mod private;
+#[cfg(test)]
+pub(super) use private::Private;
+
+#[cfg(test)]
+#[path = "board/isolated.rs"]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "libtest-only helpers in the harness-free target"
+)]
 mod isolated;
 
 #[cfg(test)]
+#[path = "board/unpublished.rs"]
+#[allow(dead_code, reason = "libtest-only helpers in the harness-free target")]
 mod unpublished;
+
+#[cfg(test)]
+#[path = "board/isolated_delayed.rs"]
+#[allow(dead_code, reason = "libtest-only helpers in the harness-free target")]
+mod isolated_delayed;

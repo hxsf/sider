@@ -23,6 +23,7 @@ impl Ownership {
 }
 
 #[cfg(test)]
+#[allow(unused_imports, reason = "the harness-free test omits libtest cases")]
 mod tests {
     use super::Ownership::*;
 
