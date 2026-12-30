@@ -1,6 +1,6 @@
 # Mac 本地接手 · Cliploom M0
 
-**已有 Mac 主工作副本。** 先读[双端虚拟机回归](vm-run.md)，再按需查阅[较早的 Mac 记录](mac-run.md)。主线为 [hxsf/sider](https://github.com/hxsf/sider) 的 main。已有仓库从当前 main 继续，保留本地提交和已签名包。下文的导入步骤只用于新环境。使用同一来源版本在 Windows VM 做日常回归，用独立 Windows 设备复核系统行为。Linux 只承担轻量回归。
+**已有 Mac 主工作副本。** 先读[当前试用版](preview.md)，再按需查阅[双端虚拟机回归](vm-run.md)与[较早的 Mac 记录](mac-run.md)。主线为 [hxsf/sider](https://github.com/hxsf/sider) 的 main。已有仓库从当前 main 继续，保留本地提交和已签名包。下文的导入步骤只用于新环境。使用同一来源版本在 Windows VM 做日常回归，用独立 Windows 设备复核系统行为。Linux 只承担轻量回归。
 
 ## 给本地 Codex 或已获授权的桌面代理
 
