@@ -21,12 +21,15 @@ use std::{
 
 #[path = "baseline.rs"]
 mod baseline;
+#[path = "flow.rs"]
+mod flow;
 #[path = "missed.rs"]
 mod missed;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mode {
     Smoke,
+    Flow,
     Missed,
     First,
     Quick,
@@ -140,6 +143,7 @@ enum Phase {
     Open,
     Select,
     Copy,
+    Flow,
     Bench,
     Finish,
 }
@@ -157,7 +161,15 @@ struct Probe {
     time_limit: Duration,
     mtm: MainThreadMarker,
     bench: Option<baseline::Baseline>,
+    flow: Option<flow::Flow>,
     fault: Option<missed::Missed>,
+}
+
+fn delay(wake: cpui::Waker, duration: Duration) {
+    thread::spawn(move || {
+        thread::sleep(duration);
+        wake.wake();
+    });
 }
 
 fn button(ctx: &Context, label: &str) -> NodeId {
@@ -169,7 +181,7 @@ fn button(ctx: &Context, label: &str) -> NodeId {
         .0
 }
 
-fn click(ctx: &mut Context, label: &str) {
+fn click(ctx: &mut Context, label: &str) -> NodeId {
     let id = button(ctx, label);
     assert!(ctx.accessibility_action(ActionRequest {
         action: Action::Click,
@@ -177,6 +189,7 @@ fn click(ctx: &mut Context, label: &str) {
         target_node: id,
         data: None,
     }));
+    id
 }
 
 fn check(s: &Session<Desktop>) {
@@ -195,12 +208,7 @@ impl App for Probe {
     }
     fn update(&mut self, c: &mut AppControl<'_>) {
         if self.updates == 0 {
-            let wake = c.waker();
-            let limit = self.time_limit;
-            thread::spawn(move || {
-                thread::sleep(limit);
-                wake.wake();
-            });
+            delay(c.waker(), self.time_limit);
         }
         self.updates += 1;
         self.shell.update(c);
@@ -251,6 +259,15 @@ impl App for Probe {
                     self.presented,
                     self.missed,
                 ),
+                Phase::First if s.count() == 1 && self.flow.is_some() => {
+                    self.stage = Phase::Flow;
+                    self.bridge.toggle();
+                }
+                Phase::Flow => self
+                    .flow
+                    .as_mut()
+                    .unwrap()
+                    .hidden(&self.bridge, s, c.waker()),
                 Phase::First if s.count() == 1 => {
                     self.bridge.publish(SECOND, false);
                     self.stage = Phase::Second;
@@ -268,7 +285,6 @@ impl App for Probe {
         let Some(s) = self.shell.session.as_ref() else {
             panic!("blank layout before session")
         };
-        assert!(s.visible, "unexpected hidden pass");
         let handle = ui.window_handle().expect("no appkit handle");
         let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
             panic!("non-AppKit surface")
@@ -276,6 +292,14 @@ impl App for Probe {
         // SAFETY: CPUI supplies its own live view on AppKit's main thread.
         let view: &NSView = unsafe { raw.ns_view.cast().as_ref() };
         let window = view.window().expect("unattached native view");
+        // A button can dismiss the session during layout. CPUI clears the
+        // old page in this same frame, before AppKit hides on the next update.
+        if !s.visible {
+            assert!(
+                self.flow.as_ref().is_some_and(flow::Flow::closing) && window.isVisible(),
+                "unexpected hidden pass"
+            );
+        }
         if let Some(prior) = &self.window {
             assert!(std::ptr::eq(&**prior, &*window), "window replaced");
         } else {
@@ -371,6 +395,13 @@ impl App for Probe {
                 }
                 return;
             }
+            Phase::Flow => {
+                if self.flow.as_mut().unwrap().shown(ctx, &self.bridge, s) {
+                    self.stage = Phase::Finish;
+                    self.bridge.event(NativeEvent::Quit);
+                }
+                return;
+            }
             Phase::Open if s.screen == Screen::Cards && s.count() == 2 => {
                 assert!(s.selected_row().is_some_and(|r| r.data.text == SECOND));
                 assert_eq!(s.stats(), (2, 0, 0));
@@ -434,6 +465,7 @@ pub(super) fn run(mode: Mode) {
             _ => 12,
         }),
         bench: baseline::Baseline::new(mode),
+        flow: (mode == Mode::Flow).then(flow::Flow::default),
         fault: (mode == Mode::Missed).then(missed::Missed::default),
         mtm,
     };

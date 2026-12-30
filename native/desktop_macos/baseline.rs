@@ -73,17 +73,10 @@ pub(super) struct Baseline {
     last: u128,
 }
 
-fn delay(wake: cpui::Waker, duration: Duration) {
-    thread::spawn(move || {
-        thread::sleep(duration);
-        wake.wake();
-    });
-}
-
 impl Baseline {
     pub(super) fn new(mode: Mode) -> Option<Self> {
         let (cycles, queries, idle) = match mode {
-            Mode::Smoke | Mode::Missed => return None,
+            Mode::Smoke | Mode::Flow | Mode::Missed => return None,
             Mode::First => (0, 0, 0),
             Mode::Quick => (10, 8, 2),
             Mode::Round => (105, 100, 600),

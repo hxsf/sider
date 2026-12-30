@@ -64,7 +64,9 @@ CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only cargo test --frozen --release --target
   --test desktop_macos -- --named-smoke
 ```
 
-最后一条可单独换成 `--named-missed`、`--named-external`、`--named-first`、`--named-quick` 或 `--named-round`。完整一轮含 600 秒等待。测试入口没有正式包的菜单栏、系统热键或对外投递能力。构建设置沿用[前轮记录](native-acceptance.md#已核对的-mac-包)，重建时明确选取相应的 `CLIPLOOM_BUILD_NUMBER`。
+最后一条可单独换成 `--named-flow`、`--named-missed`、`--named-external`、`--named-first`、`--named-quick` 或 `--named-round`。完整一轮含 600 秒等待。测试入口没有正式包的菜单栏、系统热键或对外投递能力。构建设置沿用[前轮记录](native-acceptance.md#已核对的-mac-包)，重建时明确选取相应的 `CLIPLOOM_BUILD_NUMBER`。
+
+`--named-flow` 连续做两次旧预览复制。第一次选择「保留新内容」并核对原窗口收起。第二次在冲突页再复制一条，点「刷新重选」，核对新内容、选择清空、旧按钮失效。然后暂停，在收起时发布带 HTML 的文本，恢复并等待新基线，再复制同文纯文本。只允许最后一次进入历史。两次等待各至少 800 毫秒，另向测试会话发送一次变化通知。应用适配层应读 5 次、写 0 次，测试程序对预设样本的独立比对另计。
 
 ## 继续工作
 
