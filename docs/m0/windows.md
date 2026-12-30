@@ -52,12 +52,15 @@ cargo test --locked --target $target --test capture --test lifecycle --test runt
 ```powershell
 $clipboardCase = 'platform::windows::clipboard::tests::isolated_windows_roundtrip'
 $receiverCase = 'platform::windows::delivery::isolated_receiver'
+$invalidationCase = 'platform::windows::delivery::isolated_receiver_invalidation'
 try {
     $env:CLIPLOOM_DISPOSABLE_DESKTOP = '1'
     cargo test --locked --target $target --lib $clipboardCase -- --exact --ignored --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw 'Clipboard round trip failed' }
     cargo test --locked --target $target --lib $receiverCase -- --exact --ignored --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw 'Receiver test failed' }
+    cargo test --locked --target $target --lib $invalidationCase -- --exact --ignored --test-threads=1
+    if ($LASTEXITCODE -ne 0) { throw 'Stale target test failed' }
     cargo test --locked --target $target --release --test desktop_windows -- --isolated
     if ($LASTEXITCODE -ne 0) { throw 'Reader isolation failed' }
 } finally {
@@ -65,9 +68,13 @@ try {
 }
 ```
 
-前两项各确认 **1 项通过**。跨进程 EDIT 测试要求原框收到一次非重复 V，首次精确匹配后继续观察 3 秒，另一测试框及测试面板保持空白。它也检查只读、密码框资格，不向这些框发键。队列不保证看见同步的 `WM_PASTE`，持续抽样也可能遗漏短暂变化。
+前三条各指定一个完整测试名，必须看到对应的 **1 项通过**。两个 EDIT 用例都另起同名子进程，分别核对父、子两条通过摘要及最终退出状态，排除零用例。分两次执行以免上一场的窗口切换影响下一场的前台条件。
 
-第三项必须出现 **`PASS desktop_windows`**，只见 `SKIP`、零用例或退出码 0 均不足以通过。它链接正式读端代码，由测试 EXE 自身派生读进程，验证裸启动拒绝、撤权、过期代次、双格式、排除标记零渲染、挂起时单次渲染和锁释放。仍需用第 1 节的实际 EXE 做下面的手动验收。
+- `isolated_receiver` 检验面板回焦、旧代次拒绝和实际接收。原框收到一次非重复 V，首次精确匹配后继续观察 3 秒，另一测试框及面板保持空白。另查只读、密码框资格。
+- `isolated_receiver_invalidation` 在 Direct 目标失焦又返回后，检查先前的许可仍失效。子进程在收到父端的完成信号后再观察 3 秒，要求两个输入框都没有投递或内容变化。
+- 若系统没有把测试面板置前，按前置条件失败记录。不能把接收进程超时退出后被动置前计作通过。消息队列不保证看见同步的 `WM_PASTE`，持续抽样也可能遗漏短暂变化。
+
+第四项必须出现 **`PASS desktop_windows`**，只见 `SKIP`、零用例或退出码 0 均不足以通过。它链接正式读端代码，由测试 EXE 自身派生读进程，验证裸启动拒绝、撤权、过期代次、双格式、排除标记零渲染、挂起时单次渲染和锁释放。仍需用第 1 节的实际 EXE 做下面的手动验收。
 
 ## 3　逐项核对实际 EXE
 

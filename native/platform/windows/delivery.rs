@@ -1,7 +1,8 @@
 //! Disposable desktop only. Each process inspects just its own test EDITs.
 use super::*;
 use std::{
-    process::{Child, Command},
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -9,7 +10,7 @@ use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 
 const SAMPLE: &str = "Cliploom synthetic 527";
 const CHILD: &str = "CLIPLOOM_TEST_RECEIVER";
-const OBSERVE_AFTER_MATCH: Duration = Duration::from_secs(3);
+const OBSERVATION: Duration = Duration::from_secs(3);
 
 #[track_caller]
 fn pump<T>(ready: impl FnMut() -> Option<T>) -> T {
@@ -39,6 +40,10 @@ fn pump_observing<T>(mut observe: impl FnMut(&MSG), mut ready: impl FnMut() -> O
 struct Edit(HWND);
 impl Edit {
     fn create(style: i32, activate: bool) -> Self {
+        Self::try_create(style, activate).expect("initial EDIT activation rejected")
+    }
+
+    fn try_create(style: i32, activate: bool) -> Option<Self> {
         unsafe {
             let window = CreateWindowExW(
                 0,
@@ -55,13 +60,16 @@ impl Edit {
                 null(),
             );
             assert!(!window.is_null());
+            let edit = Self(window);
             if activate {
-                SetForegroundWindow(window);
+                if GetForegroundWindow() != window && SetForegroundWindow(window) == 0 {
+                    return None;
+                }
                 SetFocus(window);
             } else {
                 ShowWindow(window, SW_SHOWNOACTIVATE);
             }
-            Self(window)
+            Some(edit)
         }
     }
 
@@ -87,6 +95,32 @@ impl Drop for Edit {
 }
 
 struct Receiver(Child);
+impl Receiver {
+    fn require_live(&mut self, original: HWND, started: Instant, checkpoint: Option<&'static str>) {
+        let child_alive = self
+            .0
+            .try_wait()
+            .expect("receiver status unavailable")
+            .is_none();
+        let mut owner = 0;
+        let thread = unsafe { GetWindowThreadProcessId(original, &mut owner) };
+        let original_alive = thread != 0 && owner == self.0.id();
+        if checkpoint.is_some() || !child_alive || !original_alive {
+            let stage = checkpoint.unwrap_or("wait_interrupted");
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "M0_RECEIVER stage={stage} elapsed_ms={} child_alive={child_alive} original_alive={original_alive}",
+                started.elapsed().as_millis()
+            );
+        }
+        assert!(child_alive, "receiver exited before focus return");
+        assert!(
+            original_alive,
+            "original receiver EDIT disappeared before focus return"
+        );
+    }
+}
+
 impl Drop for Receiver {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
@@ -119,8 +153,13 @@ fn foreground(pid: u32) -> Option<HWND> {
 // has received focus. Simulate the time taken to choose a shortcut in an
 // already active edit field before starting each new test invocation.
 fn wait_for_active_edit(pid: u32, expected: Option<HWND>) -> HWND {
+    wait_for_active_edit_while(pid, expected, || {})
+}
+
+fn wait_for_active_edit_while(pid: u32, expected: Option<HWND>, mut check: impl FnMut()) -> HWND {
     let mut seen = None;
     pump(|| {
+        check();
         let Some(hwnd) = foreground(pid).filter(|h| expected.is_none_or(|w| w == *h)) else {
             seen = None;
             return None;
@@ -215,14 +254,14 @@ fn check_sample(
     if !text.iter().copied().eq(SAMPLE.encode_utf16()) {
         return Err("unexpected, lost or repeated insertion");
     }
-    Ok(now.duration_since(*first.get_or_insert(now)) >= OBSERVE_AFTER_MATCH)
+    Ok(now.duration_since(*first.get_or_insert(now)) >= OBSERVATION)
 }
 
 #[test]
 fn exact_match_must_survive_the_observation_window_alone() {
     let mut first = None;
     let now = Instant::now();
-    let later = now + OBSERVE_AFTER_MATCH;
+    let later = now + OBSERVATION;
     let expected: Vec<_> = SAMPLE.encode_utf16().collect();
     assert_eq!(check_sample(&[], true, false, &mut first, now), Ok(false));
     assert!(check_sample(&expected, true, false, &mut first, now).is_err());
@@ -239,9 +278,43 @@ fn exact_match_must_survive_the_observation_window_alone() {
     );
 }
 
-fn observe_receiver() {
+// The parent signals the end of the Direct detour on a private pipe. Keep
+// pumping throughout the detour and for three seconds after that signal.
+fn observe_invalidation(receiver: &Edit, other: &Edit) {
+    let done = thread::spawn(|| {
+        let mut byte = [0];
+        std::io::stdin()
+            .read_exact(&mut byte)
+            .expect("missing detour acknowledgement");
+        assert!(byte == *b"D", "invalid detour acknowledgement");
+    });
+    let input = PasteInput::default();
+    let mut confirmed = None;
+    pump_observing(
+        |msg| {
+            if msg.hwnd == receiver.0 || msg.hwnd == other.0 {
+                input.observe(msg, false).expect("input after invalidation");
+            }
+        },
+        || {
+            assert!(
+                receiver.empty() && other.empty(),
+                "EDIT changed after invalidation"
+            );
+            (done.is_finished()
+                && confirmed.get_or_insert_with(Instant::now).elapsed() >= OBSERVATION)
+                .then_some(())
+        },
+    );
+    done.join().expect("detour was not acknowledged");
+}
+
+fn observe_receiver(binding: Binding) {
     let receiver = Edit::create(0, true);
     let other = Edit::create(0, false);
+    if binding == Binding::Direct {
+        return observe_invalidation(&receiver, &other);
+    }
     let mut first = None;
     let input = PasteInput::default();
     pump_observing(
@@ -289,13 +362,27 @@ fn observe_receiver() {
 #[test]
 #[ignore = "uses clipboard and SendInput, private disposable desktop with clipboard sharing disabled only"]
 fn isolated_receiver() {
+    run_receiver(Binding::Panel);
+}
+
+#[test]
+#[ignore = "uses clipboard and focus, private disposable desktop with clipboard sharing disabled only"]
+fn isolated_receiver_invalidation() {
+    run_receiver(Binding::Direct);
+}
+
+fn run_receiver(binding: Binding) {
     assert_eq!(
         std::env::var("CLIPLOOM_DISPOSABLE_DESKTOP").as_deref(),
         Ok("1")
     );
-    if std::env::var_os(CHILD).is_some() {
-        observe_receiver();
-        return;
+    let case = match binding {
+        Binding::Panel => "platform::windows::delivery::isolated_receiver",
+        Binding::Direct => "platform::windows::delivery::isolated_receiver_invalidation",
+    };
+    if let Some(role) = std::env::var_os(CHILD) {
+        assert!(role == case, "unexpected receiver role");
+        return observe_receiver(binding);
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -305,19 +392,35 @@ fn isolated_receiver() {
     .unwrap();
     assert!(host.state.hook.get().is_null());
     let generation = clipboard::seed(host.state.hwnd, SAMPLE);
+    // Keep this small diagnostic stream separate from libtest's captured output.
+    let started = Instant::now();
+    let mark = |stage: &'static str| {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "M0_RECEIVER stage={stage} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+    };
     let mut child = Receiver(
         Command::new(std::env::current_exe().unwrap())
-            .env(CHILD, "1")
-            .args([
-                "--exact",
-                "platform::windows::delivery::isolated_receiver",
-                "--ignored",
-            ])
+            .env(CHILD, case)
+            .args(["--exact", case, "--ignored"])
+            .stdin(if binding == Binding::Direct {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .unwrap(),
     );
     let pid = child.0.id();
-    let original = wait_for_active_edit(pid, None);
+    mark("wait_original");
+    let original = wait_for_active_edit_while(pid, None, || {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "receiver exited before activation"
+        );
+    });
     host.bind(Binding::Panel, Some(Key::K)).unwrap();
     let shortcut = host.state.shortcuts[0].get().unwrap();
     host.state
@@ -329,7 +432,7 @@ fn isolated_receiver() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(invocation.generation, Some(generation));
+    assert!(invocation.generation == Some(generation));
     assert!(invocation.target.is_none());
     assert!(host.state.hook.get().is_null());
     let mut cursor = POINT::default();
@@ -342,57 +445,124 @@ fn isolated_receiver() {
     assert_eq!(host.panel_point(), None);
     host.state.suspend(LOCKED, false);
     assert!(host.send_available());
-    let capture = |host: &Desktop, binding| {
-        assert_eq!(foreground(pid), Some(original));
-        host.state
-            .focus
-            .capture(binding, VK_K)
-            .expect("synthetic target")
-    };
-    let direct = capture(&host, Binding::Direct);
-    let old_permit = host.focus_permit(&direct);
-    assert!(old_permit());
-    let panel = Edit::create(0, true);
-    wait_for_active_edit(std::process::id(), Some(panel.0));
-    assert!(!host.focused(&direct));
-    assert_ne!(unsafe { SetForegroundWindow(original) }, 0);
-    wait_for_active_edit(pid, Some(original));
-    assert!(!old_permit());
-    host.forget_target();
-
-    let target = capture(&host, Binding::Panel);
-    let mut rect = windows_sys::Win32::Foundation::RECT::default();
-    assert_ne!(unsafe { GetWindowRect(original, &mut rect) }, 0);
-    assert_eq!(
-        host.panel_point(),
-        Some((
-            (rect.left + rect.right) as f32 / 2.0,
-            (rect.top + rect.bottom) as f32 / 2.0,
-        ))
+    assert!(
+        foreground(pid) == Some(original),
+        "original EDIT lost focus"
     );
-    unsafe {
-        SetForegroundWindow(panel.0);
-    }
-    wait_for_active_edit(std::process::id(), Some(panel.0));
-    host.restore(&target).unwrap();
-    unsafe {
-        ShowWindow(panel.0, SW_HIDE);
-    }
-    pump(|| (host.focused(&target) && host.released()).then_some(()));
-    assert_eq!(foreground(pid), Some(original));
-    let permit = host.focus_permit(&target);
-    assert_eq!(host.send(&target, generation - 1, &permit), Sent::None);
-    assert_eq!(foreground(pid), Some(original));
-    assert_eq!(host.send(&target, generation, &permit), Sent::Dispatched);
+    let target = host
+        .state
+        .focus
+        .capture(binding, VK_K)
+        .expect("synthetic target");
+    let direct_permit = match binding {
+        Binding::Direct => {
+            let permit = host.focus_permit(&target);
+            assert!(permit());
+            Some(permit)
+        }
+        Binding::Panel => {
+            let mut rect = windows_sys::Win32::Foundation::RECT::default();
+            assert_ne!(unsafe { GetWindowRect(original, &mut rect) }, 0);
+            assert_eq!(
+                host.panel_point(),
+                Some((
+                    (rect.left + rect.right) as f32 / 2.0,
+                    (rect.top + rect.bottom) as f32 / 2.0,
+                ))
+            );
+            None
+        }
+    };
+
+    // Each case uses the first activation of a fresh panel. A child timeout
+    // must never be mistaken for a successful foreground transfer.
+    mark("create_panel");
+    let panel = Edit::try_create(0, true).unwrap_or_else(|| {
+        child.require_live(original, started, Some("panel_request_rejected"));
+        panic!("fixture panel activation rejected");
+    });
+    child.require_live(
+        original,
+        started,
+        Some(if foreground(std::process::id()) == Some(panel.0) {
+            "panel_foreground"
+        } else {
+            "panel_pending"
+        }),
+    );
+    wait_for_active_edit_while(std::process::id(), Some(panel.0), || {
+        child.require_live(original, started, None);
+    });
+
+    let permit = if let Some(old_permit) = direct_permit {
+        // focused() can itself revoke a target. Check the old grant after
+        // the round trip before using that mutating probe.
+        assert!(!old_permit());
+        child.require_live(original, started, Some("before_direct_return"));
+        assert!(
+            foreground(std::process::id()) == Some(panel.0),
+            "panel lost focus"
+        );
+        if unsafe { SetForegroundWindow(original) } == 0 {
+            mark("direct_return_rejected");
+            panic!("direct return rejected");
+        }
+        mark("wait_direct_return");
+        wait_for_active_edit_while(pid, Some(original), || {
+            child.require_live(original, started, None);
+        });
+        child.require_live(original, started, Some("direct_returned"));
+        assert!(!old_permit());
+        assert!(!host.focused(&target));
+        assert!(host.current_generation() == Some(generation));
+        assert_eq!(host.send(&target, generation, &old_permit), Sent::None);
+        host.forget_target();
+        old_permit
+    } else {
+        child.require_live(original, started, Some("before_restore"));
+        host.restore(&target)
+            .inspect_err(|_| mark("restore_rejected"))
+            .unwrap();
+        unsafe {
+            ShowWindow(panel.0, SW_HIDE);
+        }
+        mark("wait_restored_focus");
+        pump(|| {
+            child.require_live(original, started, None);
+            (host.focused(&target) && host.released()).then_some(())
+        });
+        assert!(
+            foreground(pid) == Some(original),
+            "receiver lost restored focus"
+        );
+        let permit = host.focus_permit(&target);
+        assert_eq!(host.send(&target, generation - 1, &permit), Sent::None);
+        assert!(
+            foreground(pid) == Some(original),
+            "receiver lost focus before send"
+        );
+        assert_eq!(host.send(&target, generation, &permit), Sent::Dispatched);
+        permit
+    };
     host.set_send_enabled(false);
     assert!(host.state.hook.get().is_null());
     assert!(!permit());
+    if binding == Binding::Direct {
+        child
+            .0
+            .stdin
+            .take()
+            .expect("missing receiver pipe")
+            .write_all(b"D")
+            .expect("receiver pipe closed");
+    }
+    mark("wait_observation");
     let result = pump(|| {
         assert!(panel.empty(), "paste changed the test panel");
         child.0.try_wait().unwrap()
     });
     assert!(
         result.success(),
-        "receiver did not acknowledge the synthetic paste"
+        "receiver did not complete its observation"
     );
 }
