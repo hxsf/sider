@@ -13,21 +13,41 @@ impl Private {
         if let Some((ty, value)) = extra {
             put(ty, value);
         }
-        let obj: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
-        self.pasteboard().clearContents();
-        assert!(self.pasteboard().writeObjects(&NSArray::from_slice(&[obj])));
+        self.publish_items(&[&item]);
     }
+
+    fn publish_items(&self, items: &[&NSPasteboardItem]) {
+        let before = self.generation().unwrap();
+        let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
+            .iter()
+            .map(|item| ProtocolObject::from_ref(*item))
+            .collect();
+        self.pasteboard().clearContents();
+        assert!(
+            self.pasteboard()
+                .writeObjects(&NSArray::from_slice(&objects))
+        );
+        assert_ne!(self.generation().unwrap(), before);
+        assert_eq!(
+            self.pasteboard().pasteboardItems().unwrap().len(),
+            items.len()
+        );
+    }
+}
+
+fn named_fixture() -> Private {
+    assert!(
+        std::env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() == Ok("named-only"),
+        "set CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only to opt in"
+    );
+    Private::new().expect("unique private pasteboard")
 }
 
 #[test]
 #[ignore = "requires macOS and CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only"]
 fn named_pasteboard_roundtrip() {
-    assert!(
-        std::env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() == Ok("named-only"),
-        "set CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only to opt in"
-    );
     autoreleasepool(|_| {
-        let private = Private::new().expect("unique private pasteboard");
+        let private = named_fixture();
         let board = private.adapter();
         let allow: Permit = Arc::new(|| true);
         let deny: Permit = Arc::new(|| false);
@@ -94,5 +114,76 @@ fn named_pasteboard_roundtrip() {
 
         drop(private);
         assert_eq!(board.metadata(), Err(Fault::Denied));
+    });
+}
+
+#[test]
+#[ignore = "requires macOS and CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only"]
+fn named_pasteboard_format_boundaries() {
+    autoreleasepool(|_| {
+        let private = named_fixture();
+        let board = private.adapter();
+        let allow: Permit = Arc::new(|| true);
+        let rejected = |meta: &Meta, expected| {
+            assert!(!meta.own);
+            assert_eq!(board.read(meta, &allow).err(), Some(expected));
+            assert_eq!(private.generation(), Some(meta.generation));
+        };
+
+        // Test the types AppKit actually advertises after publication. Two
+        // items can advertise the same types as one dual-format item.
+        let markup = NSPasteboardItem::new();
+        assert!(
+            markup.setData_forType(&NSData::with_bytes(b"<b>a</b>"), ns_string!("public.html"))
+        );
+        private.publish_items(&[&markup]);
+        let html = board.capture_metadata().unwrap();
+        assert!(html.html && !html.text);
+        rejected(&html, Fault::Unsupported);
+
+        let plain = NSPasteboardItem::new();
+        assert!(plain.setData_forType(
+            &NSData::with_bytes(b"a"),
+            ns_string!("public.utf8-plain-text")
+        ));
+        let second = NSPasteboardItem::new();
+        assert!(
+            second.setData_forType(&NSData::with_bytes(b"<b>b</b>"), ns_string!("public.html"))
+        );
+        private.publish_items(&[&plain, &second]);
+        let split = board.capture_metadata().unwrap();
+        assert!(split.text && split.html);
+        rejected(&split, Fault::Unsupported);
+
+        // Check both the actual transport and its recovery after a rejection.
+        let data = vec![b'x'; FORMAT_LIMIT + 1];
+        for (text, html, fault) in [
+            (&[0xff][..], &b"ok"[..], Fault::Invalid),
+            (b"a\0b", b"ok", Fault::Invalid),
+            (&data[..], b"ok", Fault::TooLarge),
+            (b"ok", &data[..], Fault::TooLarge),
+        ] {
+            private.publish(text, Some((HTML, html)));
+            let meta = board.capture_metadata().unwrap();
+            assert!(meta.text && meta.html);
+            let item = private
+                .pasteboard()
+                .pasteboardItems()
+                .unwrap()
+                .objectAtIndex(0);
+            for (ty, expected) in [(PLAIN, text), (HTML, html)] {
+                let raw = item.dataForType(&NSString::from_str(ty)).unwrap();
+                assert!(raw.to_vec() == expected);
+            }
+            rejected(&meta, fault);
+        }
+        let limit = &data[..FORMAT_LIMIT];
+        private.publish(limit, Some((HTML, limit)));
+        let valid = board.capture_metadata().unwrap();
+        assert!(valid.text && valid.html && !valid.own);
+        let body = board.read(&valid, &allow).unwrap();
+        assert!(body.text.as_bytes() == limit);
+        assert!(body.html.is_some_and(|html| html.as_bytes() == limit));
+        assert_eq!(private.generation(), Some(valid.generation));
     });
 }
