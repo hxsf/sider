@@ -41,7 +41,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSPasteboard",
     "NSPasteboardItem", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu",
-    "NSMenuItem", "NSButton", "NSEvent", "NSScreen", "NSControl", "NSView", "NSResponder", "libc", "objc2-core-foundation"
+    "NSMenuItem", "NSButton", "NSEvent", "NSScreen", "NSControl", "NSView", "NSResponder", "NSWindow", "libc", "objc2-core-foundation"
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

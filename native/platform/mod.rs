@@ -146,6 +146,12 @@ pub trait Host: Sized + 'static {
         None
     }
     fn prepare_show(&mut self) {}
+    /// Local application state only. No external target or input access.
+    fn panel_is_key(&self) -> bool {
+        false
+    }
+    /// Called once after CPUI has hidden a previously key panel.
+    fn yield_panel_activation(&mut self) {}
     fn forget_target(&mut self) {}
     /// Foreground identity and accessibility probes are separately opt-in.
     fn set_send_enabled(&mut self, _enabled: bool) {}

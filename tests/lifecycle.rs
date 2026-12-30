@@ -45,6 +45,8 @@ struct State {
     revoke_at_send_check: Mutex<Option<Epoch>>,
     direct_bound: AtomicBool,
     tray_missing: AtomicBool,
+    key_panel: AtomicBool,
+    yielded: AtomicUsize,
     allow_target_inspection: AtomicBool,
     confirmation_held: AtomicBool,
     restores: AtomicUsize,
@@ -166,6 +168,12 @@ impl Host for Device {
             self.0.direct_bound.store(key.is_some(), SeqCst);
         }
         Ok(())
+    }
+    fn panel_is_key(&self) -> bool {
+        self.0.key_panel.load(SeqCst)
+    }
+    fn yield_panel_activation(&mut self) {
+        self.0.yielded.fetch_add(1, SeqCst);
     }
     fn tray_available(&self) -> bool {
         !self.0.tray_missing.load(SeqCst)
@@ -1061,6 +1069,107 @@ fn losing_the_last_entry_point_while_locked_only_reopens_after_unlock() {
     assert!(r.app.visible && !r.app.quit);
     assert_eq!(r.host.0.writes.load(SeqCst), 0);
     assert_eq!(r.host.0.sends.load(SeqCst), 0);
+}
+
+#[test]
+fn only_a_dismissed_key_panel_yields_once_after_the_native_hide() {
+    let mut r = Rig::ready();
+    r.host.0.key_panel.store(true, SeqCst);
+    r.app.settle_panel_activation(true);
+    assert!(r.app.request_hide());
+    r.app.settle_panel_activation(true);
+    assert_eq!(r.host.0.yielded.load(SeqCst), 0);
+    r.app.settle_panel_activation(false);
+    r.app.settle_panel_activation(false);
+    assert_eq!(r.host.0.yielded.load(SeqCst), 1);
+    assert_eq!(r.host.0.restores.load(SeqCst), 0);
+    assert_eq!(r.host.0.sends.load(SeqCst), 0);
+    assert_eq!(r.host.0.writes.load(SeqCst), 0);
+}
+
+#[test]
+fn unfocused_reopened_and_locked_panels_leave_activation_alone() {
+    let mut r = Rig::ready();
+    assert!(r.app.request_hide());
+    r.app.settle_panel_activation(true);
+    r.app.settle_panel_activation(false);
+    r.host.0.key_panel.store(true, SeqCst);
+    r.app.open(Invocation::default());
+    assert!(r.app.request_hide());
+    r.app.settle_panel_activation(true);
+    r.app.native_event(NativeEvent::Show);
+    r.app.settle_panel_activation(false);
+    assert!(r.app.visible);
+    assert!(r.app.request_hide());
+    r.app.settle_panel_activation(true);
+    r.app.native_event(NativeEvent::Lock);
+    r.app.native_event(NativeEvent::Unlock);
+    r.app.settle_panel_activation(false);
+    assert_eq!(r.host.0.yielded.load(SeqCst), 0);
+}
+
+#[test]
+fn a_slow_copy_yields_but_a_paste_keeps_its_own_handoff() {
+    for intent in [Intent::Copy, Intent::Paste] {
+        let mut r = Rig::ready();
+        r.host.0.key_panel.store(true, SeqCst);
+        let release = r.submit_and_hold(intent);
+        if intent == Intent::Copy {
+            assert!(r.app.request_hide());
+        }
+        assert!(r.app.busy() && !r.app.visible);
+        r.app.settle_panel_activation(true);
+        assert!(r.app.take_reset());
+        r.app.settle_panel_activation(false);
+        let expected = usize::from(intent == Intent::Copy);
+        assert_eq!(r.host.0.yielded.load(SeqCst), expected);
+        release.send(()).unwrap();
+        r.until(|app| !app.busy());
+        r.app.settle_panel_activation(false);
+        assert_eq!(r.host.0.yielded.load(SeqCst), expected);
+        assert_eq!(r.host.0.sends.load(SeqCst), usize::from(intent.sends()));
+    }
+}
+
+#[test]
+fn dismiss_while_confirmation_is_held_never_yields_to_the_previous_app() {
+    for by_panel_key in [false, true] {
+        let mut r = Rig::ready();
+        r.host.0.key_panel.store(true, SeqCst);
+        r.host.0.confirmation_held.store(true, SeqCst);
+        let key = r.app.selected.ready().unwrap();
+        r.app.submit(Intent::Paste, key).unwrap();
+        assert!(r.app.busy() && r.app.visible);
+        if by_panel_key {
+            r.app
+                .native_event(NativeEvent::Panel(Invocation::default()));
+        } else {
+            assert!(r.app.request_hide());
+        }
+        assert!(!r.app.visible && !r.app.busy());
+        r.app.settle_panel_activation(true);
+        r.app.take_reset();
+        r.app.settle_panel_activation(false);
+        r.host.0.confirmation_held.store(false, SeqCst);
+        r.app.pump();
+        r.app.settle_panel_activation(false);
+        assert_eq!(r.host.0.yielded.load(SeqCst), 0);
+        assert_eq!(r.host.0.restores.load(SeqCst), 0);
+        assert_eq!(r.host.0.writes.load(SeqCst), 0);
+        assert_eq!(r.host.0.sends.load(SeqCst), 0);
+    }
+}
+
+#[test]
+fn lock_and_unlock_before_the_native_hide_do_not_yield() {
+    let mut r = Rig::ready();
+    r.host.0.key_panel.store(true, SeqCst);
+    r.app.native_event(NativeEvent::Lock);
+    r.app.native_event(NativeEvent::Unlock);
+    r.app.settle_panel_activation(true);
+    r.app.take_reset();
+    r.app.settle_panel_activation(false);
+    assert_eq!(r.host.0.yielded.load(SeqCst), 0);
 }
 
 #[test]

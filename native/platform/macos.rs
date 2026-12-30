@@ -167,6 +167,26 @@ impl Host for Desktop {
             self.state.forget();
         }
     }
+    fn panel_is_key(&self) -> bool {
+        self.state.suspended.get() == 0
+            && MainThreadMarker::new().is_some_and(|mtm| {
+                let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+                app.isActive() && !app.isHidden() && app.keyWindow().is_some()
+            })
+    }
+    fn yield_panel_activation(&mut self) {
+        // orderOut alone can leave an accessory app active without a key
+        // window. Hide only ourselves. AppKit chooses the next application.
+        if self.state.suspended.get() == 0
+            && self.state.current().is_none()
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+            if app.isActive() && !app.isHidden() && app.keyWindow().is_none() {
+                app.hide(None);
+            }
+        }
+    }
     fn prepare_show(&mut self) {
         if self.state.suspended.get() == 0
             && let Some(mtm) = MainThreadMarker::new()

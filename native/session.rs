@@ -91,6 +91,7 @@ pub struct Session<H: Host> {
     // A confirmation created in that pass must yield to queued cancellations.
     pending_panel_input: bool,
     needs_reset: bool,
+    yield_after_hide: bool,
     raise: bool,
     locked: bool,
     // This is the permission of the configured reader, never a fresh epoch
@@ -157,6 +158,7 @@ impl<H: Host> Session<H> {
             operation: None,
             pending_panel_input: false,
             needs_reset: false,
+            yield_after_hide: false,
             raise: false,
             locked: false,
             watch_lease: None,
@@ -214,6 +216,29 @@ impl<H: Host> Session<H> {
     }
     pub fn panel_point(&self) -> Option<(f32, f32)> {
         self.host.as_ref().and_then(Host::panel_point)
+    }
+    /// CPUI applies its visibility changes after update. Defer yielding
+    /// activation until a later update observes that the panel is gone.
+    pub fn settle_panel_activation(&mut self, showing: bool) {
+        if !std::mem::take(&mut self.yield_after_hide)
+            || self.visible
+            || self.locked
+            || self.quit
+            || self.sending()
+        {
+            return;
+        }
+        if showing && self.needs_reset {
+            self.yield_after_hide = true;
+            self.wake();
+        } else if !showing && let Some(host) = self.host.as_mut() {
+            host.yield_panel_activation();
+        }
+    }
+    fn sending(&self) -> bool {
+        self.operation
+            .as_ref()
+            .is_some_and(|op| op.ticket.intent.sends())
     }
     pub fn prepare_show(&mut self) {
         if let Some(host) = self.host.as_mut() {
@@ -325,6 +350,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.yield_after_hide = false;
         self.scope = self.scope.wrapping_add(1);
         self.selected.begin();
         self.query = String::new();
@@ -388,14 +414,22 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn dismiss(&mut self) {
-        self.cancel_panel_wait();
+        let cancelled_wait = self.cancel_panel_wait();
         self.reset_view();
         self.needs_reset = true;
+        // A pending plain copy holds no target. An explicit send owns its
+        // separate return path and must not be interrupted by AppKit hide.
+        if !self.sending() {
+            self.forget();
+            // A cancelled submission may still have Enter or Space held.
+            self.yield_after_hide = self.visible
+                && !cancelled_wait
+                && !self.locked
+                && !self.quit
+                && self.host.as_ref().is_some_and(Host::panel_is_key);
+        }
         self.visible = false;
         self.screen = Screen::Cards;
-        if !self.busy() {
-            self.forget()
-        }
         self.wake()
     }
     pub fn stop(&mut self) {

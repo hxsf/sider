@@ -135,9 +135,10 @@ impl App for Shell {
             app.quit();
             return;
         }
+        let showing = app.is_window_visible(Window::MAIN);
+        s.settle_panel_activation(showing);
         let reset = s.take_reset();
         let raise = s.take_raise();
-        let showing = app.is_window_visible(Window::MAIN);
         if reset || !s.visible {
             self.panel.clear();
             if showing {
