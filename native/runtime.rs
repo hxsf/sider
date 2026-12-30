@@ -674,27 +674,32 @@ fn read_loop(
 mod shutdown {
     use super::*;
 
-    struct IdleBoard(mpsc::Sender<()>);
+    // Report activity to the test thread. A detached worker's panic alone
+    // would not fail this test, and unwinding could release the board.
+    struct IdleBoard(mpsc::Sender<&'static str>);
     impl Drop for IdleBoard {
         fn drop(&mut self) {
-            let _ = self.0.send(());
+            let _ = self.0.send("released");
         }
     }
     impl Clipboard for IdleBoard {
         fn metadata(&self) -> Result<Meta, Fault> {
-            panic!("idle shutdown inspected the board")
+            let _ = self.0.send("metadata");
+            Err(Fault::Denied)
         }
         fn read(&self, _: &Meta, _: &Permit) -> Result<Payload, Fault> {
-            panic!("idle shutdown read a body")
+            let _ = self.0.send("read");
+            Err(Fault::Denied)
         }
         fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
-            panic!("idle shutdown wrote a body")
+            let _ = self.0.send("write");
+            Written::Rejected(Fault::Denied)
         }
     }
 
     #[test]
     fn a_retained_callback_cannot_swallow_the_final_reader_wakeup() {
-        let (dropped, released) = mpsc::channel();
+        let (report, activity) = mpsc::channel();
         let events = Events::new(cpui::Waker::new(|| {}));
         let callback = events.signals.native.clone();
         // Model the instant between dequeuing a Poll and clearing the flag.
@@ -702,11 +707,12 @@ mod shutdown {
         callback(NativeEvent::Changed);
         assert!(matches!(events.reader.try_recv(), Ok(ReadCommand::Poll)));
         assert!(events.signals.pending.load(Ordering::Acquire));
-        let workers = Workers::spawn(Arc::new(IdleBoard(dropped)), events, None).unwrap();
+        let workers = Workers::spawn(Arc::new(IdleBoard(report)), events, None).unwrap();
         drop(workers);
-        released
+        let first = activity
             .recv_timeout(Duration::from_secs(2))
             .expect("reader retained its board");
+        assert_eq!(first, "released", "idle shutdown accessed the board");
         drop(callback);
     }
 }
