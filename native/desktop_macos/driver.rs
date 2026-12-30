@@ -19,6 +19,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "baseline.rs"]
+mod baseline;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Mode {
+    Smoke,
+    First,
+    Quick,
+    Round,
+}
+
 pub(crate) const FIRST: &str = "合成记录一号 🧪\nLine two";
 pub(crate) const SECOND: &str = "合成记录二号 🌿";
 const SEED: &str = "synthetic before consent";
@@ -126,6 +137,7 @@ enum Phase {
     Open,
     Select,
     Copy,
+    Bench,
     Finish,
 }
 
@@ -141,6 +153,7 @@ struct Probe {
     updates: usize,
     time_limit: Duration,
     mtm: MainThreadMarker,
+    bench: Option<baseline::Baseline>,
 }
 
 fn button(ctx: &Context, label: &str) -> NodeId {
@@ -223,6 +236,17 @@ impl App for Probe {
                     self.bridge.publish(FIRST, true);
                     self.stage = Phase::First;
                 }
+                Phase::First if s.count() == 1 && self.bench.is_some() => {
+                    self.stage = Phase::Bench;
+                    self.bench.as_mut().unwrap().open(&self.bridge);
+                }
+                Phase::Bench => self.bench.as_mut().unwrap().hidden(
+                    &self.bridge,
+                    s,
+                    c.waker(),
+                    self.presented,
+                    self.missed,
+                ),
                 Phase::First if s.count() == 1 => {
                     self.bridge.publish(SECOND, false);
                     self.stage = Phase::Second;
@@ -288,8 +312,13 @@ impl App for Probe {
                     native.backingScaleFactor(),
                     u8::from(native.isKeyWindow())
                 );
-                click(ctx, "试用示例");
-                self.stage = Phase::Demo;
+                if self.bench.is_some() {
+                    click(ctx, "开启本次记录");
+                    self.stage = Phase::Priming;
+                } else {
+                    click(ctx, "试用示例");
+                    self.stage = Phase::Demo;
+                }
             }
             Phase::Demo if s.screen == Screen::Demo => {
                 assert_eq!(s.stats(), (0, 0, 0));
@@ -305,6 +334,18 @@ impl App for Probe {
                 assert_eq!((s.stats(), s.count()), ((0, 0, 0), 0));
                 self.stage = Phase::Closing;
                 self.bridge.toggle();
+            }
+            Phase::Bench => {
+                if self
+                    .bench
+                    .as_mut()
+                    .unwrap()
+                    .shown(ctx, &self.bridge, s, self.missed)
+                {
+                    self.stage = Phase::Finish;
+                    self.bridge.event(NativeEvent::Quit);
+                }
+                return;
             }
             Phase::Open if s.screen == Screen::Cards && s.count() == 2 => {
                 assert!(s.selected_row().is_some_and(|r| r.data.text == SECOND));
@@ -339,7 +380,7 @@ impl App for Probe {
     }
 }
 
-pub(super) fn run() {
+pub(super) fn run(mode: Mode) {
     let started = Instant::now();
     let mtm = MainThreadMarker::new().expect("requires AppKit main thread");
     cpui::enable_input_isolation();
@@ -363,7 +404,12 @@ pub(super) fn run() {
         seed: bridge.private.generation().expect("seed generation"),
         started,
         updates: 0,
-        time_limit: Duration::from_secs(8),
+        time_limit: Duration::from_secs(match mode {
+            Mode::Round => 840,
+            Mode::Quick => 55,
+            _ => 12,
+        }),
+        bench: baseline::Baseline::new(mode),
         mtm,
     };
     let options = shell::options("Cliploom M0 · Named test")

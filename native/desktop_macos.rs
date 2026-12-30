@@ -41,12 +41,18 @@ mod ui;
 fn main() {
     use std::env;
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() != 1
-        || args[0] != "--named-smoke"
-        || env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() != Ok("named-only")
+    let mode = match args.as_slice() {
+        [arg] if arg == "--named-smoke" => Some(driver::Mode::Smoke),
+        [arg] if arg == "--named-first" => Some(driver::Mode::First),
+        [arg] if arg == "--named-quick" => Some(driver::Mode::Quick),
+        [arg] if arg == "--named-round" => Some(driver::Mode::Round),
+        _ => None,
+    };
+    if let Some(mode) = mode
+        && env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() == Ok("named-only")
     {
-        println!("SKIP desktop_macos (requires named-only and --named-smoke)");
-        return;
+        driver::run(mode);
+    } else {
+        println!("SKIP desktop_macos (requires named-only and one explicit test mode)");
     }
-    driver::run();
 }
