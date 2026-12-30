@@ -1,6 +1,6 @@
 # Mac 本地接手 · Cliploom M0
 
-**已有 Mac 主工作副本。** 先读[本轮原生验收记录](native-acceptance.md)。已有仓库从当前 main 继续，保留本地提交和已签名包。下文的导入步骤只用于新环境。使用同一来源版本在 Windows VM 做日常回归，用独立 Windows 设备复核系统行为。Linux 只承担轻量回归。
+**已有 Mac 主工作副本。** 先读[实测与续接入口](mac-run.md)。主线为 [hxsf/sider](https://github.com/hxsf/sider) 的 main。已有仓库从当前 main 继续，保留本地提交和已签名包。下文的导入步骤只用于新环境。使用同一来源版本在 Windows VM 做日常回归，用独立 Windows 设备复核系统行为。Linux 只承担轻量回归。
 
 ## 给本地 Codex 或已获授权的桌面代理
 
@@ -26,7 +26,7 @@ git -C Cliploom rev-parse HEAD
 git -C Cliploom status --short
 ```
 
-HEAD 应与包内 `REVISION.txt` 一致，状态应为空。克隆得到的 origin 指向本地 bundle 文件，只是这次传输的来源。它不支持推送。先保留本地提交，另有授权再连接真实仓库。
+HEAD 应与包内 `REVISION.txt` 一致，状态应为空。仅新克隆的 bundle 副本默认将 origin 指向本地文件。已接手的 Mac 工作副本把它保留为 handoff-bundle，origin 已改为 GitHub 仓库。
 
 **精简源码包**适合先在小带宽环境中验证。解压后核验 `SHA256SUMS.txt`，进入 `Cliploom` 目录。它来自同一提交，保留当前工程、M0 文档及 0.3 设计，不带 .git 和旧版大附件。`REVISION.txt` 是来源提交。可直接构建。要续接已有历史，请用带历史包并把本地改动作为独立补丁核对，避免把快照当成原仓库历史。
 

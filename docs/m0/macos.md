@@ -1,6 +1,6 @@
 # Cliploom M0 · macOS 真机验收单
 
-**Apple Silicon 构建和本地签名已通过，图形验收待测。** [实测记录](native-acceptance.md)列出了原生包、离屏输入及未发布 AppKit 对象的证据。请使用同一路径的已验包继续测试。以下勾选仅对应这份 arm64 包。
+**Apple Silicon 已完成正式启动、受控窗口与独立命名板试验。** [实测记录](mac-run.md)列出不同构建与测量边界。请使用同一路径的已验包继续测试。前台实机项目仍需逐项验证。
 
 ## 1　准备设备
 
@@ -26,7 +26,7 @@ cargo test --locked --target "$host" \
   --test capture --test lifecycle --test runtime --test submission
 ```
 
-以下用例默认跳过。显式启用后应只运行 **1 项**，使用全新命名粘贴板，结束时释放。它覆盖文本、HTML、敏感标记、撤权和代次变化，无法证明通用剪贴板的授权行为。
+下列具名用例已在本机通过，常规测试仍默认跳过。显式启用后应只运行 **1 项**，使用全新命名粘贴板，结束时释放。它覆盖文本、HTML、敏感标记、撤权和代次变化，无法证明通用剪贴板的授权行为。
 
 ```sh
 CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only \
