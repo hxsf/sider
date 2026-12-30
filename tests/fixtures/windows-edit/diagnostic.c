@@ -19,8 +19,9 @@ static BOOL prepared, armed, returned;
 static WCHAR expected[32], baseline[32];
 
 static enum Match value(Field *field) {
+    SetLastError(0);
     int length = GetWindowTextLengthW(field->edit);
-    if (!length) return MATCH_EMPTY;
+    if (!length) return GetLastError() == 0 ? MATCH_EMPTY : MATCH_OTHER;
     // Only A compares text. B and C never need more than the empty state.
     if (role == ROLE_B || field != &a || !trial) return MATCH_OTHER;
     if ((size_t)length != wcslen(expected) && (size_t)length != wcslen(baseline))
@@ -33,24 +34,38 @@ static enum Match value(Field *field) {
     return result;
 }
 
-static void sample(Field *field) {
-    BOOL active = GetFocus() == field->edit && GetActiveWindow() == window;
-    observe(&field->tally, value(field), active);
+static PasteSample snapshot(Field *field) {
+    PasteSample s;
+    s.focused = GetFocus() == field->edit;
+    s.active = GetActiveWindow() == window;
+    s.value = value(field);
+    return s;
+}
+
+static PasteSample sample(Field *field) {
+    PasteSample s = snapshot(field);
+    observe(&field->tally, s.value, s.focused && s.active);
+    return s;
 }
 
 static void report(Field *field) {
     if (!field->edit) return;
     const WCHAR *names[] = {L"empty", L"first", L"second", L"other"};
     Tally *t = &field->tally;
-    WCHAR line[320];
-    swprintf(line, 320,
+    PasteTally *p = &t->paste;
+    WCHAR line[512];
+    swprintf(line, 512,
         L"%lc   V %u   off %u   repeat %u   sys %u   Ctrl+V %u\r\n"
         L"noCtrl %u   Alt %u   extra %u   WM_CHAR(22) %u\r\n"
-        L"WM_PASTE %u   edits %u   hits %u   focus %u   now %ls",
+        L"WM_PASTE %u   edits %u   hits %u   focus %u   now %ls\r\n"
+        L"P2   in F/A %u/%u   out F/A %u/%u   done %u   nested %u\r\n"
+        L"via22 %u   inside %u   empty %u",
         field == &c ? L'C' : role == ROLE_B ? L'B' : L'A',
         t->v, t->off, t->repeat, t->system_v, t->plain_ctrl_v,
         t->no_ctrl, t->alt, t->extra, t->chars, t->pastes, t->changes,
-        t->hits, t->visits, names[value(field)]);
+        t->hits, t->visits, names[value(field)],
+        p->in_focus, p->in_active, p->out_focus, p->out_active, p->done,
+        p->nested, p->via22, p->inside, p->empty);
     SetWindowTextW(field->label, line);
 }
 
@@ -126,11 +141,24 @@ static LRESULT CALLBACK edit_proc(HWND h, UINT msg, WPARAM key, LPARAM data) {
         count_v(&field->tally, focused, ctrl, alt, extra,
             msg == WM_SYSKEYDOWN, (data & (1L << 30)) != 0 || LOWORD(data) > 1);
     }
-    if (character) ++field->tally.chars;
-    if (paste) ++field->tally.pastes;
+    unsigned current = trial;
+    PasteTally *p = &field->tally.paste;
+    if (character) {
+        ++field->tally.chars;
+        ++p->char_depth;
+    }
+    if (paste) {
+        ++field->tally.pastes;
+        // A boundary read must not update the old hits baseline.
+        paste_begin(p, snapshot(field));
+    }
     if (visit) ++field->tally.visits;
     LRESULT result = CallWindowProcW(field->original, h, msg, key, data);
-    if (paste || character) sample(field);
+    if ((paste || character) && current == trial && armed) {
+        if (character) --p->char_depth;
+        PasteSample after = sample(field);
+        if (paste) paste_end(p, after);
+    }
     if (v || paste || character || visit) SetTimer(window, 2, 180, NULL);
     return result;
 }
@@ -140,7 +168,8 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Field *field = (HWND)lp == a.edit ? &a : (HWND)lp == c.edit ? &c : NULL;
         if (field) {
             ++field->tally.changes;
-            sample(field);
+            PasteSample change = sample(field);
+            paste_change(&field->tally.paste, change.value);
             SetTimer(h, 2, 180, NULL);
         }
     }
@@ -174,8 +203,8 @@ static HWND control(const WCHAR *kind, DWORD style, int y, int height) {
 }
 
 static BOOL add_field(Field *field, int y) {
-    field->label = control(L"STATIC", 0, y, 80);
-    field->edit = control(L"EDIT", WS_BORDER | ES_MULTILINE | ES_WANTRETURN, y + 82, 72);
+    field->label = control(L"STATIC", 0, y, 92);
+    field->edit = control(L"EDIT", WS_BORDER | ES_MULTILINE | ES_WANTRETURN, y + 94, 30);
     if (!field->label || !field->edit) return FALSE;
     SendMessageW(field->edit, EM_SETLIMITTEXT, 64, 0);
     field->original = (WNDPROC)SetWindowLongPtrW(field->edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
@@ -195,14 +224,18 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     if (!RegisterClassW(&wc)) return 1;
+    // Leave room for the taskbar on an 800x600 desktop at 100% scale.
+    BOOL beside = role == ROLE_B && GetSystemMetrics(SM_CXSCREEN) >= 1265;
+    int height = role == ROLE_AC ? 340 : role == ROLE_B ? 192 : 214;
     window = CreateWindowExW(0, wc.lpszClassName,
-        role == ROLE_B ? L"EDIT diagnostic B" :
-        role == ROLE_AC ? L"EDIT diagnostic AC" : L"EDIT diagnostic A",
-        WS_OVERLAPPEDWINDOW, role == ROLE_B ? 635 : 0, 10, 630, 435,
+        role == ROLE_B ? L"EDIT diagnostic P2 B" :
+        role == ROLE_AC ? L"EDIT diagnostic P2 AC" : L"EDIT diagnostic P2 A",
+        WS_OVERLAPPEDWINDOW, beside ? 635 : 0, role == ROLE_B && !beside ? 344 : 0, 630, height,
         NULL, NULL, instance, NULL);
     if (!window) return 1;
-    help = control(L"STATIC", 0, 6, 48);
-    if (!help || !add_field(&a, 60) || (role == ROLE_AC && !add_field(&c, 227))) return 1;
+    help = control(L"STATIC", 0, 3, role == ROLE_B ? 18 : 36);
+    if (!help || !add_field(&a, role == ROLE_B ? 22 : 42) ||
+        (role == ROLE_AC && !add_field(&c, 170))) return 1;
     if (role == ROLE_B) {
         SetWindowTextW(help, L"Other window. Counts accumulate until closed. F9 check.");
         armed = TRUE;
