@@ -29,10 +29,12 @@
 
 使用 Rust 1.96 或更新版本，首次构建需取得 `Cargo.lock` 中的依赖。当前验证工具链为 Rust 1.101。请保留源码中的 `vendor/cpui`，其中包含必要的本地修改。
 
-**macOS**　需 Xcode Command Line Tools 和本机 Rust 工具链。默认生成单可执行文件的本地签名应用包，路径为 `dist/macos/Cliploom.app`。重新签名可能需要重新授予辅助功能权限。
+**macOS**　需 Xcode Command Line Tools 和本机 Rust 工具链。下列命令保留并核验已有应用，只有路径不存在时才生成新包。单独执行打包命令会替换原应用，构建号默认是 1。复现构建 4 请用[本轮构建设置](docs/m0/mac-run.md#复跑入口)。
 
 ```sh
-./scripts/package-macos.sh
+if [ ! -e dist/macos/Cliploom.app ]; then
+  ./scripts/package-macos.sh
+fi
 ./scripts/package-macos.sh --verify
 ```
 
