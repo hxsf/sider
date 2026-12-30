@@ -11,19 +11,28 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Format {
+pub(super) enum Format {
     Plain,
     Html,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Case {
+pub(super) enum Case {
     Normal,
     Revoke,
     Timeout,
 }
 
-struct Plan {
+impl Case {
+    pub(super) fn delay(self) -> Duration {
+        match self {
+            Self::Timeout => Duration::from_secs(2),
+            Self::Normal | Self::Revoke => Duration::from_millis(75),
+        }
+    }
+}
+
+pub(super) struct Plan {
     format: Format,
     case: Case,
     revoke: Box<dyn Fn() + Send + Sync>,
@@ -39,7 +48,7 @@ define_class!(
     #[unsafe(super = NSObject)]
     #[name = "CliploomM0NamedDelayedProvider"]
     #[ivars = Plan]
-    struct Provider;
+    pub(super) struct Provider;
 
     unsafe impl NSObjectProtocol for Provider {}
 
@@ -62,28 +71,26 @@ define_class!(
             if format == plan.format {
                 // Never wait for another operation on this pasteboard or
                 // for a message on this thread. Only the first request stalls.
-                let delay = match plan.case {
-                    Case::Timeout => Duration::from_secs(2),
-                    Case::Normal | Case::Revoke => Duration::from_millis(75),
-                };
-                thread::sleep(delay);
+                thread::sleep(plan.case.delay());
                 if plan.case == Case::Revoke {
                     (plan.revoke)();
                 }
-                plan.finished.store(true, SeqCst);
             }
             if !item.setData_forType(&NSData::with_bytes(data.as_bytes()), ty) {
                 plan.unexpected.store(true, SeqCst);
+            } else if format == plan.format {
+                plan.finished.store(true, SeqCst);
             }
         }
     }
 );
 
 impl Provider {
-    fn publish(
+    pub(super) fn publish(
         private: &Private,
         format: Format,
         case: Case,
+        marker: &NSString,
         revoke: impl Fn() + Send + Sync + 'static,
     ) -> Retained<Self> {
         let this = Self::alloc().set_ivars(Plan {
@@ -100,10 +107,7 @@ impl Provider {
         let item = NSPasteboardItem::new();
         // The first type may be requested immediately on publication. Leave
         // both representations under test explicitly promised.
-        assert!(item.setData_forType(
-            &NSData::with_bytes(b"1"),
-            ns_string!("org.cliploom.test.seed")
-        ));
+        assert!(item.setData_forType(&NSData::with_bytes(b"1"), marker));
         let types = NSArray::from_slice(&[
             ns_string!("public.utf8-plain-text"),
             ns_string!("public.html"),
@@ -116,7 +120,11 @@ impl Provider {
         provider
     }
 
-    fn counts(&self) -> (usize, usize) {
+    pub(super) fn finished(&self) -> bool {
+        self.ivars().finished.load(SeqCst)
+    }
+
+    pub(super) fn counts(&self) -> (usize, usize) {
         let plan = self.ivars();
         assert!(
             !plan.unexpected.load(SeqCst),
@@ -126,7 +134,7 @@ impl Provider {
     }
 }
 
-fn pump_until<T>(deadline: Instant, mut poll: impl FnMut() -> Option<T>) -> T {
+pub(super) fn pump_until<T>(deadline: Instant, mut poll: impl FnMut() -> Option<T>) -> T {
     let owner = NSRunLoop::currentRunLoop();
     loop {
         assert!(
@@ -164,7 +172,13 @@ fn named_pasteboard_delayed_read() {
                 let holders = Arc::strong_count(&board);
                 let events = Events::new(cpui::Waker::new(|| {}));
                 let epoch = events.signals.epoch.clone();
-                let provider = Provider::publish(&private, format, case, move || epoch.revoke());
+                let provider = Provider::publish(
+                    &private,
+                    format,
+                    case,
+                    ns_string!("org.cliploom.test.seed"),
+                    move || epoch.revoke(),
+                );
                 let metadata = board.capture_metadata().expect("private metadata");
                 let generation = metadata.generation;
                 assert!(metadata.text && metadata.html && !metadata.sensitive);
@@ -214,10 +228,7 @@ fn named_pasteboard_delayed_read() {
                 let elapsed = started.elapsed();
                 assert_eq!(stalled, case == Case::Timeout);
                 assert_eq!(lease.valid(), case == Case::Normal);
-                assert!(
-                    provider.ivars().finished.load(SeqCst),
-                    "delayed callback was not exercised"
-                );
+                assert!(provider.finished(), "delayed callback was not exercised");
                 match (case, result.unwrap()) {
                     (Case::Normal, Ok(Some(data))) => {
                         assert!(data.text == "synthetic 🧪" && data.html.is_none());

@@ -34,6 +34,8 @@ fn validate(name: &NSString) -> Result<String, Fault> {
 pub(super) struct Name {
     value: String,
     active: AtomicBool,
+    // Only the child-process fixture below can construct a borrowed name.
+    borrowed: Option<(u64, String)>,
 }
 
 impl Name {
@@ -50,12 +52,23 @@ impl Name {
         if !self.active.load(Ordering::Acquire) {
             return Err(Fault::Denied);
         }
-        self.lookup()
+        let board = self.lookup()?;
+        if let Some((generation, marker)) = &self.borrowed
+            && (count(&board)? != *generation
+                || !names(&board)?.contains(marker)
+                || count(&board)? != *generation)
+        {
+            return Err(Fault::Changed);
+        }
+        Ok(board)
     }
 }
 
 impl Drop for Name {
     fn drop(&mut self) {
+        if self.borrowed.is_some() {
+            return; // The issuing child alone clears and releases its board.
+        }
         // The last adapter reference is gone. A finishing worker can no
         // longer race cleanup and recreate the private resource by name.
         autoreleasepool(|_| {
@@ -84,6 +97,7 @@ impl Private {
             test_name: Some(Name {
                 value,
                 active: AtomicBool::new(true),
+                borrowed: None,
             }),
             ..Board::default()
         });
@@ -102,6 +116,13 @@ impl Private {
         count(&self.board).ok()
     }
 }
+
+#[path = "isolated_external.rs"]
+#[allow(
+    dead_code,
+    reason = "the external owner only runs in the standalone main-thread test"
+)]
+mod isolated_external;
 
 impl Drop for Private {
     fn drop(&mut self) {
