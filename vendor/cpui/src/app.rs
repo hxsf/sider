@@ -54,6 +54,15 @@ use runner::Runner;
 /// # cpui::doctest::run(Editor { dirty: false, confirming: false });
 /// ```
 pub trait App: 'static {
+    /// An opt-in host test may inspect its own completed CPUI frame and queue
+    /// input for the next one. Never compiled into the Cliploom release app.
+    #[cfg(feature = "cliploom-test-driver")]
+    fn presented(&mut self, _window: Window, _ctx: &mut crate::Context) {}
+
+    /// Count a missed presentation separately from a submitted frame.
+    #[cfg(feature = "cliploom-test-driver")]
+    fn missed_frame(&mut self, _window: Window) {}
+
     /// Stable private editing scope for this window. With input isolation enabled,
     /// changing this number clears the old context before the next layout pass.
     /// Change it on screen transitions, never on keystrokes or scroll.
@@ -1392,6 +1401,13 @@ impl std::error::Error for Error {}
 pub fn run(options: Options, app: impl App) -> Result<(), Error> {
     let mut builder = EventLoop::<runner::Event>::with_user_event();
     crate::platform::prepare_event_loop(&mut builder);
+    #[cfg(all(feature = "cliploom-test-driver", target_os = "macos"))]
+    if !options.focused {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory)
+            .with_default_menu(false)
+            .with_activate_ignoring_other_apps(false);
+    }
     let event_loop = builder.build().map_err(|e| Error(e.to_string()))?;
     drive(event_loop, options, app)
 }

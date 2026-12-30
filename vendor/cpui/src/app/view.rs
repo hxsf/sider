@@ -156,6 +156,32 @@ pub(super) struct Surface {
     pub(super) access: accesskit_winit::Adapter,
 }
 
+/// A hidden or occluded AppKit window may have no active display link.
+/// Retry only failed renders, with backoff, using the event loop timer.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct PresentationRetry {
+    at: Option<Instant>,
+    delay: Duration,
+}
+
+#[cfg(target_os = "macos")]
+impl PresentationRetry {
+    fn defer(&mut self, isolated: bool, drawn: bool) -> bool {
+        if !isolated || drawn {
+            self.clear();
+            return false;
+        }
+        self.delay = (self.delay * 2).clamp(Duration::from_millis(16), Duration::from_secs(1));
+        self.at = Some(Instant::now() + self.delay);
+        true
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub(super) struct View {
     pub(super) key: Window,
     pub(super) options: Options,
@@ -191,6 +217,8 @@ pub(super) struct View {
     pub(super) visible: bool,
     /// Showing waits for a frame at the size the first one asked for.
     pub(super) held: bool,
+    #[cfg(target_os = "macos")]
+    presentation_retry: PresentationRetry,
     /// Take the keyboard once shown.
     pub(super) focus_on_show: bool,
     /// Move to the middle before it first shows.
@@ -319,6 +347,8 @@ impl View {
             hidden,
             visible: !hidden,
             held: false,
+            #[cfg(target_os = "macos")]
+            presentation_retry: PresentationRetry::default(),
             focus_on_show: false,
             center,
             maximize_button: None,
@@ -365,9 +395,26 @@ impl View {
         }
     }
 
+    /// A deferred first frame is still off screen. Ignore stale input and
+    /// ordinary redraws until the timer can draw a fresh, complete frame.
+    pub(super) fn defers_events(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if !self.shown && self.presentation_retry.at.is_some() {
+            return true;
+        }
+        !self.visible && crate::isolation::enabled()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn presentation_retry_at(&self) -> Option<Instant> {
+        self.presentation_retry.at.filter(|_| {
+            self.visible && !self.minimized && self.surface.is_some()
+        })
+    }
+
     pub(super) fn redraw(&self) {
         // An app wake may just have hidden the window. Don't queue a native paint.
-        if !self.visible && crate::isolation::enabled() {
+        if self.defers_events() {
             return;
         }
         if let Some(window) = self.window() {
@@ -581,6 +628,15 @@ impl View {
         parent_shown: bool,
         app_frame: bool,
     ) -> Option<FrameOutput> {
+        #[cfg(target_os = "macos")]
+        if !self.shown && let Some(retry_at) = self.presentation_retry.at {
+            // A parent becoming visible can also request a first frame.
+            if Instant::now() < retry_at {
+                return None;
+            }
+            // Late native text or drops can arrive during the backoff too.
+            self.discard_private_input();
+        }
         let trace = shared.trace;
         let startup = trace && !self.shown && self.key == Window::MAIN;
         let View { ctx, surface, .. } = self;
@@ -658,6 +714,27 @@ impl View {
             resized = window.inner_size() != before;
             if unreported || resized {
                 self.resized();
+            }
+        }
+        // A failed draw left the old layer contents intact. Keep any placement
+        // and sizing above, but never show or focus the window on that basis.
+        #[cfg(target_os = "macos")]
+        if self.presentation_retry.defer(crate::isolation::enabled(), output.drawn) {
+            // Layout has advanced even though the surface was not updated.
+            // Invalidate so a damage-free retry cannot reuse that old image.
+            if let Some(surface) = &mut self.surface {
+                surface.renderer.invalidate();
+            }
+            if !self.shown {
+                // 'held' requests an immediate recursive draw for resizing only.
+                self.held = false;
+                self.wake = None;
+                self.animating = false;
+                self.discard_private_input();
+                if let Some(surface) = &mut self.surface {
+                    surface.native.set_animating(false);
+                }
+                return Some(output);
             }
         }
         // Resized by its first frame, it shows with the next, drawn at that size; only once, for
@@ -759,6 +836,10 @@ impl View {
         self.sync_ime(&output, tapped, trace);
         let gesturing = (self.surface.as_ref()).is_some_and(|s| s.native.touchpad_running());
         self.animating = output.repaint || !output.drawn || lifted || gesturing;
+        #[cfg(target_os = "macos")]
+        if self.presentation_retry.at.is_some() {
+            self.animating = false;
+        }
         if let Some(text) = &output.clipboard {
             platform::set_clipboard_text(text);
             if trace {
@@ -842,6 +923,8 @@ impl View {
     /// Hides the window, dropping the editing session when input isolation is enabled.
     pub(super) fn hide(&mut self) {
         self.visible = false;
+        #[cfg(target_os = "macos")]
+        self.presentation_retry.clear();
         (self.held, self.focus_on_show) = (false, false);
         // Shown again where the pointer then is, with no press carried over.
         self.ctx.input.pointer = None;
@@ -1192,6 +1275,10 @@ impl View {
     }
 
     pub(super) fn access_event(&mut self, event: accesskit_winit::WindowEvent, trace: bool) {
+        #[cfg(target_os = "macos")]
+        if !self.shown && self.presentation_retry.at.is_some() {
+            return;
+        }
         match event {
             accesskit_winit::WindowEvent::InitialTreeRequested => {
                 if trace {
@@ -1278,7 +1365,7 @@ impl View {
     }
 
     pub(super) fn input(&mut self, event: WindowEvent, trace: bool) {
-        if crate::isolation::enabled() && !self.visible && !matches!(
+        if self.defers_events() && !matches!(
             event,
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Moved(_) | WindowEvent::Occluded(_) | WindowEvent::ThemeChanged(_)
@@ -1718,6 +1805,13 @@ impl View {
         if !self.visible {
             return wake;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(retry) = self.presentation_retry_at() {
+            at(retry);
+            if !self.shown {
+                return wake;
+            }
+        }
         // The Android IME delivers text from the UI thread.
         #[cfg(target_os = "android")]
         if platform::android::text_pending() {
@@ -1846,6 +1940,29 @@ fn named_key(key: NamedKey) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_first_frame_waits_for_a_draw_and_cancels_the_timer_on_hide() {
+        let mut retry = PresentationRetry::default();
+        assert!(!retry.defer(false, false), "ordinary windows must be unchanged");
+        assert!(retry.at.is_none());
+        for hide in [true, false] {
+            for ms in [16, 32, 64, 128, 256, 512, 1000, 1000] {
+                let delay = Duration::from_millis(ms);
+                let earliest = Instant::now() + delay;
+                assert!(retry.defer(true, false));
+                let latest = Instant::now() + delay;
+                assert!((earliest..=latest).contains(&retry.at.unwrap()));
+            }
+            if hide {
+                retry.clear();
+            } else {
+                assert!(!retry.defer(true, true), "a fresh draw must reveal the window");
+            }
+            assert!(retry.at.is_none());
+        }
+    }
 
     #[test]
     fn decorations_change_only_when_the_setting_changes() {

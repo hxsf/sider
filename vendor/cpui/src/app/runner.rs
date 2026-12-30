@@ -480,7 +480,7 @@ impl<A: App> Runner<A> {
     /// Reads native input that arrived between frames, for either redraw source.
     fn redraw_frame(&mut self, event_loop: &ActiveEventLoop, index: usize, app_frame: bool) {
         let view = &mut self.views[index];
-        if !view.visible && crate::isolation::enabled() {
+        if view.defers_events() {
             // A frame posted before hide still needs to retire its pending bit.
             #[cfg(windows)]
             if let Some(surface) = &view.surface {
@@ -498,6 +498,12 @@ impl<A: App> Runner<A> {
 
     /// Draws a frame, then handles its requests that affect other windows or the app.
     fn frame(&mut self, event_loop: &ActiveEventLoop, index: usize, app_frame: bool) {
+        // AppKit can drain a queued RedrawRequested after the app has
+        // accepted Quit. Never schedule another private layout on the way out.
+        #[cfg(target_os = "macos")]
+        if event_loop.exiting() && crate::isolation::enabled() {
+            return;
+        }
         // A window over another shows once that one has, where it was placed.
         let parent = self.views[index].parent.as_ref().map(|(parent, _)| *parent);
         let parent_shown =
@@ -508,6 +514,14 @@ impl<A: App> Runner<A> {
             return;
         };
         let shown = !was_shown && view.shown;
+        #[cfg(feature = "cliploom-test-driver")]
+        if !output.drawn {
+            self.app.missed_frame(view.key);
+        }
+        #[cfg(feature = "cliploom-test-driver")]
+        if output.drawn && view.shown && !view.held {
+            self.app.presented(view.key, &mut view.ctx);
+        }
         // The screens are watched once the app reads them.
         if !self.screens_watched && view.ctx.monitors.get().is_some() {
             self.screens_watched = true;
@@ -738,7 +752,9 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
         match event {
             Event::Wake => {
                 self.update(event_loop, false);
-                self.redraw_all();
+                if !event_loop.exiting() {
+                    self.redraw_all();
+                }
             }
             #[cfg(target_os = "android")]
             Event::Redraw => self.redraw_all(),
@@ -864,6 +880,27 @@ impl<A: App> ApplicationHandler<Event> for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // AppKit can stop the display link even for an ordered window.
+        // Retry one failed frame. Pump the app first so a
+        // lock, hide or quit can cancel the retry, and recheck the same view.
+        #[cfg(target_os = "macos")]
+        if !event_loop.exiting() && crate::isolation::enabled() {
+            let now = Instant::now();
+            let due = |view: &View| view.presentation_retry_at().is_some_and(|at| at <= now);
+            if let Some(key) = self.views.iter().find(|view| due(view)).map(|v| v.key) {
+                self.update(event_loop, false);
+                if !event_loop.exiting()
+                    && let Some(index) = self.index(key)
+                    && due(&self.views[index])
+                {
+                    if self.views[index].shown {
+                        self.redraw_frame(event_loop, index, false);
+                    } else {
+                        self.frame(event_loop, index, false);
+                    }
+                }
+            }
+        }
         #[cfg(windows)]
         self.draw_app_frames(event_loop);
         if platform::ime_poll() {

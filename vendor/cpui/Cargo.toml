@@ -49,6 +49,7 @@ all-features = true
 
 [features]
 default = []
+cliploom-test-driver = []
 i18n = [
     "dep:fluent-bundle",
     "dep:fluent-syntax",

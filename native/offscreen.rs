@@ -1,9 +1,9 @@
 //! Exercise the shipping Panel and coordinator without starting a native event loop.
 //! No instance lock, system clipboard, input injection or OS permission prompts.
-use super::{Panel, Session, Shell, ui};
+use super::{shell::Shell, ui};
 use cliploom::{
     platform::*,
-    session::{Recording, Screen},
+    session::{Recording, Screen, Session},
 };
 use cpui::{
     Context, Key as InputKey, Offscreen, Shortcut,
@@ -129,15 +129,12 @@ impl Fixture {
         let main = thread::current();
         let session = Session::start(cpui::Waker::new(move || main.unpark()), None).unwrap();
         let (board, signal) = STARTED.take().unwrap();
+        let mut shell = Shell::new(None, false);
+        shell.session = Some(session);
         let mut f = Self {
             ctx: Context::new(ui::theme()),
             surface: Offscreen::new(width, height, 1.).unwrap().with_buffers(3),
-            shell: Shell {
-                instance: None,
-                session: Some(session),
-                panel: Panel::default(),
-                metrics: None,
-            },
+            shell,
             board,
             signal,
         };
