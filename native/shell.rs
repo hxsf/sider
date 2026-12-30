@@ -8,9 +8,9 @@ use cpui::{App, AppControl, Options, Ui, Window};
 
 pub(crate) fn options(title: &str) -> Options {
     Options::new(title)
-        // An initially visible AppKit window is drawn before App::update.
-        // Keep it hidden until there is a real session to populate the frame.
-        .visible(!cfg!(target_os = "macos"))
+        // CPUI draws these windows synchronously on creation, before
+        // App::update. Wait for a session to populate the first frame.
+        .visible(!cfg!(any(target_os = "macos", windows)))
         .locale(cpui::Locale::zh_cn())
         .size(1120, 380)
         .decorations(false)
@@ -95,7 +95,7 @@ impl App for Shell {
                     if let Some(m) = &mut self.metrics {
                         m.initial_tray = s.tray();
                         m.initial_panel_key = s.panel_key.is_some();
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", windows))]
                         {
                             // Cold start is timed by the caller. This marker
                             // means registrations completed, not a visible frame.

@@ -378,6 +378,11 @@ pub(crate) fn focus_window(window: &Window, token: Option<&str>) {
     #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
     {
         window.set_minimized(false);
+        #[cfg(windows)]
+        if crate::isolation::enabled() {
+            windows::focus_panel(window);
+            return;
+        }
         // A window comes forward only in the active application.
         #[cfg(target_os = "macos")]
         apple::dock::activate();

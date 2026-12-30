@@ -59,6 +59,25 @@ fn hwnd(window: &winit::window::Window) -> Option<HWND> {
     }
 }
 
+/// Ask Windows once for foreground activation. winit's force-activation
+/// fallback synthesizes Alt, which must never accompany a panel request.
+pub(crate) fn focus_panel(window: &winit::window::Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsIconic, IsWindowVisible, SetForegroundWindow,
+    };
+
+    let Some(hwnd) = hwnd(window) else {
+        return;
+    };
+    // SAFETY: this live window belongs to the calling event loop. Respect a
+    // refusal and let normal focus events report whether activation succeeded.
+    unsafe {
+        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 /// Restore a hidden panel's client size before its first private redraw. On
 /// Windows, winit's set_minimized(false) calls SW_RESTORE and then SW_HIDE for
 /// a hidden window. Mask the whole HWND through that transient show.
