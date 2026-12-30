@@ -61,7 +61,12 @@ pub trait App: 'static {
 
     /// Count a missed presentation separately from a submitted frame.
     #[cfg(feature = "cliploom-test-driver")]
-    fn missed_frame(&mut self, _window: Window) {}
+    fn missed_frame(&mut self, _window: Window, _ctx: &mut crate::Context) {}
+
+    /// Drop the next frame after layout, before writing to the surface.
+    /// Only a fixture can exercise this path.
+    #[cfg(feature = "cliploom-test-driver")]
+    fn skip_test_frame(&mut self) -> bool { false }
 
     /// Stable private editing scope for this window. With input isolation enabled,
     /// changing this number clears the old context before the next layout pass.

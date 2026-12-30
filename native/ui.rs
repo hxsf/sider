@@ -231,6 +231,12 @@ impl Panel {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        #[cfg(target_os = "macos")]
+        if ui.input().cancel {
+            // A click discarded across a missed frame may have been Back.
+            // Do not resume the pending handoff when the key is released.
+            s.cancel_panel_wait();
+        }
         self.place(ui, s);
         let focused = ui.window_focused();
         if !focused

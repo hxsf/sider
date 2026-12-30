@@ -1154,7 +1154,26 @@ impl Context {
                 || self.input.pressed
                 || self.input.down
                 || self.input.released
+                || (cfg!(target_os = "macos") && self.input.cancel)
                 || self.access_requests.iter().any(|(_, req)| matches!(req, AccessRequest::Click)))
+    }
+
+    /// The last layout changed hit targets without updating the visible image.
+    /// Reject actions directed at that image before routing the retry's input.
+    /// Keep typing, IME state, focus changes and Escape. A rejected click may
+    /// have meant "Back", so the app must also cancel a pending focus return.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn discard_unpresented_actions(&mut self) {
+        self.input.cancel |= self.input.pressed
+            || self.input.down
+            || self.input.released
+            || self.access_requests.iter().any(|(_, req)| matches!(req, AccessRequest::Click));
+        self.cancel_pointer();
+        self.private_mouse = None;
+        self.input.secondary = false;
+        self.input.isolated_paste = false;
+        self.input.cancel_panel_activation();
+        self.access_requests.clear();
     }
 
     /// Discard per-session state while retaining window settings, keymap and waker.
@@ -1257,7 +1276,11 @@ impl Context {
             }
         }
         let painted = self.timing.then(Instant::now);
-        let drawn = renderer.draw_frame(app_frame, |frame| {
+        #[cfg(feature = "cliploom-test-driver")]
+        let simulate_miss = app.skip_test_frame();
+        #[cfg(not(feature = "cliploom-test-driver"))]
+        let simulate_miss = false;
+        let drawn = !simulate_miss && renderer.draw_frame(app_frame, |frame| {
             paint(self, frame, app);
             if self.inspect {
                 crate::paint::inspect(self, frame);

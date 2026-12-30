@@ -629,13 +629,18 @@ impl View {
         app_frame: bool,
     ) -> Option<FrameOutput> {
         #[cfg(target_os = "macos")]
-        if !self.shown && let Some(retry_at) = self.presentation_retry.at {
+        if let Some(retry_at) = self.presentation_retry.at {
             // A parent becoming visible can also request a first frame.
-            if Instant::now() < retry_at {
+            if !self.shown && Instant::now() < retry_at {
                 return None;
             }
-            // Late native text or drops can arrive during the backoff too.
-            self.discard_private_input();
+            // A shown window can still receive events before the next good
+            // frame. Never treat the unpresented layout as a click target.
+            self.ctx.discard_unpresented_actions();
+            if !self.shown {
+                // Late native text or drops can arrive during the backoff too.
+                self.discard_private_input();
+            }
         }
         let trace = shared.trace;
         let startup = trace && !self.shown && self.key == Window::MAIN;
@@ -1962,6 +1967,40 @@ mod tests {
             }
             assert!(retry.at.is_none());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missed_frame_drops_stale_activations_but_keeps_text_ime_and_escape() {
+        let mut ctx = Context::new(Theme::light());
+        ctx.active = Some(Id::ROOT);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.input.isolated_paste = true;
+        ctx.input.preedit.push_str("候选");
+        ctx.input.text.push_str("输入");
+        ctx.input.push_key(Key::Escape);
+        ctx.input.push_key(Key::Tab);
+        ctx.input.push_shortcut(Shortcut::new(Key::Enter));
+        ctx.input.push_shortcut(Shortcut::new(Key::Space));
+        ctx.input.hold_later();
+
+        ctx.discard_unpresented_actions();
+        assert!(ctx.input.cancel && ctx.active.is_none());
+        assert!(!ctx.input.pressed && !ctx.input.down && !ctx.input.isolated_paste);
+        assert_eq!(ctx.input.keys, [Key::Escape, Key::Tab]);
+        assert_eq!(ctx.input.text, "输入");
+        assert_eq!(ctx.input.preedit, "候选");
+        ctx.input.end_frame();
+        assert!(ctx.input.release_held());
+        assert!(ctx.input.keys.is_empty());
+        assert_eq!(ctx.input.text, " ");
+
+        // An accessibility click alone may also have been a cancellation.
+        assert!(!ctx.input.cancel);
+        ctx.access_requests.push_back((Id::ROOT, crate::access::AccessRequest::Click));
+        ctx.discard_unpresented_actions();
+        assert!(ctx.input.cancel && ctx.access_requests.is_empty());
     }
 
     #[test]

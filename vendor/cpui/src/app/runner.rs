@@ -516,7 +516,7 @@ impl<A: App> Runner<A> {
         let shown = !was_shown && view.shown;
         #[cfg(feature = "cliploom-test-driver")]
         if !output.drawn {
-            self.app.missed_frame(view.key);
+            self.app.missed_frame(view.key, &mut view.ctx);
         }
         #[cfg(feature = "cliploom-test-driver")]
         if output.drawn && view.shown && !view.held {

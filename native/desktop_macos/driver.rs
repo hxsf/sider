@@ -21,10 +21,13 @@ use std::{
 
 #[path = "baseline.rs"]
 mod baseline;
+#[path = "missed.rs"]
+mod missed;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mode {
     Smoke,
+    Missed,
     First,
     Quick,
     Round,
@@ -154,6 +157,7 @@ struct Probe {
     time_limit: Duration,
     mtm: MainThreadMarker,
     bench: Option<baseline::Baseline>,
+    fault: Option<missed::Missed>,
 }
 
 fn button(ctx: &Context, label: &str) -> NodeId {
@@ -280,9 +284,17 @@ impl App for Probe {
         self.shell.ui(ui)
     }
 
-    fn missed_frame(&mut self, window: Window) {
+    fn skip_test_frame(&mut self) -> bool {
+        self.fault
+            .as_mut()
+            .is_some_and(|f| f.skip(self.shell.session.as_ref().unwrap().screen))
+    }
+    fn missed_frame(&mut self, window: Window, ctx: &mut Context) {
         assert_eq!(window, Window::MAIN);
         self.missed += 1;
+        if let Some(fault) = &mut self.fault {
+            fault.missed(ctx);
+        }
     }
 
     fn presented(&mut self, window: Window, ctx: &mut Context) {
@@ -296,6 +308,14 @@ impl App for Probe {
         self.presented += 1;
         let s = self.shell.session.as_mut().unwrap();
         check(s);
+        if let Some(fault) = &mut self.fault {
+            assert_eq!(self.bridge.private.generation(), Some(self.seed));
+            if fault.shown(ctx, s) {
+                self.stage = Phase::Finish;
+                self.bridge.event(NativeEvent::Quit);
+            }
+            return;
+        }
         let stage = self.stage;
         if matches!(
             stage,
@@ -414,6 +434,7 @@ pub(super) fn run(mode: Mode) {
             _ => 12,
         }),
         bench: baseline::Baseline::new(mode),
+        fault: (mode == Mode::Missed).then(missed::Missed::default),
         mtm,
     };
     let options = shell::options("Cliploom M0 · Named test")

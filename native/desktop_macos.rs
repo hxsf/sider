@@ -50,6 +50,7 @@ fn main() {
     }
     let mode = match args.as_slice() {
         [arg] if arg == "--named-smoke" => Some(driver::Mode::Smoke),
+        [arg] if arg == "--named-missed" => Some(driver::Mode::Missed),
         [arg] if arg == "--named-first" => Some(driver::Mode::First),
         [arg] if arg == "--named-quick" => Some(driver::Mode::Quick),
         [arg] if arg == "--named-round" => Some(driver::Mode::Round),
