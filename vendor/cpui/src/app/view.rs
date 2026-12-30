@@ -208,6 +208,9 @@ pub(super) struct View {
     /// Appearance last sent to the window.
     pub(super) appearance: Appearance,
     pub(super) modifiers: ModifiersState,
+    // Kept outside frame input so consuming the button cannot lose the release.
+    pub(super) confirmation_keys: u8,
+    pub(super) panel_lost_focus: bool,
     /// Shown on the screen: after the first frame, and again after each frame that ends being
     /// hidden.
     pub(super) shown: bool,
@@ -343,6 +346,8 @@ impl View {
             dialog_parent: Default::default(),
             appearance,
             modifiers: ModifiersState::empty(),
+            confirmation_keys: 0,
+            panel_lost_focus: false,
             shown: false,
             hidden,
             visible: !hidden,
@@ -928,6 +933,8 @@ impl View {
     /// Hides the window, dropping the editing session when input isolation is enabled.
     pub(super) fn hide(&mut self) {
         self.visible = false;
+        self.confirmation_keys = 0;
+        self.panel_lost_focus = false;
         #[cfg(target_os = "macos")]
         self.presentation_retry.clear();
         (self.held, self.focus_on_show) = (false, false);
@@ -1594,6 +1601,23 @@ impl View {
                 ..
             } => {
                 let event = platform::key_event(event);
+                if crate::isolation::enabled() && !is_synthetic && self.visible {
+                    use winit::keyboard::{KeyCode as Physical, PhysicalKey};
+                    let mask = match event.physical_key {
+                        PhysicalKey::Code(Physical::Enter) => 1,
+                        PhysicalKey::Code(Physical::NumpadEnter) => 2,
+                        PhysicalKey::Code(Physical::Space) => 4,
+                        _ => 0,
+                    };
+                    if event.state == ElementState::Pressed {
+                        self.confirmation_keys |= mask;
+                    } else if self.confirmation_keys & mask != 0 {
+                        self.confirmation_keys &= !mask;
+                        if self.confirmation_keys == 0 {
+                            self.ctx.waker.wake();
+                        }
+                    }
+                }
                 // The input method CPUI owns (X11) sees the key first and may consume it.
                 if !is_synthetic
                     && let Some(window) = self.window().cloned()
@@ -1667,12 +1691,19 @@ impl View {
                 self.redraw();
             }
             WindowEvent::Focused(focused) => {
+                // A switch away cancels an in-flight dismissal even if the
+                // window already regained focus by the time AppKit is queried.
+                if !focused && crate::isolation::enabled() && self.visible && self.ctx.window_focused {
+                    self.panel_lost_focus = true;
+                    self.ctx.waker.wake();
+                }
                 // winit 0.30 on macOS may send `Focused(true)` before the queued creation-time
                 // `Focused(false)` and no `true` after it: ask the window instead.
                 #[cfg(target_os = "macos")]
                 let focused = self.window().map_or(focused, |window| window.has_focus());
                 self.attention.focus(focused);
                 if !focused {
+                    self.confirmation_keys = 0;
                     self.ctx.input.isolated_paste = false;
                 }
                 // Screens may have changed unannounced, as on Wayland, while it was in the back.

@@ -157,6 +157,14 @@ pub trait App: 'static {
     }
 }
 
+// Local facts for an isolated panel. They never include text or a key log.
+struct PanelInput {
+    window: Window,
+    pending: bool,
+    confirmation_down: bool,
+    interrupted: bool,
+}
+
 /// Opens and closes windows and quits from [`App::update`], where no window is being built.
 ///
 /// # Examples
@@ -180,7 +188,7 @@ pub struct AppControl<'a> {
     waker: &'a Waker,
     reopened: bool,
     pending_escape: Option<Window>,
-    panel_inputs: &'a [Window],
+    panel_inputs: &'a [PanelInput],
     requests: &'a mut Requests,
 }
 
@@ -239,7 +247,19 @@ impl<'a> AppControl<'a> {
     /// See [`crate::Context::pending_panel_input`]. Hidden windows never defer
     /// a handoff. No input is consumed and no redraw is scheduled here.
     pub fn pending_panel_input(&self, window: Window) -> bool {
-        self.panel_inputs.contains(&window)
+        self.panel_inputs.iter().any(|v| v.window == window && v.pending)
+    }
+
+    /// A local Enter, keypad Enter or Space press has not been released.
+    /// Only available to an input-isolated application with a visible panel.
+    pub fn panel_confirmation_down(&self, window: Window) -> bool {
+        self.panel_inputs.iter().any(|v| v.window == window && v.confirmation_down)
+    }
+
+    /// An isolated panel lost focus, or has a new user action awaiting layout.
+    /// Used only to cancel dismissal after a copy. The send checks are separate.
+    pub fn panel_copy_interrupted(&self, window: Window) -> bool {
+        self.panel_inputs.iter().any(|v| v.window == window && v.interrupted)
     }
 
     /// Returns the open windows.

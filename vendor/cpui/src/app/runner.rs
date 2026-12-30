@@ -60,7 +60,7 @@ pub(super) struct Runner<A: App> {
     /// The keys of the hidden ones.
     hidden: Vec<Window>,
     /// Reuse the snapshot while a primary press spans multiple updates.
-    panel_inputs: Vec<Window>,
+    panel_inputs: Vec<super::PanelInput>,
     /// The windows `App::update` may ask the system about.
     handles: Vec<(Window, Arc<winit::window::Window>)>,
     /// Wakes the event loop, which runs `App::update` and draws the windows.
@@ -211,9 +211,18 @@ impl<A: App> Runner<A> {
         );
         if crate::isolation::enabled() {
             self.panel_inputs.clear();
-            for view in &self.views {
-                if view.visible && view.ctx.pending_panel_input() {
-                    self.panel_inputs.push(view.key);
+            for view in &mut self.views {
+                if view.visible {
+                    self.panel_inputs.push(super::PanelInput {
+                        window: view.key,
+                        pending: view.ctx.pending_panel_input(),
+                        confirmation_down: view.confirmation_keys != 0,
+                        interrupted: std::mem::take(&mut view.panel_lost_focus)
+                            || !view.ctx.input.keys.is_empty()
+                            || !view.ctx.input.text.is_empty()
+                            || !view.ctx.input.shortcuts.is_empty()
+                            || !view.ctx.access_requests.is_empty(),
+                    });
                     if app.pending_escape.is_none() && view.ctx.pending_escape() {
                         app.pending_escape = Some(view.key);
                     }
