@@ -25,6 +25,9 @@ struct Counted {
     stats: Arc<Stats>,
 }
 impl Clipboard for Counted {
+    fn confirms_empty_start(&self, permit: &Permit) -> bool {
+        self.board.confirms_empty_start(permit)
+    }
     fn metadata(&self) -> Result<Meta, Fault> {
         self.board.metadata()
     }
@@ -231,6 +234,7 @@ pub struct Watch {
 struct Config {
     revision: u64,
     active: Option<Watch>,
+    initial: Monitor,
 }
 pub enum ReadCommand {
     Poll,
@@ -257,6 +261,7 @@ pub struct Workers {
     pub signals: Signals,
     pub stats: Arc<Stats>,
     pub replace: bool,
+    board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
     watch: Arc<Mutex<Config>>,
     search: Arc<Mutex<Option<Query>>>,
@@ -459,6 +464,7 @@ impl Workers {
             stop,
             fast,
             replace: board.can_replace(),
+            board,
         })
     }
     pub fn pace(&self, active: bool) {
@@ -467,9 +473,15 @@ impl Workers {
         }
     }
     fn set_watch(&self, active: Option<Watch>) {
+        // Before waking the reader, give the platform one nonblocking chance
+        // to establish an empty start. Never hold the config lock across it.
+        let initial = active.as_ref().map_or_else(Monitor::default, |watch| {
+            Monitor::at_consent(self.board.as_ref(), &watch.lease)
+        });
         let mut config = self.watch.lock().unwrap();
         config.revision = config.revision.wrapping_add(1);
         config.active = active;
+        config.initial = initial;
     }
     pub fn configure(&self, active: Option<Watch>) {
         self.set_watch(active);
@@ -606,17 +618,26 @@ fn read_loop(
         if matches!(cmd, ReadCommand::Poll) {
             pending.store(false, Ordering::Release)
         }
+        let mut empty_start = None;
         {
-            let cfg = config.lock().unwrap();
+            let mut cfg = config.lock().unwrap();
             if stop.load(Ordering::Acquire) {
                 return;
             }
             if cfg.revision != revision || active.as_ref().is_some_and(|c| !c.lease.valid()) {
                 revision = cfg.revision;
                 active = cfg.active.clone().filter(|v| v.lease.valid());
-                monitor = Monitor::default();
+                monitor = std::mem::take(&mut cfg.initial);
+                if monitor.starts_empty() {
+                    empty_start = active.as_ref().map(|watch| watch.lease.clone());
+                }
                 last_failure = None;
             }
+        }
+        if let Some(lease) = empty_start {
+            // A copy might already be waiting. Announce the baseline first,
+            // then inspect the current generation in this same pass.
+            out.post(Message::Observed(lease, Ok(Observation::EmptyBaseline)));
         }
         let proof_only = matches!(cmd, ReadCommand::CheckField(..));
         match cmd {
@@ -667,7 +688,10 @@ fn read_loop(
                 && !matches!(result, Ok(Observation::Unchanged))
                 && (error.is_none() || error != last_failure)
             {
-                let barrier = matches!(result, Ok(Observation::Baseline(_)));
+                let barrier = matches!(
+                    result,
+                    Ok(Observation::Baseline(_) | Observation::EmptyBaseline)
+                );
                 let msg = Message::Observed(c.lease.clone(), result);
                 if barrier {
                     out.post(msg)

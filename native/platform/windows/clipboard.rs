@@ -3,7 +3,7 @@
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, SetLastError};
 use windows_sys::Win32::System::{
     DataExchange::*,
     Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
@@ -263,6 +263,27 @@ impl Board {
 }
 
 impl Clipboard for Board {
+    fn confirms_empty_start(&self, permit: &Permit) -> bool {
+        // Zero alone may mean access was denied. Never enumerate without
+        // successfully opening the clipboard, and never request format data.
+        if sequence().is_some() || !self.authorized(permit) {
+            return false;
+        }
+        let Ok(lease) = Lease::open(self.window as HWND) else {
+            return false;
+        };
+        // SAFETY: this thread holds the clipboard open. The first enumerated
+        // format, including a delayed or unsupported one, rules out emptiness.
+        let empty = unsafe {
+            SetLastError(0);
+            EnumClipboardFormats(0) == 0 && GetLastError() == 0
+        };
+        let proven = empty && sequence().is_none();
+        // A publication after close belongs to the new watch. A second
+        // sequence check outside the lock would discard that first copy.
+        lease.close() && proven && self.authorized(permit)
+    }
+
     fn metadata(&self) -> Result<Meta, Fault> {
         if !self.enabled.load(Ordering::Acquire) {
             return Err(Fault::Denied);

@@ -109,6 +109,11 @@ pub enum Sent {
 }
 
 pub trait Clipboard: Send + Sync + 'static {
+    /// A new capture lease may start on a provably empty, unversioned board.
+    /// One nonblocking metadata probe only. Never a token for reading or writing.
+    fn confirms_empty_start(&self, _permit: &Permit) -> bool {
+        false
+    }
     /// No body access. Safe to call on a worker. Sensitive markers by format only.
     fn metadata(&self) -> Result<Meta, Fault>;
     /// A platform may deny reading while still permitting a deliberate copy.

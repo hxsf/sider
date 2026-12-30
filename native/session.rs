@@ -25,6 +25,13 @@ pub enum Recording {
     Paused,
 }
 
+#[derive(PartialEq, Eq)]
+enum Baseline {
+    Pending,
+    Empty,
+    Versioned,
+}
+
 enum Step {
     AwaitPanelRelease(Arc<Payload>),
     AwaitDirectRelease,
@@ -105,7 +112,7 @@ pub struct Session<H: Host> {
     // This is the permission of the configured reader, never a fresh epoch
     // fetched during a paste. A watchdog may revoke it before the UI wakes.
     watch_lease: Option<Lease>,
-    consent_ready: bool,
+    baseline: Baseline,
     last_block: Option<Fault>,
     pub capture_issue: Option<Fault>,
 }
@@ -171,7 +178,7 @@ impl<H: Host> Session<H> {
             raise: false,
             locked: false,
             watch_lease: None,
-            consent_ready: false,
+            baseline: Baseline::Pending,
             last_block: None,
             capture_issue: None,
         };
@@ -372,7 +379,7 @@ impl<H: Host> Session<H> {
         self.mask_reset_required
     }
     pub fn primed(&self) -> bool {
-        self.consent_ready && self.watch_lease.as_ref().is_some_and(Lease::valid)
+        self.baseline != Baseline::Pending && self.watch_lease.as_ref().is_some_and(Lease::valid)
     }
     fn monitored_lease(&self) -> Result<Lease, Fault> {
         self.watch_lease
@@ -528,7 +535,7 @@ impl<H: Host> Session<H> {
         self.epoch().revoke();
         self.recording = Recording::Off;
         self.watch_lease = None;
-        self.consent_ready = false;
+        self.baseline = Baseline::Pending;
         self.latest = None;
         self.policy = Policy::default();
         self.direct_key = None;
@@ -548,7 +555,7 @@ impl<H: Host> Session<H> {
         }
         self.latest = None;
         self.cancel_field_paste();
-        self.consent_ready = false;
+        self.baseline = Baseline::Pending;
         self.capture_issue = self.epoch().pause_reason();
         if self.capture_issue.is_some() && self.recording == Recording::On {
             self.recording = Recording::Paused;
@@ -1309,9 +1316,22 @@ impl<H: Host> Session<H> {
             self.cancel_field_paste();
             self.check_replace_confirmation();
         }
+        if self.baseline == Baseline::Empty
+            && matches!(
+                result,
+                Ok(Observation::Captured(..) | Observation::Skipped(..))
+            )
+        {
+            self.baseline = Baseline::Versioned;
+        }
         match result {
+            Ok(Observation::EmptyBaseline) => {
+                // An empty start is ready to monitor, never ready to submit.
+                self.baseline = Baseline::Empty;
+                self.capture_issue = None
+            }
             Ok(Observation::Baseline(_)) => {
-                self.consent_ready = true;
+                self.baseline = Baseline::Versioned;
                 self.capture_issue = None
             }
             Ok(Observation::Captured(g, snap)) => {
@@ -1387,6 +1407,12 @@ impl<H: Host> Session<H> {
                         }
                         self.anchor = Some(g);
                     }
+                    // The separate capture result owns the empty panel's status.
+                    // An inspection can precede its baseline or arrive just after.
+                    Err(Fault::Unavailable)
+                        if self.recording == Recording::On
+                            && self.baseline != Baseline::Versioned
+                            && self.ids.is_empty() => {}
                     Err(e) => self.message = Some(e.message()),
                 }
             }

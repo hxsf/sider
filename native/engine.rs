@@ -58,18 +58,37 @@ pub fn read_allowed(
 
 pub enum Observation {
     Baseline(u64),
+    /// Emptiness was proven under exclusive access. This grants no version.
+    EmptyBaseline,
     Unchanged,
     Captured(u64, Snapshot),
     Skipped(u64, Fault),
+}
+
+enum Cursor {
+    Empty,
+    Generation(u64),
 }
 
 /// One observer per consent period. Re-baseline on permission changes or resume.
 /// A blocked or rejected generation is never retried under a more permissive policy.
 #[derive(Default)]
 pub struct Monitor {
-    last: Option<u64>,
+    last: Option<Cursor>,
 }
 impl Monitor {
+    /// Latch an empty start before scheduling the reader. A copy made while
+    /// that thread is still waking must already be eligible for normal checks.
+    pub(crate) fn at_consent(board: &dyn Clipboard, lease: &Lease) -> Self {
+        let permit = lease.permit(Instant::now() + IO_LIMIT);
+        let empty = permit() && board.confirms_empty_start(&permit) && permit();
+        Self {
+            last: empty.then_some(Cursor::Empty),
+        }
+    }
+    pub(crate) fn starts_empty(&self) -> bool {
+        matches!(self.last, Some(Cursor::Empty))
+    }
     pub fn observe(
         &mut self,
         board: &dyn Clipboard,
@@ -80,17 +99,38 @@ impl Monitor {
             return Err(Fault::Expired);
         }
         let deadline = Instant::now() + IO_LIMIT;
-        let before = board.capture_metadata()?;
+        let before = match board.capture_metadata() {
+            // A proven empty start has no comparable generation until the
+            // first real copy. Do not keep opening an idle clipboard.
+            Err(Fault::Unavailable) if self.starts_empty() => return Ok(Observation::Unchanged),
+            Err(Fault::Unavailable) if self.last.is_none() => {
+                // Initial contention can end while the board is still empty.
+                let permit = lease.permit(deadline);
+                let empty = permit() && board.confirms_empty_start(&permit);
+                if !permit() {
+                    return Err(Fault::Expired);
+                }
+                if !empty {
+                    return Err(Fault::Unavailable);
+                }
+                self.last = Some(Cursor::Empty);
+                return Ok(Observation::EmptyBaseline);
+            }
+            result => result?,
+        };
         if !lease.valid() || Instant::now() >= deadline {
             return Err(Fault::Expired);
         }
         let generation = before.generation;
-        let prev = self.last.replace(generation);
-        if prev.is_none_or(|p| p > generation) {
-            return Ok(Observation::Baseline(generation));
-        }
-        if prev == Some(generation) {
-            return Ok(Observation::Unchanged);
+        match self.last.replace(Cursor::Generation(generation)) {
+            None => return Ok(Observation::Baseline(generation)),
+            Some(Cursor::Generation(last)) if last > generation => {
+                return Ok(Observation::Baseline(generation));
+            }
+            Some(Cursor::Generation(last)) if last == generation => {
+                return Ok(Observation::Unchanged);
+            }
+            _ => {}
         }
         if before.own {
             return Ok(Observation::Skipped(generation, Fault::Expired));

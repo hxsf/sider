@@ -35,6 +35,9 @@ fn metadata(generation: u64) -> Meta {
 #[derive(Default)]
 struct Board {
     state: Mutex<Option<Meta>>,
+    empty_proven: AtomicBool,
+    empty_checks: AtomicUsize,
+    after_empty: Mutex<Option<Hook>>,
     metadata_seen: Mutex<Option<Sender<()>>>,
     reads: Mutex<Vec<u64>>,
     writes: AtomicUsize,
@@ -44,6 +47,10 @@ struct Board {
 }
 
 impl Board {
+    fn empty(&self) {
+        *self.state.lock().unwrap() = None;
+        self.empty_proven.store(true, Ordering::SeqCst);
+    }
     fn set(&self, meta: Meta) {
         *self.state.lock().unwrap() = Some(meta);
     }
@@ -69,6 +76,20 @@ impl Board {
 }
 
 impl Clipboard for Board {
+    fn confirms_empty_start(&self, permit: &Permit) -> bool {
+        self.empty_checks.fetch_add(1, Ordering::SeqCst);
+        if !permit()
+            || !self.empty_proven.load(Ordering::SeqCst)
+            || self.state.lock().unwrap().is_some()
+        {
+            return false;
+        }
+        if let Some(after) = self.after_empty.lock().unwrap().take() {
+            after(self);
+        }
+        true
+    }
+
     fn metadata(&self) -> Result<Meta, Fault> {
         if let Some(tx) = self.metadata_seen.lock().unwrap().take() {
             tx.send(()).unwrap();
@@ -116,6 +137,65 @@ fn t04_t12_baseline_echo_and_external_identical_copy() {
     assert!(matches!(observe(metadata(4)), Observation::Captured(4, _)));
     assert!(matches!(observe(metadata(4)), Observation::Unchanged));
     assert_eq!(board.reads(), [2, 4]);
+    board.assert_no_output();
+}
+
+#[test]
+fn t04_only_a_proven_empty_start_admits_the_first_generation() {
+    let board = Board::default();
+    let lease = Epoch::default().lease();
+    let mut monitor = Monitor::default();
+    let mut observe = || monitor.observe(&board, &Policy::default(), &lease);
+    assert!(matches!(observe(), Err(Fault::Unavailable)));
+    board.set(metadata(7));
+    assert!(matches!(observe(), Ok(Observation::Baseline(7))));
+    assert!(board.reads().is_empty());
+
+    // A later zero after an established generation must not weaken wrap handling.
+    board.empty();
+    assert!(matches!(observe(), Err(Fault::Unavailable)));
+    board.set(metadata(1));
+    assert!(matches!(observe(), Ok(Observation::Baseline(1))));
+    assert!(board.reads().is_empty());
+    let mut initial = Monitor::default();
+    board.empty();
+    let mut observe = || initial.observe(&board, &Policy::default(), &lease);
+    assert!(matches!(observe(), Ok(Observation::EmptyBaseline)));
+    assert!(matches!(observe(), Ok(Observation::Unchanged)));
+    let mut sensitive = metadata(1);
+    sensitive.sensitive = true;
+    board.set(sensitive);
+    assert!(matches!(
+        observe(),
+        Ok(Observation::Skipped(1, Fault::Sensitive))
+    ));
+    assert!(board.reads().is_empty());
+    board.set(metadata(2));
+    assert!(matches!(observe(), Ok(Observation::Captured(2, _))));
+    assert!(matches!(observe(), Ok(Observation::Unchanged)));
+    assert_eq!(board.reads(), [2]);
+    board.assert_no_output();
+}
+
+#[test]
+fn t04_revoked_empty_probe_cannot_make_an_old_publication_eligible() {
+    let board = Board::default();
+    board.empty();
+    let epoch = Epoch::default();
+    let old = epoch.lease();
+    let revoke = epoch.clone();
+    *board.after_empty.lock().unwrap() = Some(Box::new(move |_| revoke.revoke()));
+    let mut monitor = Monitor::default();
+    assert!(matches!(
+        monitor.observe(&board, &Policy::default(), &old),
+        Err(Fault::Expired)
+    ));
+    board.set(metadata(3));
+    assert!(matches!(
+        monitor.observe(&board, &Policy::default(), &epoch.lease()),
+        Ok(Observation::Baseline(3))
+    ));
+    assert!(board.reads().is_empty());
     board.assert_no_output();
 }
 
@@ -392,6 +472,51 @@ impl Fixture {
         self.app.query = query.into();
         self.app.apply_filter();
     }
+}
+
+#[test]
+fn t04_empty_prompt_has_no_write_token_and_the_first_copy_is_observed_once() {
+    let mut f = Fixture::new();
+    f.board.empty();
+    f.app.show_demo();
+    f.app.open(Invocation::default());
+    assert_eq!(f.board.empty_checks.load(Ordering::SeqCst), 0);
+    f.app.set_recording(Recording::On);
+    f.until(Session::primed);
+    assert!(!f.app.anchor_ready());
+    assert!(f.app.capture_issue.is_none() && f.app.message.is_none());
+    assert_eq!(f.app.count(), 0);
+    assert!(f.app.request_field_paste().is_err());
+    assert!(f.board.reads().is_empty());
+    f.notify(1);
+    f.until(|s| s.count() == 1);
+    assert_eq!(f.board.reads(), [1]);
+    assert_eq!(f.board.empty_checks.load(Ordering::SeqCst), 1);
+    f.board.assert_no_output();
+}
+
+#[test]
+fn t04_first_copy_between_empty_proof_and_worker_start_is_not_lost() {
+    let mut f = Fixture::new();
+    f.board.empty();
+    *f.board.after_empty.lock().unwrap() = Some(Box::new(|board| board.set(metadata(1))));
+    f.app.set_recording(Recording::On);
+    f.until(|s| s.primed() && s.count() == 1);
+    assert_eq!(f.board.reads(), [1]);
+
+    f.app.set_recording(Recording::Paused);
+    f.notify(2);
+    f.app.set_recording(Recording::On);
+    f.until(Session::primed);
+    assert_eq!(f.board.reads(), [1]);
+    f.board.empty();
+    f.app.clear();
+    f.until(Session::primed);
+    assert!(!f.app.anchor_ready() && f.app.count() == 0);
+    f.notify(3);
+    f.until(|s| s.count() == 1);
+    assert_eq!(f.board.reads(), [1, 3]);
+    f.board.assert_no_output();
 }
 
 #[test]

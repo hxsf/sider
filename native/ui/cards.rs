@@ -318,6 +318,10 @@ impl Panel {
             ("请重新选择要使用的记录".into(), MUTED)
         } else if s.recording == Recording::Paused {
             ("记录已暂停".into(), WARN)
+        } else if count == 0 && s.primed() && s.query.is_empty() && !s.anchor_ready() {
+            ("正在记录 · 等待新复制".into(), MUTED)
+        } else if count == 0 && s.primed() && s.query.is_empty() {
+            ("新复制的内容会保留在本次记录中".into(), MUTED)
         } else if s.target_available() {
             ("纯文本 · 确认后返回原窗口".into(), INK)
         } else if !s.anchor_ready() {
