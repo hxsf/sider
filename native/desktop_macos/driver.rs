@@ -134,6 +134,7 @@ impl Host for Desktop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
     Start,
+    FirstExample,
     Demo,
     Back,
     Priming,
@@ -276,6 +277,21 @@ impl App for Probe {
                     self.stage = Phase::Open;
                     self.bridge.toggle();
                 }
+                Phase::Copy => {
+                    assert!(!s.busy() && s.selected.entry().is_none());
+                    assert_eq!((s.stats(), s.verified_writes()), ((2, 1, 0), 1));
+                    let meta = self.bridge.private.adapter().metadata().unwrap();
+                    assert!(meta.own && !meta.sensitive && meta.text && !meta.html);
+                    assert_eq!(Some(meta.generation), self.bridge.private.generation());
+                    receiver::verify(self.mtm, &self.bridge.private, FIRST)
+                        .expect("private receiver failed");
+                    println!(
+                        "M0_NATIVE frames={} missed={} controls=0/0 adapter=2/1 verified=1 insertions=1 other=0 dispatched=0",
+                        self.presented, self.missed
+                    );
+                    self.stage = Phase::Finish;
+                    self.bridge.event(NativeEvent::Quit);
+                }
                 _ => (),
             }
         }
@@ -343,7 +359,7 @@ impl App for Probe {
         let stage = self.stage;
         if matches!(
             stage,
-            Phase::Start | Phase::Demo | Phase::Back | Phase::Priming
+            Phase::Start | Phase::FirstExample | Phase::Demo | Phase::Back | Phase::Priming
         ) {
             assert_eq!(self.bridge.private.generation(), Some(self.seed));
             assert_eq!(s.stats(), (0, 0, 0));
@@ -365,11 +381,19 @@ impl App for Probe {
                     self.stage = Phase::Priming;
                 } else {
                     click(ctx, "试用示例");
-                    self.stage = Phase::Demo;
+                    self.stage = Phase::FirstExample;
                 }
+            }
+            Phase::FirstExample if s.screen == Screen::Demo => {
+                assert!(s.demo && s.recording == Recording::Off);
+                button(ctx, "返回设置");
+                click(ctx, "查看示例卡片");
+                self.stage = Phase::Demo;
             }
             Phase::Demo if s.screen == Screen::Demo => {
                 assert_eq!(s.stats(), (0, 0, 0));
+                assert!(s.demo && !s.matching().is_empty());
+                assert_eq!(s.matching().len(), s.examples.len());
                 click(ctx, "返回首页");
                 self.stage = Phase::Back;
             }
@@ -414,20 +438,6 @@ impl App for Probe {
             {
                 click(ctx, "复制纯文本");
                 self.stage = Phase::Copy;
-            }
-            Phase::Copy if !s.busy() && s.verified_writes() == 1 => {
-                assert_eq!(s.stats(), (2, 1, 0));
-                let meta = self.bridge.private.adapter().metadata().unwrap();
-                assert!(meta.own && !meta.sensitive && meta.text && !meta.html);
-                assert_eq!(Some(meta.generation), self.bridge.private.generation());
-                receiver::verify(self.mtm, &self.bridge.private, FIRST)
-                    .expect("private receiver failed");
-                println!(
-                    "M0_NATIVE frames={} missed={} controls=0/0 adapter=2/1 verified=1 insertions=1 other=0 dispatched=0",
-                    self.presented, self.missed
-                );
-                self.stage = Phase::Finish;
-                self.bridge.event(NativeEvent::Quit);
             }
             _ => return,
         }

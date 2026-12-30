@@ -21,7 +21,8 @@ enum Step {
     Refresh(NodeId),
     Reselect(NodeId, usize),
     Reconfirm(NodeId),
-    Copied,
+    Copied(NodeId),
+    Reopened(NodeId),
     Pause,
     Hiding(Recording),
     Wait(Recording, Instant),
@@ -109,6 +110,18 @@ impl Flow {
                 self.unchanged(b, s, 2, 0);
                 self.body(b, SECOND);
                 self.step = Step::Open;
+                b.toggle();
+            }
+            Step::Copied(spent) => {
+                assert!(!s.busy() && s.selected.entry().is_none());
+                assert_eq!(s.screen, Screen::Cards);
+                let meta = b.private.adapter().metadata().unwrap();
+                assert!(meta.own && meta.text && !meta.html);
+                assert_ne!(self.generation, meta.generation);
+                self.generation = meta.generation;
+                self.unchanged(b, s, 4, 1);
+                self.body(b, SECOND);
+                self.step = Step::Reopened(spent);
                 b.toggle();
             }
             Step::Hiding(state) => {
@@ -230,18 +243,15 @@ impl Flow {
                 // activation from the stale preview. Only a new click may write.
                 self.unchanged(b, s, 4, 0);
                 stale_click(ctx, old);
-                assert_ne!(old, click(ctx, "复制纯文本"));
-                self.step = Step::Copied;
+                let spent = click(ctx, "复制纯文本");
+                assert_ne!(old, spent);
+                self.step = Step::Copied(spent);
             }
-            Step::Copied if !s.busy() && s.verified_writes() == 1 => {
+            Step::Reopened(spent) => {
                 assert_eq!(s.screen, Screen::Cards);
-                assert!(s.selected.entry().is_none());
-                let meta = b.private.adapter().metadata().unwrap();
-                assert!(meta.own && meta.text && !meta.html);
-                assert_ne!(self.generation, meta.generation);
-                self.generation = meta.generation;
+                self.history(s, 4);
                 self.unchanged(b, s, 4, 1);
-                self.body(b, SECOND);
+                stale_click(ctx, spent);
                 self.old_lease = Some(s.epoch().lease());
                 click(ctx, "暂停记录");
                 self.step = Step::Pause;

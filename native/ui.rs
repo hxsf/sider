@@ -18,10 +18,10 @@ const INK: Color = Color::hex(0x152e2c);
 const MUTED: Color = Color::hex(0x506964);
 const STROKE: Color = Color::hex(0xd4e1dc);
 const PALE: Color = Color::hex(0xe6f3ef);
-const WASH: Color = Color::hex(0xf4f8f6);
+const WASH: Color = Color::hex(0xf5f8f5);
 const TEAL: Color = Color::hex(0x006d60);
 const WHITE: Color = Color::hex(0xffffff);
-const WARN: Color = Color::hex(0x965119);
+const WARN: Color = Color::hex(0xac4a2b);
 const DANGER: Color = Color::hex(0xa13229);
 
 pub fn theme() -> Theme {
@@ -107,11 +107,13 @@ fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
 pub struct Panel {
     last: Option<Screen>,
     screens: Vec<cpui::Monitor>,
+    setup_layout: bool,
     focused: bool,
     editing: bool,
     preedit: bool,
     field: Option<(u64, usize, usize)>,
     first: usize,
+    first_example_scope: Option<u64>,
     prefs: preferences::Draft,
 }
 
@@ -119,6 +121,8 @@ impl Panel {
     pub fn scope(&self, s: &State) -> u64 {
         let tab = if s.screen == Screen::Settings {
             self.prefs.tab as u64
+        } else if self.is_first_example(s) {
+            1
         } else {
             0
         };
@@ -195,12 +199,15 @@ impl Panel {
     }
     fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let displays = ui.monitors();
-        if !self.screens.is_empty() && displays == self.screens {
-            return;
-        }
+        let setup = s.screen == Screen::Start || self.is_first_example(s);
         if !self.screens.is_empty() {
-            s.display_changed()
+            if displays != self.screens {
+                s.display_changed();
+            } else if setup == self.setup_layout {
+                return;
+            }
         }
+        self.setup_layout = setup;
         self.screens = displays.to_vec();
         let target = s.panel_point().and_then(|(x, y)| {
             #[cfg(target_os = "windows")]
@@ -217,8 +224,17 @@ impl Panel {
             .or_else(|| displays.first().copied())
         {
             let r = m.work_area;
-            let w = (r.w - 32.).clamp(360., 1120.);
-            let h = (r.h - 32.).clamp(300., 380.);
+            let w = (r.w - 32.).clamp(360., if setup { 1000. } else { 1680. });
+            // A setup decision gets its own centered card. The working panel
+            // sits above the dock; only narrow navigation needs an extra row.
+            let preferred = if setup {
+                460.
+            } else if w <= 745. {
+                360.
+            } else {
+                324.
+            };
+            let h = (r.h - 24.).clamp(300., preferred);
             let (ww, wh) = ui.window_size();
             if (w - ww).abs() >= 1. || (h - wh).abs() >= 1. {
                 ui.set_window_size(w, h)
@@ -226,7 +242,7 @@ impl Panel {
             ui.set_window_position_on_monitor(
                 m,
                 (r.x + (r.w - w) / 2.).round(),
-                (r.y + r.h - h - 16.).round(),
+                (r.y + if setup { (r.h - h) / 2. } else { r.h - h - 12. }).round(),
             );
         }
     }
@@ -236,6 +252,17 @@ impl Panel {
             // A click discarded across a missed frame may have been Back.
             // Do not resume the pending handoff when the key is released.
             s.cancel_panel_wait();
+        }
+        // A new action can reach a layout before App::update. Retire the
+        // previous copy's auto-close before a control can submit a new one.
+        let input = ui.input();
+        if input.pressed
+            || !input.keys.is_empty()
+            || !input.text.is_empty()
+            || !input.shortcuts.is_empty()
+            || !input.preedit.is_empty()
+        {
+            s.cancel_copy_dismissal();
         }
         self.place(ui, s);
         let focused = ui.window_focused();
@@ -249,6 +276,10 @@ impl Panel {
         }
         self.focused = focused;
         let screen = s.screen;
+        let first_example = self.is_first_example(s);
+        if !first_example {
+            self.first_example_scope = None;
+        }
         if self.last != Some(screen) {
             ui.clear_focus();
             self.editing = false;
@@ -275,8 +306,12 @@ impl Panel {
         let ime = composing || self.preedit;
         self.preedit = composing;
         // Drain a queued cancellation before any button activation or panel
-        // shortcut. Settings popups and IME composition own Escape themselves.
-        if !ime && screen != Screen::Settings && ui.take_key(Key::Escape) {
+        // shortcut. Let the welcome shortcut picker consume its own Escape.
+        if !ime
+            && screen != Screen::Settings
+            && (screen != Screen::Start || ui.key_pressed(Key::Escape))
+            && ui.take_key(Key::Escape)
+        {
             ui.take_key(Key::Enter);
             ui.take_key(Key::Space);
             self.escape(ui, s);
@@ -296,13 +331,20 @@ impl Panel {
                 12
             })
             .gap(if short { 8 } else { 12 })
-            .bg(if screen == Screen::Start { WHITE } else { WASH })
+            .bg(if screen == Screen::Start || first_example {
+                WHITE
+            } else {
+                WASH
+            })
             .border(1, STROKE)
             .overflow_hidden()
             .children(|ui| {
                 ui.key(screen as u8, |ui| match screen {
                     Screen::Start => self.welcome(ui, s, w),
                     Screen::Recovery => self.recovery(ui, s),
+                    Screen::Demo if first_example => {
+                        ui.key("first-example", |ui| self.first_example(ui, s, w))
+                    }
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
                     Screen::Preview => self.preview(ui, s, w),
                     Screen::Settings => self.settings(ui, s, w),
@@ -318,7 +360,7 @@ impl Panel {
         {
             self.escape(ui, s)
         }
-        if s.screen != screen || !s.visible {
+        if s.screen != screen || !s.visible || first_example != self.is_first_example(s) {
             ui.request_repaint();
             s.wake()
         }

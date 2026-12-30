@@ -15,7 +15,8 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSCopying, NSDictionary, NSDistributedNotificationCenter, NSKeyValueObservingOptions,
     NSNotification, NSNotificationCenter, NSNotificationSuspensionBehavior, NSObject,
-    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSString, ns_string,
+    NSObjectNSDelayedPerforming, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSString, ns_string,
 };
 use std::ffi::c_void;
 
@@ -94,6 +95,16 @@ define_class!(
     unsafe impl NSObjectProtocol for Actions {}
 
     impl Actions {
+        // The hidden panel has no periodic UI tick. Schedule one update on
+        // the ordinary event loop, without activating the application.
+        #[unsafe(method(cliploomCopyExpired:))]
+        fn copy_expired(&self, _: Option<&AnyObject>) {
+            with_state(|s| {
+                s.feedback_expired.set(true);
+                (s.sink)(NativeEvent::AccessChanged);
+            });
+        }
+
         // SAFETY: selectors below match their NSMenuItem and NSNotification
         // callbacks. Only an application menu item can have a key equivalent.
         #[unsafe(method(cliploomMenu:))]
@@ -298,16 +309,54 @@ impl Menu {
                 .is_some_and(|entry| entry.isEnabled() && !entry.isHidden())
     }
     pub(super) fn capture(&self, active: Option<bool>) {
+        if active.is_none() {
+            self.restore_title();
+        }
         self.pause.setTitle(match active {
             None => ns_string!("开启记录…"),
             Some(true) => ns_string!("暂停记录"),
             Some(false) => ns_string!("继续记录"),
         });
     }
+
+    fn cancel_expiry(&self) {
+        // SAFETY: this matches only our own main-loop request with a nil argument.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
+                &self.actions,
+                sel!(cliploomCopyExpired:),
+                None,
+            );
+        }
+    }
+
+    pub(super) fn show_copy(&self) {
+        if let Some(button) = self.item.button(self.actions.mtm()) {
+            self.cancel_expiry();
+            button.setTitle(ns_string!("已复制 · ⌘V"));
+            // SAFETY: Actions implements the one-argument selector above.
+            // Both scheduling and cancellation occur on the main thread.
+            unsafe {
+                self.actions.performSelector_withObject_afterDelay(
+                    sel!(cliploomCopyExpired:),
+                    None,
+                    2.0,
+                );
+            }
+        }
+    }
+
+    pub(super) fn restore_title(&self) {
+        self.cancel_expiry();
+        if let Some(button) = self.item.button(self.actions.mtm()) {
+            button.setTitle(ns_string!("Cliploom"));
+        }
+    }
 }
 
 impl Drop for Menu {
     fn drop(&mut self) {
+        self.cancel_expiry();
         self.visibility.remove(&self.item);
         // SAFETY: unregister before the Objective-C observer is released.
         unsafe {

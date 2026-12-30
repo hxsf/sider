@@ -141,6 +141,8 @@ pub trait Host: Sized + 'static {
         None
     }
     fn tick(&mut self) {}
+    /// Brief status-only acknowledgement after a confirmed plain copy and hide.
+    fn copy_feedback(&mut self) {}
     /// Screen hint only. Physical desktop pixels on Windows, logical points on macOS.
     fn panel_point(&self) -> Option<(f32, f32)> {
         None

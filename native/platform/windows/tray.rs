@@ -13,7 +13,7 @@ const ID: u32 = 1;
 const KEYBOARD_SELECT: u32 = NIN_SELECT | 1;
 
 /// Generate a small BGRA clipboard glyph without relying on an external icon file.
-fn glyph(active: Option<bool>) -> HICON {
+fn glyph(active: Option<bool>, copied: bool) -> HICON {
     let mut rgba = [0u32; 16 * 16];
     let mut mask = [0xffu8; 32];
     for y in 0..16 {
@@ -21,9 +21,15 @@ fn glyph(active: Option<bool>) -> HICON {
             if !(1..=14).contains(&x) || (x == 1 || x == 14) && (y == 0 || y == 15) {
                 continue;
             }
-            let ink = (y == 2 && (5..=10).contains(&x))
-                || ((y == 6 || y == 9) && (4..=11).contains(&x))
-                || (y == 12 && (4..=8).contains(&x));
+            let ink = if copied {
+                // Check mark on the unchanged recording-state background.
+                ((3..=6).contains(&x) && (y == x + 4 || y == x + 5))
+                    || ((6..=12).contains(&x) && (16..=17).contains(&(x + y)))
+            } else {
+                (y == 2 && (5..=10).contains(&x))
+                    || ((y == 6 || y == 9) && (4..=11).contains(&x))
+                    || (y == 12 && (4..=8).contains(&x))
+            };
             let index = (15 - y) * 16 + x;
             rgba[index] = if ink {
                 0xffffffff
@@ -56,6 +62,8 @@ pub(super) struct Tray {
     present: Cell<bool>,
     active: Cell<Option<bool>>,
     v4: Cell<bool>,
+    copied: Cell<bool>,
+    timer_id: Cell<usize>,
 }
 
 fn descriptor(window: HWND) -> NOTIFYICONDATAW {
@@ -73,11 +81,13 @@ impl Tray {
     }
 
     pub(super) fn install(&self, window: HWND) {
+        self.cancel_copy(window);
         self.present.set(false);
         self.refresh(window);
     }
 
     pub(super) fn remove(&self, window: HWND) {
+        self.cancel_copy(window);
         if self.present.replace(false) {
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &descriptor(window));
@@ -87,21 +97,62 @@ impl Tray {
 
     pub(super) fn capture(&self, window: HWND, active: Option<bool>) {
         if self.active.replace(active) != active {
+            self.cancel_copy(window);
             self.refresh(window);
         }
     }
 
+    // No balloon, toast, sound or notification history. Only the existing
+    // icon and hover text change, and only after arranging their restoration.
+    pub(super) fn show_copy(&self, window: HWND) {
+        if !self.available() {
+            return;
+        }
+        // KillTimer can leave a queued WM_TIMER. Give each copy a new ID.
+        let next = self.timer_id.get().wrapping_add(1).max(1);
+        if unsafe { SetTimer(window, next, 2000, None) } != 0 {
+            let already_showing = self.copied.get();
+            self.cancel_copy(window);
+            self.timer_id.set(next);
+            self.copied.set(true);
+            if !already_showing && !self.set_icon(window, true) {
+                self.cancel_copy(window);
+            }
+        }
+    }
+
+    fn cancel_copy(&self, window: HWND) {
+        if self.copied.replace(false) {
+            unsafe { KillTimer(window, self.timer_id.get()) };
+        }
+    }
+
+    pub(super) fn expire_copy(&self, window: HWND, timer: usize) -> bool {
+        if !self.copied.get() || self.timer_id.get() != timer {
+            return false;
+        }
+        self.cancel_copy(window);
+        self.refresh(window);
+        true
+    }
+
     fn refresh(&self, window: HWND) {
+        if !self.set_icon(window, false) {
+            self.remove(window);
+        }
+    }
+
+    fn set_icon(&self, window: HWND, copied: bool) -> bool {
         let active = self.active.get();
         let tip = match active {
+            _ if copied => "Cliploom · 已复制 · Ctrl+V 手动粘贴",
             None => "Cliploom · 记录未开启",
             Some(false) => "Cliploom · 已暂停",
             Some(true) => "Cliploom · 正在记录",
         };
-        let icon = glyph(active);
+        let icon = glyph(active, copied);
         if icon.is_null() {
-            self.remove(window);
-            return;
+            return false;
         }
         let mut data = descriptor(window);
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
@@ -113,15 +164,15 @@ impl Tray {
         }
         data.szTip = text;
         // Explorer may have restarted between the last presence check and
-        // this call. Try installing once if an update no longer finds our icon.
+        // this call. Only normal refreshes can reinstall the icon. A failed
+        // transient update must never remove a working tray entry.
         let update = self.present.get() && unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 };
-        let success = update || unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
+        let success = update || !copied && unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
         unsafe {
             DestroyIcon(icon);
         }
         if !success {
-            self.remove(window);
-            return;
+            return false;
         }
         self.present.set(true);
         if !update {
@@ -129,6 +180,7 @@ impl Tray {
             self.v4
                 .set(unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) != 0 });
         }
+        true
     }
 
     pub(super) fn action(&self, window: HWND, param: LPARAM) -> Option<NativeEvent> {

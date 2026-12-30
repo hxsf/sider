@@ -28,8 +28,12 @@ impl Panel {
                     .text_input(&mut s.query)
                     .placeholder(if s.demo {
                         "搜索示例"
-                    } else {
+                    } else if w < 850. {
                         "搜索剪贴历史"
+                    } else if cfg!(target_os = "macos") {
+                        "搜索剪贴历史    ⌘F"
+                    } else {
+                        "搜索剪贴历史    Ctrl+F"
                     })
                     .icon(I::Search)
                     .clearable()
@@ -101,7 +105,10 @@ impl Panel {
                     }
                 } else {
                     if w > 800. {
-                        chip(ui, "历史", WHITE, Color::hex(0x173f3b))
+                        chip(ui, "历史", WHITE, Color::hex(0x173f3b));
+                        if !s.query.is_empty() && !s.searching() && w >= 980. {
+                            hint(ui, format!("匹配 {} 条", s.matching().len()));
+                        }
                     }
                     if n > 0 && w > 600. {
                         if ui
@@ -122,6 +129,9 @@ impl Panel {
                 }
                 ui.row().w_fill().h(32).drag_window();
                 if !s.demo {
+                    if w >= 1000. && !s.target_available() {
+                        chip(ui, "仅复制", TEAL, PALE);
+                    }
                     let paused = s.recording == Recording::Paused;
                     let (label, icon) = if paused {
                         ("继续记录", I::Play)
@@ -151,9 +161,15 @@ impl Panel {
         if original != s.screen || !s.visible {
             return;
         }
-        let margin = if compact { 26. } else { 38. };
+        let margin = if ui.window_size().1 < 352. {
+            22.
+        } else if compact {
+            26.
+        } else {
+            38.
+        };
         let usable = w - margin;
-        let columns = ((usable + 12.) / 207.).floor().clamp(1., 5.) as usize;
+        let columns = ((usable + 12.) / 242.).round().clamp(1., 7.) as usize;
         let cw = ((usable + 12.) / columns as f32 - 12.).floor();
         let count = s.matching().len();
         let status = s
@@ -270,7 +286,10 @@ impl Panel {
                 s.move_selection(-1);
                 ui.clear_focus()
             }
-            hint(ui, format!("{} / {count}", status.map_or(0, |i| i + 1)));
+            match status {
+                Some(i) => hint(ui, format!("{} / {count}", i + 1)),
+                None => hint(ui, format!("共 {count} 条")),
+            }
             if ui
                 .button("下一条")
                 .aria_label("下一条")
@@ -304,7 +323,18 @@ impl Panel {
         } else if !s.anchor_ready() {
             ("等待系统校验 · 可刷新重试".into(), WARN)
         } else {
-            ("仅复制  ·  纯文本".into(), MUTED)
+            let key = if cfg!(target_os = "macos") {
+                "⌘V"
+            } else {
+                "Ctrl+V"
+            };
+            if !s.can_hide() {
+                ("仅复制纯文本，不发送按键".into(), MUTED)
+            } else if w < 640. {
+                (format!("复制后按 {key} 粘贴"), MUTED)
+            } else {
+                (format!("复制后面板收起，按 {key} 粘贴"), MUTED)
+            }
         };
         ui.text(msg)
             .w_fill()
@@ -456,6 +486,11 @@ impl Panel {
                         "复制纯文本"
                     })
                     .aria_label("复制纯文本")
+                    .tooltip(if s.can_hide() {
+                        "复制纯文本并收起面板，不发送粘贴按键"
+                    } else {
+                        "复制纯文本，不发送粘贴按键"
+                    })
                     .icon(I::Copy)
                     .disabled(!enabled || !s.anchor_ready());
                 if (if paste {
@@ -506,23 +541,42 @@ impl Panel {
     }
 
     pub(super) fn preview(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
-        self.title(
-            ui,
-            s,
-            if s.demo {
-                "示例预览"
-            } else {
-                "纯文本预览"
-            },
-        );
-        if s.screen != Screen::Preview {
-            return;
-        }
         let Some(row) = s.selected_row().cloned() else {
             s.cards();
             return;
         };
         let plain = &row.data.text;
+        let (kind, _, label, _) = classify(prefix(plain, 512));
+        let title = match (s.demo, kind) {
+            (true, _) => "示例预览",
+            (_, Kind::Link) => "链接预览",
+            (_, Kind::Json | Kind::Command) => "代码预览",
+            (_, Kind::Color(_)) => "颜色预览",
+            _ => "纯文本预览",
+        };
+        self.title(ui, s, title);
+        if s.screen != Screen::Preview {
+            return;
+        }
+        let target = s.target_name().filter(|_| s.target_available());
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            chip(ui, label, TEAL, PALE);
+            ui.text(format!(
+                "{}  ·  {}  ·  {} 字节",
+                source(&row),
+                age(&row),
+                plain.len()
+            ))
+            .text_size(13)
+            .text_color(MUTED)
+            .w_fill()
+            .truncate();
+            if let Some(name) = target.filter(|_| w >= 660.) {
+                hint(ui, format!("目标  {}", display_name(name, 22)));
+            } else if w > 540. && !s.demo {
+                hint(ui, "仅复制");
+            }
+        });
         let end = plain.floor_char_boundary(16384.min(plain.len()));
         if end < plain.len() {
             ui.text(format!(
@@ -540,21 +594,14 @@ impl Panel {
             .rounded(12)
             .bg(WHITE)
             .children(|ui| {
-                ui.text(format!(
-                    "{}    ·    {}    ·    {} 字节",
-                    source(&row),
-                    age(&row),
-                    plain.len()
-                ))
-                .text_size(13)
-                .text_color(MUTED)
-                .w_fill()
-                .truncate();
-                ui.row().h(10);
-                ui.text(&plain[..end])
+                let text = ui
+                    .text(&plain[..end])
                     .text_size(16)
                     .line_height(24)
                     .w_fill();
+                if matches!(kind, Kind::Json | Kind::Command | Kind::Link) {
+                    text.mono();
+                }
             });
         let msg = if let Some(m) = s.message {
             m
@@ -580,7 +627,16 @@ impl Panel {
                 } else {
                     ui.text(msg).w_fill().text_color(MUTED).truncate();
                 }
-                if ui.button("返回").outline().clicked() {
+                if ui
+                    .button(if stacked {
+                        "返回"
+                    } else {
+                        "收起预览  Space"
+                    })
+                    .aria_label("返回")
+                    .outline()
+                    .clicked()
+                {
                     self.escape(ui, s)
                 }
                 self.actions(ui, s, !s.busy(), w);
@@ -599,6 +655,7 @@ impl Panel {
     }
 
     pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        s.poll_replace_confirmation();
         let armed = s.screen == Screen::ConfirmReplace;
         let (width, height) = ui.window_size();
         let compact = width < 540. || height < 352.;
@@ -664,7 +721,9 @@ impl Panel {
                     ui.key(stamp, |ui| {
                         if armed {
                             let replace = ui.button("确认替换并复制").danger().disabled(s.busy());
-                            if (if compact { replace.small() } else { replace }).clicked() {
+                            if (if compact { replace.small() } else { replace }).clicked()
+                                && s.check_replace_confirmation()
+                            {
                                 Self::submit(s, Intent::Replace)
                             }
                         } else if ui.button("仍要替换…").outline().clicked() {
@@ -765,7 +824,7 @@ fn card(ui: &mut Ui<'_>, row: &Entry, width: f32, on: bool, index: usize, demo: 
         .gap(11)
         .p(13)
         .bg(WHITE)
-        .rounded(13)
+        .rounded(12)
         .border(if on { 2 } else { 1 }, if on { TEAL } else { STROKE })
         .hover(|style| style.bg(Color::hex(0xfafdfe)))
         .overflow_hidden()
@@ -791,7 +850,7 @@ fn card(ui: &mut Ui<'_>, row: &Entry, width: f32, on: bool, index: usize, demo: 
                         glyph(ui, I::ShieldCheck, 16., TEAL)
                     }
                     if on {
-                        glyph(ui, I::Success, 18., TEAL)
+                        glyph(ui, I::Success, 20., TEAL)
                     } else if demo {
                         hint(ui, age(row))
                     }
@@ -873,15 +932,15 @@ fn card(ui: &mut Ui<'_>, row: &Entry, width: f32, on: bool, index: usize, demo: 
                 .items_center()
                 .gap(6)
                 .children(|ui| {
-                    hint(
-                        ui,
-                        if row.data.html.is_some() {
-                            "含富文本"
-                        } else {
-                            label
-                        },
-                    );
-                    ui.spacer();
+                    ui.text(if row.data.html.is_some() && !demo {
+                        format!("{label} · 富文本")
+                    } else {
+                        label.to_string()
+                    })
+                    .w_fill()
+                    .truncate()
+                    .text_size(13)
+                    .text_color(MUTED);
                     if demo {
                         hint(ui, "示例")
                     } else {

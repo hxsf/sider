@@ -59,7 +59,7 @@ impl Draft {
     }
 }
 
-fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
+pub(super) fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
     let mut key = match which {
         Binding::Panel => s.panel_key,
         Binding::Direct => s.direct_key,

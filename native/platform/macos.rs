@@ -36,6 +36,7 @@ struct State {
     // System Accessibility consent may outlive an app session. It does not
     // by itself authorise target inspection for this session.
     send_enabled: Cell<bool>,
+    feedback_expired: Cell<bool>,
 }
 
 impl State {
@@ -141,6 +142,7 @@ impl Host for Desktop {
             serial: Cell::new(0),
             suspended: Cell::new(0),
             send_enabled: Cell::new(false),
+            feedback_expired: Cell::new(false),
         });
         ACTIVE.with(|slot| slot.replace(Rc::downgrade(&state)));
         Ok(Self {
@@ -161,6 +163,17 @@ impl Host for Desktop {
     }
     fn set_capture(&mut self, active: Option<bool>) {
         self.menu.capture(active)
+    }
+    fn copy_feedback(&mut self) {
+        if self.state.suspended.get() == 0 && self.menu.available() {
+            self.state.feedback_expired.set(false);
+            self.menu.show_copy();
+        }
+    }
+    fn tick(&mut self) {
+        if self.state.feedback_expired.replace(false) {
+            self.menu.restore_title();
+        }
     }
     fn set_send_enabled(&mut self, enabled: bool) {
         if self.state.send_enabled.replace(enabled) != enabled {

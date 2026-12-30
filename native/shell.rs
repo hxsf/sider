@@ -12,7 +12,7 @@ pub(crate) fn options(title: &str) -> Options {
         // App::update. Wait for a session to populate the first frame.
         .visible(!cfg!(any(target_os = "macos", windows)))
         .locale(cpui::Locale::zh_cn())
-        .size(1120, 380)
+        .size(1000, 460)
         .decorations(false)
         .resizable(false)
         .always_on_top(true)
@@ -121,10 +121,15 @@ impl App for Shell {
             }
         }
         let s = self.session.as_mut().unwrap();
-        s.pump_with_pending_input(app.pending_panel_input(Window::MAIN));
+        let pending = app.pending_panel_input(Window::MAIN);
+        s.pump_with_pending_input(pending);
         if app.reopened() && !s.quit {
             s.native_event(cliploom::platform::NativeEvent::Show)
         }
+        if app.reopened() || app.panel_copy_interrupted(Window::MAIN) || pending {
+            s.cancel_copy_dismissal();
+        }
+        s.settle_copy_dismissal(app.panel_confirmation_down(Window::MAIN));
         if let Some(m) = &mut self.metrics {
             m.visibility(s.visible);
         }
@@ -137,17 +142,21 @@ impl App for Shell {
         }
         let showing = app.is_window_visible(Window::MAIN);
         s.settle_panel_activation(showing);
+        if !showing && !s.visible && s.take_copy_feedback() {
+            s.show_copy_feedback();
+        }
         let reset = s.take_reset();
         let raise = s.take_raise();
         if reset || !s.visible {
             self.panel.clear();
             if showing {
-                app.hide_window(Window::MAIN)
+                app.hide_window(Window::MAIN);
+                // One update after CPUI has applied the hide, even on a quiet desktop.
+                s.wake();
             }
             if reset && showing && s.visible {
                 // The runner applies hide and scrubs the old frame after update.
                 // Do not unhide AppKit until that has actually happened.
-                s.wake();
                 return;
             }
         }

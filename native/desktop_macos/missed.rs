@@ -1,4 +1,4 @@
-//! Keep the Demo pixels on the actual AppKit surface while CPUI has laid
+//! Keep the link example on the actual AppKit surface while CPUI has laid
 //! out the welcome page. A stale action must never enable the new reader.
 use super::*;
 use cpui::accesskit::Rect;
@@ -85,8 +85,10 @@ impl Missed {
                 self.step = Step::Demo;
             }
             Step::Demo if s.screen == Screen::Demo => {
-                self.old = Some(bounds(ctx, "模拟复制"));
-                click(ctx, "返回首页");
+                // Both setup pages share a window size. The example return
+                // and real consent controls must still overlap for this test.
+                self.old = Some(bounds(ctx, "返回设置"));
+                click(ctx, "返回设置");
                 self.step = Step::Return;
             }
             Step::Redrawn => {

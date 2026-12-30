@@ -38,6 +38,12 @@ struct Operation {
     source: Option<u64>,
     detached: bool,
 }
+// A one-shot UI effect. Cancelling it never cancels, retries or changes a write.
+enum CopyDismissal {
+    Submitted { panel: u64, screen: Screen },
+    Ready { generation: u64, valid: Permit },
+    Feedback { generation: u64, valid: Permit },
+}
 struct FieldPaste {
     token: u64,
     generation: u64,
@@ -50,6 +56,7 @@ struct Conflict {
     key: ViewKey,
     observed: Option<u64>,
     deadline: Instant,
+    recheck_at: Instant,
 }
 
 pub struct Session<H: Host> {
@@ -87,6 +94,7 @@ pub struct Session<H: Host> {
     target: Option<Target>,
     conflict: Option<Conflict>,
     operation: Option<Operation>,
+    copy_dismissal: Option<CopyDismissal>,
     // Last input snapshot belongs to the following UI pass as well as pump().
     // A confirmation created in that pass must yield to queued cancellations.
     pending_panel_input: bool,
@@ -156,6 +164,7 @@ impl<H: Host> Session<H> {
             target: None,
             conflict: None,
             operation: None,
+            copy_dismissal: None,
             pending_panel_input: false,
             needs_reset: false,
             yield_after_hide: false,
@@ -217,6 +226,80 @@ impl<H: Host> Session<H> {
     pub fn panel_point(&self) -> Option<(f32, f32)> {
         self.host.as_ref().and_then(Host::panel_point)
     }
+    pub fn cancel_copy_dismissal(&mut self) {
+        self.copy_dismissal = None;
+    }
+    /// Run after draining native and UI cancellations. An ordinary copy
+    /// must not expose the receiver to a repeating Enter or Space.
+    pub fn settle_copy_dismissal(&mut self, confirmation_down: bool) {
+        let Some(CopyDismissal::Ready { generation, valid }) = &self.copy_dismissal else {
+            return;
+        };
+        if !self.visible
+            || self.locked
+            || self.quit
+            || self.busy()
+            || self.screen != Screen::Cards
+            || self.selected.entry().is_some()
+            || self.anchor != Some(*generation)
+            || !self.can_hide()
+            || !valid()
+            || self.workers.events.pending_panel_close()
+        {
+            self.cancel_copy_dismissal();
+            return;
+        }
+        if confirmation_down {
+            return;
+        }
+        // The clipboard may have changed while the confirmation key was down.
+        // Check only its change token. Never recapture a body or a target.
+        let current = self.host.as_ref().and_then(Host::current_generation);
+        if current != Some(*generation) {
+            self.cancel_copy_dismissal();
+            self.anchor = None;
+            self.message = Some(if current.is_some() {
+                Receipt::Replaced.summary()
+            } else {
+                Receipt::Unknown.summary()
+            });
+            return;
+        }
+        if !valid() || !self.can_hide() || self.workers.events.pending_panel_close() {
+            self.cancel_copy_dismissal();
+            return;
+        }
+        let (generation, valid) = (*generation, valid.clone());
+        self.dismiss();
+        self.copy_dismissal = Some(CopyDismissal::Feedback { generation, valid });
+    }
+    /// The shell consumes this only after CPUI has actually hidden the window.
+    pub fn take_copy_feedback(&mut self) -> bool {
+        let Some(CopyDismissal::Feedback { generation, valid }) = &self.copy_dismissal else {
+            return false;
+        };
+        // Yielding activation may have let another app claim the clipboard.
+        // A native generation check can itself deliver a cancellation or reopen.
+        let current = || valid() && !self.workers.events.pending_feedback_change();
+        let show = !self.visible
+            && !self.locked
+            && !self.quit
+            && !self.busy()
+            && current()
+            && self.host.as_ref().and_then(Host::current_generation) == Some(*generation)
+            && current();
+        self.cancel_copy_dismissal();
+        show
+    }
+    pub fn show_copy_feedback(&mut self) {
+        if !self.visible
+            && !self.locked
+            && !self.quit
+            && let Some(host) = self.host.as_mut()
+        {
+            host.copy_feedback();
+        }
+    }
     /// CPUI applies its visibility changes after update. Defer yielding
     /// activation until a later update observes that the panel is gone.
     pub fn settle_panel_activation(&mut self, showing: bool) {
@@ -246,6 +329,7 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn display_changed(&mut self) {
+        self.cancel_copy_dismissal();
         self.cancel_panel_wait();
         if self.target.is_some() {
             self.forget();
@@ -350,6 +434,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.cancel_copy_dismissal();
         self.yield_after_hide = false;
         self.scope = self.scope.wrapping_add(1);
         self.selected.begin();
@@ -406,6 +491,9 @@ impl<H: Host> Session<H> {
         {
             // Shell recovery is not an explicit request to reveal history.
             // Do not inspect the clipboard, a selection or the last receipt.
+            if self.stalled() {
+                self.retire_feedback();
+            }
             self.reset_view();
             self.forget();
             self.visible = true;
@@ -484,6 +572,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.cancel_copy_dismissal();
         self.epoch().revoke();
         // A writer already inside an irreversible platform call must still report
         // its outcome. Keep the slot occupied and never grant it another send.
@@ -628,6 +717,7 @@ impl<H: Host> Session<H> {
         self.reset_view();
         self.visible = true;
         if self.stalled() {
+            self.retire_feedback();
             self.screen = if self.recording == Recording::Off {
                 Screen::Start
             } else {
@@ -828,6 +918,7 @@ impl<H: Host> Session<H> {
         )
     }
     pub fn apply_filter(&mut self) {
+        self.cancel_copy_dismissal();
         self.cancel_field_paste();
         self.cancel_conflict();
         self.selected.select(None);
@@ -847,6 +938,7 @@ impl<H: Host> Session<H> {
         self.filter = Some(self.workers.search(self.query.clone(), rows));
     }
     pub fn select(&mut self, id: u64) {
+        self.cancel_copy_dismissal();
         self.cancel_field_paste();
         if self.matches.contains(&id) && self.row(id).is_some() && !self.busy() {
             self.cancel_conflict();
@@ -873,27 +965,70 @@ impl<H: Host> Session<H> {
         let Some(old) = self.selected.ready() else {
             return;
         };
-        self.selected.select(Some(old.entry));
-        let key = self.selected.ready().unwrap();
         // Replacement consent must not silently follow a newer clipboard.
         // Without a live token at conflict time, offer only keep or refresh.
-        self.visible_serial = self.serial();
         let observed = if self.workers.replace {
             self.host.as_ref().and_then(Host::current_generation)
         } else {
             None
         };
+        self.enter_conflict(old, observed);
+    }
+    fn enter_conflict(&mut self, old: ViewKey, observed: Option<u64>) {
+        self.visible_serial = self.serial();
+        self.selected.select(Some(old.entry));
+        let now = Instant::now();
+        // A later change, including one caught by the writer, retires the
+        // button identity without renewing the original confirmation budget.
+        let deadline = self
+            .conflict
+            .as_ref()
+            .map_or(now + Duration::from_secs(20), |c| c.deadline);
         self.conflict = Some(Conflict {
-            key,
+            key: self.selected.ready().unwrap(),
             observed,
-            deadline: Instant::now() + Duration::from_secs(20),
+            deadline,
+            recheck_at: now,
         });
         self.screen = Screen::Conflict;
     }
     pub fn arm_replace(&mut self) {
         if self.screen == Screen::Conflict && self.can_replace() {
-            self.screen = Screen::ConfirmReplace
+            self.screen = Screen::ConfirmReplace;
+            self.check_replace_confirmation();
         }
+    }
+    /// Paused recording has no capture stream. Use the confirmation page's
+    /// existing one-second repaint to check the token without reading a body.
+    pub fn poll_replace_confirmation(&mut self) {
+        if self
+            .conflict
+            .as_ref()
+            .is_some_and(|c| Instant::now() >= c.recheck_at)
+        {
+            self.check_replace_confirmation();
+        }
+    }
+    pub fn check_replace_confirmation(&mut self) -> bool {
+        if self.screen != Screen::ConfirmReplace
+            || !self.visible
+            || self.busy()
+            || !self.can_replace()
+        {
+            return false;
+        }
+        // Notifications can predate this confirmation. Only the current
+        // platform token can invalidate it. A missing token disables Replace.
+        let current = self.host.as_ref().and_then(Host::current_generation);
+        let conflict = self.conflict.as_mut().unwrap();
+        if current != conflict.observed {
+            let old = conflict.key;
+            self.enter_conflict(old, current);
+            return false;
+        }
+        let now = Instant::now();
+        conflict.recheck_at = now + Duration::from_secs(1);
+        now < conflict.deadline
     }
 
     pub fn submit(&mut self, intent: Intent, view: ViewKey) -> Result<(), Fault> {
@@ -947,6 +1082,10 @@ impl<H: Host> Session<H> {
         }
         self.selected.claim(view)?;
         self.cancel_field_paste();
+        self.copy_dismissal = (intent == Intent::Copy).then_some(CopyDismissal::Submitted {
+            panel: self.visible_serial,
+            screen: self.screen,
+        });
         // Do not return focus while Enter/Space is held. Repeated keydown
         // events would otherwise reach the receiver before the paste request.
         let step = if intent.sends() {
@@ -984,6 +1123,7 @@ impl<H: Host> Session<H> {
             return Err(Fault::Expired);
         }
         let ticket = Ticket::new(self.serial(), Intent::Direct, inv.target, generation, lease)?;
+        self.cancel_copy_dismissal();
         self.operation = Some(Operation {
             ticket,
             step: Step::AwaitDirectRelease,
@@ -999,6 +1139,14 @@ impl<H: Host> Session<H> {
         let Some(op) = self.operation.take() else {
             return;
         };
+        let copy = matches!(
+            self.copy_dismissal.take(),
+            Some(CopyDismissal::Submitted { panel, screen })
+                if panel == self.visible_serial && screen == self.screen
+                    && op.ticket.intent == Intent::Copy && self.selected.entry() == op.source
+                    && self.selected.ready().is_none()
+        )
+        .then(|| op.ticket.permit());
         self.workers.pace(false);
         let r = if let Some(host) = self.host.as_mut() {
             finish(host, op.ticket, verified)
@@ -1049,6 +1197,13 @@ impl<H: Host> Session<H> {
                 (Receipt::Rejected(_), _) => self.anchor,
                 _ => None,
             };
+            if let (Some(valid), Receipt::Copied, Verified::Written(generation)) =
+                (copy, r, verified)
+                && valid()
+                && self.can_hide()
+            {
+                self.copy_dismissal = Some(CopyDismissal::Ready { generation, valid });
+            }
         } else {
             self.last_receipt = Some(r)
         }
@@ -1152,6 +1307,7 @@ impl<H: Host> Session<H> {
         if !matches!(result, Ok(Observation::Unchanged)) {
             self.latest = None;
             self.cancel_field_paste();
+            self.check_replace_confirmation();
         }
         match result {
             Ok(Observation::Baseline(_)) => {
@@ -1276,6 +1432,11 @@ impl<H: Host> Session<H> {
     pub fn native_event(&mut self, ev: NativeEvent) {
         if self.quit {
             return;
+        }
+        // A fresh invocation supersedes the old UI effect even while the
+        // write itself still prevents the panel from being opened again.
+        if matches!(ev, NativeEvent::Panel(_) | NativeEvent::Show) {
+            self.cancel_copy_dismissal();
         }
         match ev {
             NativeEvent::Quit => self.stop(),

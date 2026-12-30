@@ -268,6 +268,11 @@ unsafe extern "system" fn window_proc(
     if let Some(s) = state().filter(|s| s.hwnd == hwnd) {
         match message {
             WM_HOTKEY => s.hot_key(wparam as i32, lparam as u32),
+            WM_TIMER if s.tray.expire_copy(hwnd, wparam) => {
+                if !s.tray.available() {
+                    (s.sink)(NativeEvent::AccessChanged);
+                }
+            }
             WM_CLIPBOARDUPDATE => {
                 if s.suspended.get() == 0 {
                     (s.sink)(NativeEvent::Changed);
@@ -380,6 +385,11 @@ impl Host for Desktop {
 
     fn set_capture(&mut self, active: Option<bool>) {
         self.state.tray.capture(self.state.hwnd, active);
+    }
+    fn copy_feedback(&mut self) {
+        if self.state.suspended.get() == 0 {
+            self.state.tray.show_copy(self.state.hwnd);
+        }
     }
 
     fn current_generation(&self) -> Option<u64> {

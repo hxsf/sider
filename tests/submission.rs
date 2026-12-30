@@ -38,6 +38,7 @@ struct Trace {
     reads: usize,
     writes: Vec<(u64, WriteMode)>,
     restores: usize,
+    feedback: usize,
     sends: Vec<u64>,
     reply: Option<Sent>,
     write_result: WriteResult,
@@ -52,6 +53,7 @@ struct Fake {
     focus: Arc<AtomicU64>,
     released: Arc<AtomicBool>,
     missing_generation: Arc<AtomicBool>,
+    missing_tray: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -163,7 +165,10 @@ impl Host for Fake {
         Ok(())
     }
     fn tray_available(&self) -> bool {
-        true
+        !self.missing_tray.load(SeqCst)
+    }
+    fn copy_feedback(&mut self) {
+        self.state().feedback += 1;
     }
     fn current_generation(&self) -> Option<u64> {
         (!self.missing_generation.load(SeqCst)).then(|| self.state().generation)
@@ -481,14 +486,186 @@ fn completed_copy_button_cannot_be_reused_by_a_late_second_click() {
     r.submit(Intent::Copy);
     r.settled();
     assert!(r.app.visible && r.app.selected.ready().is_none());
+    r.app.settle_copy_dismissal(false);
+    assert!(!r.app.visible && r.app.take_copy_feedback());
+    assert_eq!(r.host.state().feedback, 0);
+    r.app.show_copy_feedback();
+    assert!(!r.app.take_copy_feedback());
+    assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Busy));
+    r.app.open(r.host.invocation());
+    assert!(r.app.visible && r.app.last_receipt.is_none());
     for _ in 0..2 {
         assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Expired));
         r.app.pump();
     }
     let s = r.host.state();
     assert_eq!(s.restores, 0);
+    assert_eq!(s.feedback, 1);
     assert_eq!(s.writes, [(2, WriteMode::User)]);
     assert!(s.sends.is_empty());
+}
+
+#[test]
+fn ordinary_copy_from_preview_hides_only_after_confirm_is_released() {
+    let mut r = Rig::open("first");
+    r.app.set_send(false);
+    r.wait(Session::primed);
+    r.app.open(Invocation::default());
+    r.app.screen = Screen::Preview;
+    r.submit(Intent::Copy);
+    r.app.settle_copy_dismissal(false);
+    assert!(r.app.visible && !r.app.take_copy_feedback());
+    r.settled();
+    r.app.settle_copy_dismissal(true);
+    assert!(r.app.visible && !r.app.take_copy_feedback());
+    assert_eq!(r.app.message, Some(Receipt::Copied.summary()));
+    r.app.settle_copy_dismissal(false);
+    assert!(!r.app.visible && r.app.take_copy_feedback());
+    assert_eq!(r.app.verified_writes(), 1);
+    let s = r.host.state();
+    assert!(s.sends.is_empty() && s.restores == 0);
+}
+
+#[test]
+fn cancelling_before_or_after_the_copy_receipt_keeps_the_write_and_panel() {
+    for action in ["before", "after", "reopen", "toggle"] {
+        let mut r = Rig::open("first");
+        r.submit(Intent::Copy);
+        match action {
+            "before" => r.app.cancel_copy_dismissal(),
+            "reopen" => r.app.native_event(NativeEvent::Show),
+            "toggle" => r
+                .app
+                .native_event(NativeEvent::Panel(Invocation::default())),
+            _ => (),
+        }
+        r.settled();
+        r.app.settle_copy_dismissal(true);
+        if action == "after" {
+            r.app.cancel_copy_dismissal();
+        }
+        r.app.settle_copy_dismissal(false);
+        assert!(r.app.visible && !r.app.take_copy_feedback());
+        assert_eq!(r.app.message, Some(Receipt::Copied.summary()));
+        assert_eq!(r.host.state().writes.len(), 1);
+    }
+}
+
+#[test]
+fn newer_clipboard_selection_or_permission_change_cancels_delayed_hide() {
+    for change in 0..3 {
+        let mut r = Rig::open("first");
+        let row = r.key().entry;
+        r.submit(Intent::Copy);
+        r.settled();
+        r.app.settle_copy_dismissal(true);
+        match change {
+            0 => {
+                r.host.publish("newer");
+            }
+            1 => r.app.select(row),
+            _ => r.app.epoch().revoke(),
+        }
+        r.app.settle_copy_dismissal(false);
+        assert!(r.app.visible && !r.app.take_copy_feedback());
+        if change == 0 {
+            assert_eq!(r.app.message, Some(Receipt::Replaced.summary()));
+        } else if change == 1 {
+            assert_eq!(r.key().entry, row);
+        }
+    }
+}
+
+#[test]
+fn copy_without_a_way_back_stays_visible_with_success_message() {
+    let mut r = Rig::open("first");
+    r.app.set_binding(Binding::Panel, None).unwrap();
+    r.host.missing_tray.store(true, SeqCst);
+    assert!(!r.app.can_hide());
+    r.submit(Intent::Copy);
+    r.settled();
+    r.app.settle_copy_dismissal(false);
+    assert!(r.app.visible && !r.app.take_copy_feedback());
+    assert_eq!(r.app.message, Some(Receipt::Copied.summary()));
+}
+
+#[test]
+fn a_verified_but_retired_write_never_closes_a_reopened_panel() {
+    let mut r = Rig::open("first");
+    r.submit(Intent::Copy);
+    // Let the worker finish, but leave the receipt in the event queue.
+    let deadline = Instant::now() + WAIT;
+    while r.app.verified_writes() == 0 {
+        assert!(Instant::now() < deadline);
+        thread::park_timeout(Duration::from_millis(20));
+    }
+    r.app.epoch().revoke();
+    assert!(r.app.stalled());
+    r.app.dismiss();
+    r.app.open(Invocation::default());
+    r.settled();
+    r.app.settle_copy_dismissal(false);
+    assert!(r.app.visible && !r.app.anchor_ready() && !r.app.take_copy_feedback());
+    assert_ne!(r.app.message, Some(Receipt::Copied.summary()));
+    assert_eq!(r.host.state().writes.len(), 1);
+}
+
+#[test]
+fn copy_feedback_is_retired_on_reopen_or_lock_before_presentation() {
+    for event in [NativeEvent::Show, NativeEvent::Lock] {
+        let mut r = Rig::open("first");
+        r.submit(Intent::Copy);
+        r.settled();
+        r.app.settle_copy_dismissal(false);
+        assert!(!r.app.visible);
+        r.app.native_event(event);
+        assert!(!r.app.take_copy_feedback());
+    }
+}
+
+#[test]
+fn copy_feedback_rechecks_the_generation_and_pending_reopen_after_hide() {
+    for change in ["newer", "unknown", "reopen", "hide-notification"] {
+        let mut r = Rig::open("first");
+        r.submit(Intent::Copy);
+        r.settled();
+        r.app.settle_copy_dismissal(false);
+        assert!(!r.app.visible);
+        match change {
+            "newer" => {
+                r.host.publish("second");
+            }
+            "unknown" => r.host.missing_generation.store(true, SeqCst),
+            "reopen" => (r.notify)(NativeEvent::Show),
+            _ => (r.notify)(NativeEvent::Hide),
+        }
+        assert_eq!(r.app.take_copy_feedback(), change == "hide-notification");
+        r.host.missing_generation.store(false, SeqCst);
+        r.app.pump();
+        assert_eq!(r.app.visible, change == "reopen");
+        assert!(!r.app.take_copy_feedback());
+        let state = r.host.state();
+        assert_eq!(state.writes.len(), 1);
+        assert!(state.sends.is_empty() && state.restores == 0);
+    }
+}
+
+#[test]
+fn unverified_copies_keep_their_feedback_on_screen() {
+    for (fault, expected) in [
+        (WriteResult::Partial, Receipt::Partial),
+        (WriteResult::Unknown, Receipt::Unknown),
+        (WriteResult::OwnerLost, Receipt::Unknown),
+        (WriteResult::Superseded, Receipt::Replaced),
+    ] {
+        let mut r = Rig::open("first");
+        r.host.state().write_result = fault;
+        r.submit(Intent::Copy);
+        r.settled();
+        r.app.settle_copy_dismissal(false);
+        assert!(r.app.visible && !r.app.take_copy_feedback());
+        assert_eq!(r.app.message, Some(expected.summary()));
+    }
 }
 
 #[test]
@@ -605,6 +782,8 @@ fn replacement_consent_for_b_never_overwrites_c() {
     assert_eq!(r.app.submit(Intent::Replace, old), Err(Fault::Expired));
     r.submit(Intent::Replace);
     r.settled();
+    r.app.settle_copy_dismissal(false);
+    assert!(r.app.visible && !r.app.take_copy_feedback());
     let s = r.host.state();
     assert_eq!(s.writes, [(c, WriteMode::ReplaceOld)]);
     assert_eq!(s.text, "A");

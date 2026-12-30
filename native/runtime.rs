@@ -157,6 +157,16 @@ impl NativeInbox {
     pub fn pending_control(&self) -> bool {
         self.0.lock().unwrap().front().is_some_and(control)
     }
+    /// Inspect without dequeuing. Returning activation on macOS can enqueue
+    /// our own Hide. A new invocation or session transition supersedes a hint.
+    pub(crate) fn pending_feedback_change(&self) -> bool {
+        self.0.lock().unwrap().iter().any(|event| {
+            !matches!(
+                event,
+                NativeEvent::Hide | NativeEvent::AccessChanged | NativeEvent::Changed
+            )
+        })
+    }
     /// Only a visible panel treats the independent shortcut as a close.
     pub(crate) fn pending_panel_close(&self) -> bool {
         self.0

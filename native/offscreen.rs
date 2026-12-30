@@ -148,7 +148,12 @@ impl Fixture {
     }
     fn frame(&mut self) {
         let session = self.shell.session.as_mut().unwrap();
-        session.pump_with_pending_input(self.ctx.pending_panel_input());
+        let pending = self.ctx.pending_panel_input();
+        session.pump_with_pending_input(pending);
+        if pending {
+            session.cancel_copy_dismissal();
+        }
+        session.settle_copy_dismissal(false);
         if session.take_reset() {
             self.shell.panel.clear();
             self.ctx.reset_private_state();
@@ -286,11 +291,25 @@ impl Fixture {
 
 #[test]
 fn first_run_demo_and_settings_never_request_the_preexisting_body() {
-    for (width, height) in [(1120., 380.), (850., 300.), (360., 300.)] {
+    for (width, height) in [
+        (1000., 460.),
+        (768., 460.),
+        (1120., 380.),
+        (850., 300.),
+        (360., 300.),
+    ] {
         let mut f = Fixture::new(width, height);
         let consent = f.button("开启本次记录");
         f.click("试用示例");
         assert!(!f.action(consent, Action::Click));
+        assert!(f.exposed("https://example.com/guide?id=42&utm_source=newsletter#install"));
+        assert!(f.exposed("https://example.com/guide?id=42#install"));
+        assert!(!f.exposed("模拟复制") && !f.exposed("开启本次记录"));
+        let back = f.button("返回设置");
+        f.click("查看示例卡片");
+        assert!(!f.state().matching().is_empty());
+        assert_eq!(f.state().matching().len(), f.state().examples.len());
+        assert!(!f.action(back, Action::Click));
         f.click("模拟复制");
         assert!(f.exposed("模拟完成"));
         f.ctx.input.push_shortcut(Shortcut::command('f'));
@@ -325,6 +344,71 @@ fn first_run_demo_and_settings_never_request_the_preexisting_body() {
 }
 
 #[test]
+fn first_run_picker_handles_escape_before_the_panel_without_consent() {
+    for (w, h) in [(1000., 460.), (768., 460.), (360., 300.)] {
+        let mut f = Fixture::new(w, h);
+        let picker = f.control(Role::ComboBox, "面板快捷键");
+        f.press(picker);
+        f.release();
+        assert!(f.exposed("未绑定"));
+        f.key(InputKey::Escape);
+        assert!(f.state().visible && !f.exposed("未绑定"));
+        f.key(InputKey::Down);
+        assert_eq!(f.state().panel_key, Some(Key::B));
+        f.key(InputKey::Escape);
+        assert!(!f.state().visible);
+        f.toggle();
+        assert!(f.state().visible && !f.exposed("未绑定"));
+        assert_eq!(f.state().panel_key, Some(Key::B));
+        assert_eq!(f.state().recording, Recording::Off);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+        assert_eq!(f.board.0.lock().unwrap().generation, 1);
+    }
+}
+
+#[test]
+fn first_example_returns_without_consent_and_never_replaces_the_history_demo() {
+    for (w, h) in [(1000., 460.), (768., 460.), (360., 300.)] {
+        let mut f = Fixture::new(w, h);
+        for action in ["返回设置", "escape", "hide"] {
+            f.click("试用示例");
+            let prior = f.button("查看示例卡片");
+            assert_eq!(f.state().recording, Recording::Off);
+            assert!(!f.state().send_enabled && f.state().target_name().is_none());
+            for key in ['c', 'x', 'v'] {
+                f.ctx.input.push_shortcut(Shortcut::command(key));
+                f.frame();
+                assert!(f.exposed("返回设置"));
+                assert_eq!(f.state().stats(), (0, 0, 0));
+            }
+            match action {
+                "返回设置" => f.click(action),
+                "escape" => f.key(InputKey::Escape),
+                _ => {
+                    f.toggle();
+                    assert!(!f.state().visible);
+                    f.toggle();
+                }
+            }
+            assert!(f.state().visible && !f.state().demo);
+            assert_eq!(f.state().screen, Screen::Start);
+            assert_eq!(f.state().recording, Recording::Off);
+            assert!(!f.action(prior, Action::Click));
+            assert_eq!(f.state().stats(), (0, 0, 0));
+            assert_eq!(f.board.0.lock().unwrap().generation, 1);
+        }
+        f.click("开启本次记录");
+        f.wait(Session::primed);
+        f.click("试用示例");
+        assert!(f.exposed("模拟复制") && !f.exposed("查看示例卡片"));
+        f.click("返回历史");
+        assert_eq!(f.state().screen, Screen::Cards);
+        assert_eq!(f.state().count(), 0);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+    }
+}
+
+#[test]
 fn default_panel_copies_only_the_explicit_selection_and_rejects_stale_actions() {
     for (width, height) in [(1120., 380.), (360., 300.)] {
         let mut f = Fixture::new(width, height);
@@ -352,11 +436,10 @@ fn default_panel_copies_only_the_explicit_selection_and_rejects_stale_actions() 
         } else {
             assert!(f.action(copy, Action::Click));
         }
-        f.wait(|s| !s.busy());
+        f.wait(|s| !s.busy() && !s.visible);
         assert!(!f.action(copy, Action::Click));
         f.toggle();
-        f.toggle();
-        assert!(f.state().query.is_empty());
+        assert!(f.state().visible && f.state().query.is_empty());
         assert_eq!(f.state().stats(), (2, 1, 0));
         assert_eq!(f.state().sent_count, 0);
         f.click("偏好设置");
@@ -492,10 +575,19 @@ fn a_narrow_conflict_never_covers_the_keep_or_reselect_buttons() {
     f.wait(|s| s.screen == Screen::Conflict);
     f.click("仍要替换…");
     assert_eq!(f.state().screen, Screen::ConfirmReplace);
+    let old = f.state().selected.ready().unwrap();
+    let stale_button = f.button("确认替换并复制");
+    f.press(stale_button);
     f.publish("third");
-    f.click("确认替换并复制");
-    f.wait(|s| s.screen == Screen::Conflict);
+    assert_eq!(f.state().screen, Screen::Conflict);
+    assert_eq!(f.state().selected.entry(), Some(old.entry));
+    assert_ne!(f.state().selected.ready(), Some(old));
+    assert!(!f.exposed("确认替换并复制"));
+    assert!(!f.action(stale_button, Action::Click));
+    f.release();
+    assert_eq!(f.state().screen, Screen::Conflict);
     assert_eq!(f.state().stats(), (3, 0, 0));
+    assert_eq!(f.board.0.lock().unwrap().data.text, "third");
     f.click("刷新重选");
     assert!(f.state().selected.ready().is_none());
     f.click("下一条");
@@ -506,6 +598,44 @@ fn a_narrow_conflict_never_covers_the_keep_or_reselect_buttons() {
     assert!(!f.state().visible);
     assert_eq!(f.state().stats(), (4, 0, 0));
     assert_eq!(f.board.0.lock().unwrap().data.text, "fourth");
+}
+
+#[test]
+fn a_paused_confirmation_checks_the_live_token_before_accepting_a_click() {
+    let mut f = Fixture::new(1120., 380.);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    f.toggle();
+    f.publish("first");
+    f.toggle();
+    let session = f.shell.session.as_mut().unwrap();
+    session.set_recording(Recording::Paused);
+    session.query = "first".into();
+    session.apply_filter();
+    f.wait(|s| !s.searching());
+    f.click("下一条");
+    // No capture notifications will wake this session.
+    f.board.0.lock().unwrap().generation += 1;
+    f.click("复制纯文本");
+    f.wait(|s| s.screen == Screen::Conflict);
+    f.click("仍要替换…");
+    let old = f.state().selected.ready().unwrap();
+    f.press(f.button("确认替换并复制"));
+    f.board.0.lock().unwrap().generation += 1;
+    f.release();
+    assert_eq!(f.state().screen, Screen::Conflict);
+    assert!(!f.state().busy());
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    f.click("仍要替换…");
+    assert_eq!(f.state().screen, Screen::ConfirmReplace);
+    assert_ne!(f.state().selected.ready(), Some(old));
+    // A later change must also close the page without any confirmation input.
+    f.board.0.lock().unwrap().generation += 1;
+    f.wait(|s| s.screen == Screen::Conflict);
+    assert_eq!(f.state().query, "first");
+    assert_eq!(f.state().matching(), &[old.entry]);
+    assert_eq!(f.state().selected.entry(), Some(old.entry));
+    assert_eq!(f.state().stats(), (1, 0, 0));
 }
 
 #[test]
@@ -643,3 +773,5 @@ fn repeated_reopen_and_search_at_history_limit() {
         }
     }
 }
+
+mod review;
