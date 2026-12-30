@@ -48,6 +48,9 @@ fn main() {
     if matches!(args.as_slice(), [arg] if arg == "--named-external") {
         return board::Private::verify_external();
     }
+    if matches!(args.as_slice(), [arg] if arg == "--named-receiver") {
+        return receiver::verify_peer();
+    }
     let mode = match args.as_slice() {
         [arg] if arg == "--named-smoke" => Some(driver::Mode::Smoke),
         [arg] if arg == "--named-flow" => Some(driver::Mode::Flow),

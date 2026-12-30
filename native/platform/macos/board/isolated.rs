@@ -4,7 +4,7 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 
 impl Private {
-    fn publish(&self, text: &[u8], extra: Option<(&str, &[u8])>) {
+    pub(super) fn publish(&self, text: &[u8], extra: Option<(&str, &[u8])>) {
         let item = NSPasteboardItem::new();
         let put = |ty: &str, bytes: &[u8]| {
             assert!(item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(ty)));

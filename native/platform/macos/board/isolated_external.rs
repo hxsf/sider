@@ -18,6 +18,10 @@ use std::{
 
 const CHILD: &str = "CLIPLOOM_M0_PRIVATE_OWNER";
 const TEST: &str = "--named-external";
+const RECEIVER: &str = "--named-receiver";
+// The six delayed cases use indexes 0 through 5 on the same private pipe.
+const MANUAL: usize = 0xf0;
+const COPIED: usize = 0xf1;
 const CASES: [(Format, Case); 6] = [
     (Format::Plain, Case::Normal),
     (Format::Html, Case::Normal),
@@ -37,6 +41,16 @@ fn marker(pid: u32, nonce: u64) -> String {
     format!("org.cliploom.test.seed.p{pid}.n{nonce:016x}")
 }
 
+fn publication_marker(index: usize, pid: u32, nonce: u64) -> String {
+    if index == COPIED {
+        // First write of a fresh Board. Adding another type to the adapter's
+        // actual output before reading it would change its generation.
+        format!("org.cliploom.write.p{pid}.n0")
+    } else {
+        marker(pid, nonce)
+    }
+}
+
 fn wait_for(signal: &mpsc::Receiver<()>, deadline: Instant) -> bool {
     pump_until(deadline, || match signal.try_recv() {
         Ok(()) => Some(true),
@@ -45,7 +59,7 @@ fn wait_for(signal: &mpsc::Receiver<()>, deadline: Instant) -> bool {
     })
 }
 
-fn serve() {
+fn handshake() -> (UnixStream, u64, usize) {
     let mut pipe = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
     assert!(pipe.local_addr().unwrap().is_unnamed() && pipe.peer_addr().unwrap().is_unnamed());
     pipe.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -56,7 +70,25 @@ fn serve() {
     assert!(u32::from_le_bytes(take(&mut pipe).unwrap()) == unsafe { libc::getppid() } as u32);
     assert!(u32::from_le_bytes(take(&mut pipe).unwrap()) == process::id());
     let nonce = u64::from_le_bytes(take(&mut pipe).unwrap());
-    let (format, case) = CASES[usize::from(take::<1>(&mut pipe).unwrap()[0])];
+    let index = usize::from(take::<1>(&mut pipe).unwrap()[0]);
+    (pipe, nonce, index)
+}
+
+fn announce(pipe: &mut UnixStream, nonce: u64, private: &Private) -> u64 {
+    let name = validate(&private.pasteboard().name()).expect("private owner name");
+    let version = private.generation().expect("private owner generation");
+    pipe.write_all(&process::id().to_le_bytes()).unwrap();
+    pipe.write_all(&nonce.to_le_bytes()).unwrap();
+    pipe.write_all(&version.to_le_bytes()).unwrap();
+    pipe.write_all(&u16::try_from(name.len()).unwrap().to_le_bytes())
+        .unwrap();
+    pipe.write_all(name.as_bytes()).unwrap();
+    version
+}
+
+fn serve() {
+    let (mut pipe, nonce, index) = handshake();
+    let (format, case) = CASES[index];
     let private = Private::new().expect("unique provider board");
     let label = NSString::from_str(&marker(process::id(), nonce));
 
@@ -97,14 +129,7 @@ fn serve() {
         }
     });
     assert_eq!(provider.counts(), (0, 0), "provider eagerly rendered");
-    let name = validate(&private.pasteboard().name()).expect("private owner name");
-    let version = private.generation().expect("private owner generation");
-    pipe.write_all(&process::id().to_le_bytes()).unwrap();
-    pipe.write_all(&nonce.to_le_bytes()).unwrap();
-    pipe.write_all(&version.to_le_bytes()).unwrap();
-    pipe.write_all(&u16::try_from(name.len()).unwrap().to_le_bytes())
-        .unwrap();
-    pipe.write_all(name.as_bytes()).unwrap();
+    announce(&mut pipe, nonce, &private);
     let deadline = Instant::now() + Duration::from_secs(11);
     if !wait_for(&ready, deadline) {
         return; // Parent disconnected. Private still clears and releases the board.
@@ -217,12 +242,17 @@ fn diagnostics_recognize_a_split_warning_and_keep_draining_past_the_limit() {
 
 impl Owner {
     fn launch(index: usize) -> Self {
+        let mode = match index {
+            MANUAL | COPIED => RECEIVER,
+            _ if index < CASES.len() => TEST,
+            _ => panic!("invalid private test case"),
+        };
         let (pipe, child_pipe) = UnixStream::pair().unwrap();
         pipe.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
         pipe.set_write_timeout(Some(Duration::from_secs(1)))
             .unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
-            .arg(TEST)
+            .arg(mode)
             .env(CHILD, "1")
             .stdin(Stdio::from(OwnedFd::from(child_pipe)))
             .stdout(Stdio::null())
@@ -266,11 +296,12 @@ impl Owner {
         // No API accepts a board name. This is the sole borrowing site, after
         // validating the child and its private response. Name::open verifies
         // the owner-specific marker and generation before each interaction.
+        let label = publication_marker(index, pid, u64::from_le_bytes(bytes));
         owner.board = Some(Arc::new(ReadOnly(Board {
             test_name: Some(Name {
                 value,
                 active: AtomicBool::new(true),
-                borrowed: Some((version, marker(pid, u64::from_le_bytes(bytes)))),
+                borrowed: Some((version, label)),
             }),
             ..Board::default()
         })));
@@ -296,7 +327,7 @@ impl Owner {
         }
     }
 
-    fn finish(mut self) -> ([u8; 2], Diagnostics) {
+    fn finish<const N: usize>(mut self) -> ([u8; N], Diagnostics) {
         self.retire();
         self.pipe.write_all(b"Q").unwrap();
         let counts = take(&mut self.pipe).expect("missing provider report");
@@ -323,7 +354,81 @@ impl Drop for Owner {
     }
 }
 
+// Both the manual control and the adapter case publish eagerly. Only the
+// child owns a writable board. No payload travels through the control pipe.
+fn publish_copy(sample: &str) {
+    let (mut pipe, nonce, index) = handshake();
+    let private = Private::new().expect("unique writer board");
+    let label = publication_marker(index, process::id(), nonce);
+    match index {
+        MANUAL => {
+            private.publish(sample.as_bytes(), Some((&label, b"1")));
+        }
+        COPIED => {
+            let board = private.adapter();
+            let before = private.generation().unwrap();
+            let data = Payload {
+                text: sample.into(),
+                html: None,
+            };
+            let allow: Permit = Arc::new(|| true);
+            let Written::Complete(written) = board.write(before, &data, WriteMode::User, &allow)
+            else {
+                panic!("writer did not complete")
+            };
+            let meta = board.metadata().unwrap();
+            assert!(written != before && written == meta.generation);
+            assert!(meta.own && meta.text && !meta.html && !meta.sensitive);
+        }
+        _ => panic!("invalid writer test case"),
+    }
+    let first = announce(&mut pipe, nonce, &private);
+    if !matches!(take::<1>(&mut pipe), Ok([b'X'])) {
+        return;
+    }
+    // Vary only the generation. Dropping the marker would make the stale
+    // test pass even if the generation check were missing.
+    let formats = names(private.pasteboard()).unwrap();
+    assert!(formats.contains(&label));
+    private.publish(sample.as_bytes(), Some((&label, b"1")));
+    assert!(names(private.pasteboard()).unwrap() == formats);
+    let next = private.generation().unwrap();
+    assert_ne!(first, next);
+    pipe.write_all(&next.to_le_bytes()).unwrap();
+    assert!(matches!(take::<1>(&mut pipe), Ok([b'Q'])));
+}
+
+type OpenPasteboard<'a> = dyn Fn() -> Result<Retained<NSPasteboard>, Fault> + 'a;
+
 impl Private {
+    pub(crate) fn verify_receiver(sample: &str, receive: impl Fn(&OpenPasteboard<'_>, bool)) {
+        let _main = objc2::MainThreadMarker::new().expect("main thread required");
+        assert!(std::env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() == Ok("named-only"));
+        if std::env::var_os(CHILD).is_some() {
+            assert!(std::env::var(CHILD).as_deref() == Ok("1"));
+            return autoreleasepool(|_| publish_copy(sample));
+        }
+        for (index, source) in [(MANUAL, "AppKit"), (COPIED, "Cliploom")] {
+            autoreleasepool(|_| {
+                let mut owner = Owner::launch(index);
+                let reader = owner.board.as_ref().unwrap();
+                let meta = reader.metadata().expect("missing publication");
+                assert!(meta.text && !meta.html && !meta.own && !meta.sensitive);
+                let open = || reader.0.open();
+                receive(&open, false);
+                assert_eq!(reader.metadata().unwrap().generation, meta.generation);
+                owner.pipe.write_all(b"X").unwrap();
+                let next = u64::from_le_bytes(take(&mut owner.pipe).unwrap());
+                assert_ne!(next, meta.generation);
+                receive(&open, true);
+                let (_, report) = owner.finish::<0>();
+                assert!(!report.truncated && report.lines == 0);
+                println!("M0_RECEIVER source={source} edits=1 other=0 stale_edits=0");
+            });
+        }
+        println!("PASS desktop_macos receiver");
+    }
+
     // A harness-free executable gives the external AppKit owner the process
     // main loop. A regular libtest worker did not receive cross-process requests.
     pub(crate) fn verify_external() {
@@ -420,7 +525,7 @@ impl Private {
                 assert_eq!(workers.stats.missed.load(Ordering::SeqCst), 0);
                 drop(workers);
                 pump_until(deadline, || (Arc::strong_count(board) == 1).then_some(()));
-                let (counts, report) = owner.finish();
+                let (counts, report) = owner.finish::<2>();
                 assert_eq!(
                     counts,
                     [1, u8::from(case == Case::Normal || format == Format::Html)]

@@ -108,9 +108,17 @@ CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only cargo test --frozen --release --target
   --test desktop_macos -- --named-smoke
 ```
 
-最后一条可单独换成 `--named-flow`、`--named-missed`、`--named-external`、`--named-first`、`--named-quick` 或 `--named-round`。完整一轮含 600 秒等待。测试入口没有正式包的菜单栏、系统热键或对外投递能力。构建设置沿用[前轮记录](native-acceptance.md#已核对的-mac-包)，重建时明确选取相应的 `CLIPLOOM_BUILD_NUMBER`。
+最后一条可单独换成 `--named-flow`、`--named-missed`、`--named-external`、`--named-receiver`、`--named-first`、`--named-quick` 或 `--named-round`。完整一轮含 600 秒等待。测试入口没有正式包的菜单栏、系统热键或对外投递能力。构建设置沿用[前轮记录](native-acceptance.md#已核对的-mac-包)，重建时明确选取相应的 `CLIPLOOM_BUILD_NUMBER`。
 
 `--named-flow` 连续做两次旧预览复制。第一次选择「保留新内容」并核对原窗口收起。第二次在冲突页再复制一条，点「刷新重选」，核对新内容、选择清空、旧按钮失效。重新选中同一张卡进入预览，旧按钮仍须失效。新按钮明确确认后才写一次。随后暂停，在收起时发布带 HTML 的文本，恢复并等待新基线，再复制同文纯文本。只允许最后一次进入历史。暂停和恢复后各发送一次变化通知并等待至少 800 毫秒。全程应用适配层应读 5 次、写 1 次、写后核验 1 次。测试程序对预设样本的独立比对另计。
+
+### T06 独立进程收件
+
+`--named-receiver` 是构建 4 冻结后新增的独立测试。每轮分别启动两个写入子进程。一个直接用 AppKit 发布合成样本，另一个调用 Cliploom 的 `Board::write` 并检查写后代次与格式。子进程各自持有唯一命名板，控制通道不传正文。父进程不激活窗口，在两个未挂窗的 NSTextView 中选定原框，显式从对应命名板读取。
+
+两组各完成 30/30 次精确替换，每次观察到目标框 1 个字符编辑批次，旁框 0 个。随后保持正文、格式及标记不变，再发布同样数据。测试夹具在取正文前拒绝 60/60 次旧代次请求，新建的两个框均未改变。临时试验副本中的正文不符、额外编辑和旁框变化分别触发失败。
+
+这组结果验证命名板在不同进程之间可以被文本控件消费。没有使用系统粘贴快捷键、真实应用回焦或通用板，也不能据此判定产品的写后换代场景已通过。
 
 ## 继续工作
 

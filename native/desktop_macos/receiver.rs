@@ -1,17 +1,20 @@
-//! Synchronous, in-process insertion into two unattached AppKit editors.
+//! Synchronous insertion into two unattached AppKit editors. The named
+//! pasteboard can be held by this fixture or by its own writer child.
 //! One observed character-edit batch is evidence for this specific read.
 //! It cannot prove keyboard delivery, cross-app focus, or later changes.
+use crate::Fault;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };
 use objc2_app_kit::{
-    NSTextStorage, NSTextStorageDidProcessEditingNotification, NSTextStorageEditActions, NSTextView,
+    NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSTextStorage,
+    NSTextStorageDidProcessEditingNotification, NSTextStorageEditActions, NSTextView,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObject, NSPoint, NSRange, NSRect, NSSize, NSString,
     ns_string,
 };
-use std::cell::Cell;
+use std::{cell::Cell, ops::Deref};
 
 struct Edits {
     storage: Retained<NSTextStorage>,
@@ -85,6 +88,20 @@ fn editor(mtm: MainThreadMarker, text: &NSString) -> Retained<NSTextView> {
     view
 }
 
+pub(super) fn verify_peer() {
+    let mtm = MainThreadMarker::new().expect("AppKit main thread");
+    crate::board::Private::verify_receiver(crate::FIRST, |open, stale| {
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = NSApplicationActivationPolicy::Prohibited;
+        if app.activationPolicy() != policy {
+            assert!(app.setActivationPolicy(policy));
+        }
+        assert!(!app.isActive());
+        inspect(mtm, open, stale).expect("private peer verification failed");
+        assert!(!app.isActive() && app.activationPolicy() == policy);
+    });
+}
+
 pub(super) fn verify(
     mtm: MainThreadMarker,
     guard: &crate::board::Private,
@@ -93,15 +110,14 @@ pub(super) fn verify(
     if expected != crate::FIRST || expected.is_empty() || expected == crate::SECOND {
         return Err("invalid synthetic receiver sample");
     }
-    // Private::new issues a unique board and rejects all system names.
-    // No name, external window or responder can be supplied to this probe.
-    let board = guard.pasteboard();
-    let generation = board.changeCount();
-    let plain = ns_string!("public.utf8-plain-text");
-    let items = board.pasteboardItems().ok_or("missing private item")?;
-    if generation < 0 || items.len() != 1 || !items.objectAtIndex(0).types().containsObject(plain) {
-        return Err("expected one private UTF-8 item");
-    }
+    inspect(mtm, || Ok(guard.pasteboard()), false)
+}
+
+fn inspect<B: Deref<Target = NSPasteboard>>(
+    mtm: MainThreadMarker,
+    open: impl FnOnce() -> Result<B, Fault>,
+    stale: bool,
+) -> Result<(), &'static str> {
     let second = NSString::from_str(crate::SECOND);
     let sentinel = ns_string!("Cliploom M0 · other editor");
     let target = editor(mtm, &second);
@@ -115,10 +131,30 @@ pub(super) fn verify(
     }
     let edits = Watch::new(mtm, &target)?;
     let side = Watch::new(mtm, &other)?;
+    let board = match open() {
+        Err(Fault::Changed) if stale => {
+            if edits.count() != 0
+                || side.count() != 0
+                || target.string() != second
+                || *other.string() != *sentinel
+            {
+                return Err("stale publication changed an editor");
+            }
+            return Ok(());
+        }
+        Ok(board) if !stale => board,
+        _ => return Err("unexpected pasteboard admission"),
+    };
+    let generation = board.changeCount();
+    let plain = ns_string!("public.utf8-plain-text");
+    let items = board.pasteboardItems().ok_or("missing private item")?;
+    if generation < 0 || items.len() != 1 || !items.objectAtIndex(0).types().containsObject(plain) {
+        return Err("expected one private UTF-8 item");
+    }
     if board.changeCount() != generation {
         return Err("private board changed before insertion");
     }
-    if !target.readSelectionFromPasteboard_type(board, plain) {
+    if !target.readSelectionFromPasteboard_type(&board, plain) {
         return Err("receiver refused private plain text");
     }
     if board.changeCount() != generation {
@@ -127,7 +163,7 @@ pub(super) fn verify(
     if side.count() != 0 || *other.string() != *sentinel {
         return Err("other test editor changed");
     }
-    if target.string().to_string() != expected {
+    if target.string().to_string() != crate::FIRST {
         return Err("receiver text mismatch");
     }
     match edits.count() {
