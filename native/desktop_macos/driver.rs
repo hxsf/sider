@@ -1,0 +1,389 @@
+use super::*;
+use cliploom::session::{Recording, Screen, Session};
+use cpui::{
+    App, AppControl, Context, Ui, Window,
+    accesskit::{Action, ActionRequest, NodeId, Role, TreeId},
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+};
+use objc2::{
+    MainThreadMarker,
+    rc::{Retained, autoreleasepool},
+    runtime::ProtocolObject,
+};
+use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting, NSView, NSWindow};
+use objc2_foundation::{NSArray, NSData, ns_string};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(crate) const FIRST: &str = "合成记录一号 🧪\nLine two";
+pub(crate) const SECOND: &str = "合成记录二号 🌿";
+const SEED: &str = "synthetic before consent";
+
+struct Bridge {
+    private: board::Private,
+    signal: RefCell<Option<Sink>>,
+    complete: Cell<bool>,
+}
+
+impl Bridge {
+    fn event(&self, event: NativeEvent) {
+        (self.signal.borrow().as_ref().expect("missing event stream"))(event)
+    }
+    fn publish(&self, text: &str, html: bool) {
+        let item = NSPasteboardItem::new();
+        assert!(item.setData_forType(
+            &NSData::with_bytes(text.as_bytes()),
+            ns_string!("public.utf8-plain-text")
+        ));
+        if html {
+            assert!(item.setData_forType(
+                &NSData::with_bytes(b"<b>synthetic</b>"),
+                ns_string!("public.html")
+            ));
+        }
+        let obj: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+        let board = self.private.pasteboard();
+        board.clearContents();
+        assert!(board.writeObjects(&NSArray::from_slice(&[obj])));
+    }
+
+    fn toggle(&self) {
+        let generation = self
+            .private
+            .generation()
+            .expect("missing private generation");
+        self.event(NativeEvent::Panel(Invocation {
+            target: None,
+            generation: Some(generation),
+        }));
+    }
+}
+
+thread_local! {
+    static START: RefCell<Option<Rc<Bridge>>> = const {RefCell::new(None)};
+}
+
+// A closed host. Only the harness itself can emit the synthetic panel event.
+pub(crate) struct Desktop(Rc<Bridge>);
+impl Host for Desktop {
+    fn start(signal: Sink) -> Result<Self, Fault> {
+        let bridge = START.take().ok_or(Fault::Unavailable)?;
+        bridge.signal.replace(Some(signal));
+        Ok(Self(bridge))
+    }
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        self.0.private.adapter()
+    }
+    fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
+        if key.is_none() || (binding == Binding::Panel && key == Some(Key::V)) {
+            Ok(())
+        } else {
+            Err(Fault::Denied)
+        }
+    }
+    fn tray_available(&self) -> bool {
+        false
+    }
+    fn current_generation(&self) -> Option<u64> {
+        self.0.private.generation()
+    }
+    fn send_available(&self) -> bool {
+        false
+    }
+    fn request_send_access(&mut self) {
+        panic!("unexpected permission prompt")
+    }
+    fn released(&self) -> bool {
+        false
+    }
+    fn restore(&mut self, _: &Target) -> Result<(), Fault> {
+        panic!("unexpected return")
+    }
+    fn focused(&self, _: &Target) -> bool {
+        panic!("unexpected target inspection")
+    }
+    fn focus_permit(&self, _: &Target) -> Permit {
+        panic!("unexpected target permit")
+    }
+    fn send(&mut self, _: &Target, _: u64, _: &Permit) -> Sent {
+        panic!("unexpected dispatch")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Start,
+    Demo,
+    Back,
+    Priming,
+    Closing,
+    First,
+    Second,
+    Open,
+    Select,
+    Copy,
+    Finish,
+}
+
+struct Probe {
+    bridge: Rc<Bridge>,
+    shell: shell::Shell,
+    stage: Phase,
+    window: Option<Retained<NSWindow>>,
+    presented: usize,
+    missed: usize,
+    seed: u64,
+    started: Instant,
+    updates: usize,
+    time_limit: Duration,
+    mtm: MainThreadMarker,
+}
+
+fn button(ctx: &Context, label: &str) -> NodeId {
+    ctx.accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label) && !n.is_disabled())
+        .unwrap_or_else(|| panic!("missing enabled fixture button {label}"))
+        .0
+}
+
+fn click(ctx: &mut Context, label: &str) {
+    let id = button(ctx, label);
+    assert!(ctx.accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: id,
+        data: None,
+    }));
+}
+
+fn check(s: &Session<Desktop>) {
+    assert!(s.has_platform() && s.target_name().is_none() && !s.send_enabled);
+    assert_eq!((s.sent_count, s.send_unknown_count), (0, 0));
+    let iso = cpui::isolation_stats();
+    assert_eq!(
+        (iso.system_reads, iso.system_writes, s.stats().2),
+        (0, 0, 0)
+    );
+}
+
+impl App for Probe {
+    fn private_scope(&self, w: Window) -> u64 {
+        self.shell.private_scope(w)
+    }
+    fn update(&mut self, c: &mut AppControl<'_>) {
+        if self.updates == 0 {
+            let wake = c.waker();
+            let limit = self.time_limit;
+            thread::spawn(move || {
+                thread::sleep(limit);
+                wake.wake();
+            });
+        }
+        self.updates += 1;
+        self.shell.update(c);
+        let s = self
+            .shell
+            .session
+            .as_mut()
+            .expect("native session required");
+        check(s);
+        if self.started.elapsed() >= self.time_limit {
+            eprintln!(
+                "TIMEOUT stage={:?} screen={:?} recording={:?} ready={} anchor={} count={} frames={} updates={} fault={:?}",
+                self.stage,
+                s.screen,
+                s.recording,
+                s.primed(),
+                s.anchor_ready(),
+                s.count(),
+                self.presented,
+                self.updates,
+                s.capture_issue
+            );
+            s.stop();
+            c.quit();
+            return;
+        }
+        if s.quit {
+            assert_eq!(self.stage, Phase::Finish);
+            self.bridge.complete.set(true);
+            return;
+        }
+        if !s.visible && !c.is_window_visible(Window::MAIN) {
+            let w = self.window.as_ref().expect("missing hidden window");
+            assert!(!w.isVisible());
+            match self.stage {
+                Phase::Closing => {
+                    self.bridge.publish(FIRST, true);
+                    self.stage = Phase::First;
+                }
+                Phase::First if s.count() == 1 => {
+                    self.bridge.publish(SECOND, false);
+                    self.stage = Phase::Second;
+                }
+                Phase::Second if s.count() == 2 => {
+                    self.stage = Phase::Open;
+                    self.bridge.toggle();
+                }
+                _ => (),
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let Some(s) = self.shell.session.as_ref() else {
+            panic!("blank layout before session")
+        };
+        assert!(s.visible, "unexpected hidden pass");
+        let handle = ui.window_handle().expect("no appkit handle");
+        let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+            panic!("non-AppKit surface")
+        };
+        // SAFETY: CPUI supplies its own live view on AppKit's main thread.
+        let view: &NSView = unsafe { raw.ns_view.cast().as_ref() };
+        let window = view.window().expect("unattached native view");
+        if let Some(prior) = &self.window {
+            assert!(std::ptr::eq(&**prior, &*window), "window replaced");
+        } else {
+            self.window = Some(window);
+        }
+        self.shell.ui(ui)
+    }
+
+    fn missed_frame(&mut self, window: Window) {
+        assert_eq!(window, Window::MAIN);
+        self.missed += 1;
+    }
+
+    fn presented(&mut self, window: Window, ctx: &mut Context) {
+        assert_eq!(window, Window::MAIN);
+        let native = self.window.as_ref().unwrap();
+        assert!(native.isVisible() && !native.isMiniaturized());
+        self.presented += 1;
+        let s = self.shell.session.as_mut().unwrap();
+        check(s);
+        let stage = self.stage;
+        if matches!(
+            stage,
+            Phase::Start | Phase::Demo | Phase::Back | Phase::Priming
+        ) {
+            assert_eq!(self.bridge.private.generation(), Some(self.seed));
+            assert_eq!(s.stats(), (0, 0, 0));
+        }
+        match stage {
+            Phase::Start => {
+                assert_eq!(s.screen, Screen::Start);
+                assert_eq!(s.recording, Recording::Off);
+                assert_eq!(s.stats(), (0, 0, 0));
+                button(ctx, "开启本次记录");
+                println!(
+                    "FIRST_FRAME start_us={} scale={} key={}",
+                    self.started.elapsed().as_micros(),
+                    native.backingScaleFactor(),
+                    u8::from(native.isKeyWindow())
+                );
+                click(ctx, "试用示例");
+                self.stage = Phase::Demo;
+            }
+            Phase::Demo if s.screen == Screen::Demo => {
+                assert_eq!(s.stats(), (0, 0, 0));
+                click(ctx, "返回首页");
+                self.stage = Phase::Back;
+            }
+            Phase::Back if s.screen == Screen::Start => {
+                assert_eq!(s.stats(), (0, 0, 0));
+                click(ctx, "开启本次记录");
+                self.stage = Phase::Priming;
+            }
+            Phase::Priming if s.primed() && s.anchor_ready() => {
+                assert_eq!((s.stats(), s.count()), ((0, 0, 0), 0));
+                self.stage = Phase::Closing;
+                self.bridge.toggle();
+            }
+            Phase::Open if s.screen == Screen::Cards && s.count() == 2 => {
+                assert!(s.selected_row().is_some_and(|r| r.data.text == SECOND));
+                assert_eq!(s.stats(), (2, 0, 0));
+                click(ctx, "下一条");
+                self.stage = Phase::Select;
+            }
+            Phase::Select
+                if s.selected_row()
+                    .is_some_and(|r| r.data.text == FIRST && r.data.html.is_some()) =>
+            {
+                click(ctx, "复制纯文本");
+                self.stage = Phase::Copy;
+            }
+            Phase::Copy if !s.busy() && s.verified_writes() == 1 => {
+                assert_eq!(s.stats(), (2, 1, 0));
+                let meta = self.bridge.private.adapter().metadata().unwrap();
+                assert!(meta.own && !meta.sensitive && meta.text && !meta.html);
+                assert_eq!(Some(meta.generation), self.bridge.private.generation());
+                receiver::verify(self.mtm, &self.bridge.private, FIRST)
+                    .expect("private receiver failed");
+                println!(
+                    "M0_NATIVE frames={} missed={} controls=0/0 adapter=2/1 verified=1 insertions=1 other=0 dispatched=0",
+                    self.presented, self.missed
+                );
+                self.stage = Phase::Finish;
+                self.bridge.event(NativeEvent::Quit);
+            }
+            _ => return,
+        }
+        s.wake();
+    }
+}
+
+pub(super) fn run() {
+    let started = Instant::now();
+    let mtm = MainThreadMarker::new().expect("requires AppKit main thread");
+    cpui::enable_input_isolation();
+    let bridge = autoreleasepool(|_| {
+        let b = Rc::new(Bridge {
+            private: board::Private::new().expect("unique pasteboard unavailable"),
+            signal: RefCell::new(None),
+            complete: Cell::new(false),
+        });
+        b.publish(SEED, false);
+        b
+    });
+    START.replace(Some(bridge.clone()));
+    let probe = Probe {
+        bridge: bridge.clone(),
+        shell: shell::Shell::new(None, false),
+        stage: Phase::Start,
+        window: None,
+        presented: 0,
+        missed: 0,
+        seed: bridge.private.generation().expect("seed generation"),
+        started,
+        updates: 0,
+        time_limit: Duration::from_secs(8),
+        mtm,
+    };
+    let options = shell::options("Cliploom M0 · Named test")
+        .focused(false)
+        .click_through(true)
+        .always_on_top(false);
+    cpui::run(options, probe).expect("CPUI run failed");
+    bridge.signal.take();
+    let observer = bridge.private.adapter();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Arc::strong_count(&observer) > 2 {
+        assert!(
+            Instant::now() < deadline,
+            "reader or writer still owns board"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(observer);
+    let complete = bridge.complete.get();
+    drop(bridge);
+    assert!(complete, "test interrupted");
+    println!("PASS desktop_macos");
+}

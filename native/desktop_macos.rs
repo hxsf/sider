@@ -1,0 +1,52 @@
+//! Real AppKit window, in-process commands and a fresh, unique pasteboard.
+//! This harness has no general-board fallback, system keystrokes, AX probes,
+//! global key binding or application instance handoff. Never run implicitly.
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(all(target_os = "macos", not(test)))]
+compile_error!("desktop_macos requires Cargo's test-only configuration");
+
+#[cfg(target_os = "macos")]
+use {
+    cliploom::platform::*,
+    driver::{Desktop, FIRST, SECOND},
+    std::sync::Arc,
+};
+
+#[cfg(target_os = "macos")]
+#[path = "platform/macos/board.rs"]
+mod board;
+#[cfg(target_os = "macos")]
+mod brand;
+#[cfg(target_os = "macos")]
+#[path = "desktop_macos/driver.rs"]
+mod driver;
+#[cfg(target_os = "macos")]
+#[path = "platform/macos/ownership.rs"]
+mod ownership;
+#[cfg(target_os = "macos")]
+#[path = "desktop_macos/receiver.rs"]
+mod receiver;
+#[cfg(target_os = "macos")]
+mod shell;
+#[cfg(target_os = "macos")]
+#[allow(
+    unused_imports,
+    reason = "libtest cases do not run in the standalone harness"
+)]
+mod ui;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    use std::env;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() != 1
+        || args[0] != "--named-smoke"
+        || env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() != Ok("named-only")
+    {
+        println!("SKIP desktop_macos (requires named-only and --named-smoke)");
+        return;
+    }
+    driver::run();
+}
