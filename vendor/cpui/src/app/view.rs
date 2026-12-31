@@ -1,4 +1,4 @@
-// Modified for Cliploom M0. See CLIPLOOM.md.
+// Modified for Cliploom. See CLIPLOOM.md.
 //! One window of the app: interface state, the system window and renderer, and event and output
 //! syncing. See `runner` for multiple windows.
 
@@ -705,6 +705,7 @@ impl View {
             self.apply_decorations(&window);
         }
         // Placed before it shows, so as not to show where it was first.
+        let mut move_after_resize = None;
         if let Some((x, y)) = output.window_position.filter(|_| !MOBILE) {
             let position = if let Some(at) = output.physical_move {
                 // A fresh placement supersedes X11's saved location on show.
@@ -713,7 +714,14 @@ impl View {
             } else {
                 screens::position_at(window.available_monitors(), window.primary_monitor(), (x, y))
             };
-            platform::move_window(&window, position, self.shown);
+            // AppKit keeps the lower edge when the content height changes.
+            // winit derives the native origin from the current height, so an
+            // isolated panel must take its final size before that conversion.
+            if cfg!(target_os = "macos") && crate::isolation::enabled() && output.window_size.is_some() {
+                move_after_resize = Some(position);
+            } else {
+                platform::move_window(&window, position, self.shown);
+            }
         }
         let mut resized = false;
         if let Some((w, h)) = output.window_size.filter(|_| !MOBILE) {
@@ -725,6 +733,9 @@ impl View {
             if unreported || resized {
                 self.resized();
             }
+        }
+        if let Some(position) = move_after_resize {
+            platform::move_window(&window, position, self.shown);
         }
         // A failed draw left the old layer contents intact. Keep any placement
         // and sizing above, but never show or focus the window on that basis.
