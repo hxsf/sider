@@ -470,6 +470,9 @@ pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture
         "动作"
     });
     wait_preview(&mut f);
+    if automatic && w >= 1000. && h >= 506. && f.exposed("查看规则") {
+        f.click("动作");
+    }
     f
 }
 

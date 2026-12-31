@@ -1,4 +1,6 @@
 mod read;
+mod review;
+pub(super) mod search;
 mod toolbar;
 use super::library::Page;
 use super::*;
@@ -171,6 +173,7 @@ impl Panel {
         let mut in_search = self.editing || ime;
         let mut filtered = false;
         let original = s.screen;
+        let reviewing = original == Screen::Preview;
         ui.row()
             .w_fill()
             .h(if desktop { 38 } else { 40 })
@@ -215,16 +218,48 @@ impl Panel {
                     .disabled(busy)
                     .response();
                 self.editing = query.focused();
+                if let Some((scope, start, end)) = self.resume_search.take()
+                    && scope == s.scope
+                    && s.screen == Screen::Cards
+                    && !busy
+                    && ui.window_focused()
+                {
+                    let range = if s.query.is_char_boundary(start) && s.query.is_char_boundary(end)
+                    {
+                        start..end
+                    } else {
+                        s.query.len()..s.query.len()
+                    };
+                    ui.focus(&query);
+                    ui.select_text(&query, range);
+                    self.editing = true;
+                }
                 in_search |= self.editing;
                 if query.changed() {
                     self.first = 0;
                     s.apply_filter()
                 }
+                let find = ui.shortcut_pressed(Shortcut::command('f'));
+                // Move to the ordinary search context before the next text
+                // command. Let the input method finish a live composition.
+                if reviewing
+                    && !busy
+                    && (query.changed() || !ime && (find || query.focused() && !ui.input().down))
+                {
+                    let range = ui
+                        .text_selection(&query)
+                        .map(|selection| selection.range())
+                        .unwrap_or_else(|| s.query.len()..s.query.len());
+                    self.resume_search = Some((s.scope, range.start, range.end));
+                    s.cards();
+                    ui.request_repaint();
+                    return;
+                }
                 if !s.demo {
                     self.field_intent(ui, s, &query, ime)
                 }
                 if !s.busy() {
-                    if ui.shortcut_pressed(Shortcut::command('f')) {
+                    if find {
                         ui.focus(&query);
                         in_search = true;
                     } else if query.submitted() && !ime {
@@ -253,9 +288,15 @@ impl Panel {
                         let end = s.query.len();
                         ui.select_text(&query, end..end);
                         s.apply_filter();
+                        self.first = 0;
+                        if reviewing {
+                            self.resume_search = Some((s.scope, end, end));
+                            s.cards();
+                            ui.request_repaint();
+                            return;
+                        }
                         ui.focus(&query);
                         in_search = true;
-                        self.first = 0;
                     }
                 }
                 if desktop {
@@ -519,6 +560,13 @@ impl Panel {
                                 cw,
                                 on,
                                 i + 1,
+                                if on && reviewing && cw >= 210. && repeat == 1 {
+                                    s.preview()
+                                        .filter(|p| p.ready())
+                                        .and_then(|p| review::badge(s, p))
+                                } else {
+                                    None
+                                },
                                 CardInfo {
                                     slot: i - self.first,
                                     demo: s.demo,
@@ -540,6 +588,9 @@ impl Panel {
                 .pointer()
                 .is_some_and(|(x, y)| strip.rect().contains(x, y));
             if let Some(id) = starred {
+                if reviewing {
+                    s.cards();
+                }
                 s.toggle_favorite(id);
                 ui.clear_focus();
                 ui.request_repaint();
@@ -574,7 +625,11 @@ impl Panel {
         if self.library.is_some() || s.screen != original {
             return;
         }
-        let enabled = s.selected.ready().is_some() && !s.busy();
+        let enabled = s.selected.ready().is_some()
+            && !s.busy()
+            && (!reviewing
+                || s.preview()
+                    .is_some_and(|p| p.ready() && Some(p.view) == s.selected.ready()));
         ui.row()
             .w_fill()
             .h(if desktop { 37 } else { 40 })
@@ -621,6 +676,9 @@ impl Panel {
                     .response();
                     keyboard &= !preview.focused();
                     if preview.clicked() {
+                        if reviewing {
+                            s.cards();
+                        }
                         s.open_preview();
                         return;
                     }
@@ -666,11 +724,15 @@ impl Panel {
             } else if ui.key_pressed(Key::Right) {
                 s.move_selection(1)
             } else if ui.key_pressed(Key::Space) && enabled {
+                if reviewing {
+                    s.cards();
+                }
                 s.open_preview()
             } else if enabled && !s.picture_selected() && Self::actions_shortcut(ui) {
                 self.open_actions(ui, s, None);
             } else if ui.key_pressed(Key::Enter)
                 && enabled
+                && (!reviewing || self.presented_action == s.selected.ready())
                 && !s.picture_selected()
                 && s.target_available()
                 && s.anchor_ready()
@@ -852,7 +914,11 @@ impl Panel {
                 ui.text(name).truncate().font_bold().text_size(16);
                 if w >= 1210. {
                     ui.row().w(12);
-                    ui.text("纯文本").text_size(14).text_color(MUTED);
+                    if let Some(p) = s.preview().filter(|p| p.automatic) {
+                        chip(ui, &review::effect(s, p), TEAL, PALE);
+                    } else {
+                        ui.text("纯文本").text_size(14).text_color(MUTED);
+                    }
                 }
             });
         } else {
@@ -1256,7 +1322,8 @@ impl Panel {
                     }
                     return;
                 }
-                let desktop = w >= 1000. && s.screen == Screen::Cards && !s.in_archive();
+                let overlay = w >= 1000. && ui.window_size().1 >= 506. && self.wants_rule_shelf(s);
+                let desktop = overlay || w >= 1000. && s.screen == Screen::Cards && !s.in_archive();
                 let archive = s.in_archive() && s.screen == Screen::Cards && w >= 860.;
                 let plain_only = s.selected_row().is_some_and(|row| {
                     row.protected || row.data.html.is_some() || !row.applied.is_empty()
@@ -1265,7 +1332,8 @@ impl Panel {
                     && !self.in_actions(s)
                     && w >= 850.
                     && ui.window_size().1 >= 440.;
-                let document = self.in_actions(s) && w >= 880. && ui.window_size().1 >= 400.;
+                let document =
+                    !overlay && self.in_actions(s) && w >= 880. && ui.window_size().1 >= 400.;
                 let copy = ui
                     .button(if archive {
                         "仅复制"
@@ -1360,7 +1428,9 @@ impl Panel {
                     } else if document {
                         format!("粘贴至 {}", display_name(&application_label(app), 10))
                     } else if desktop {
-                        if plain_only {
+                        if processed {
+                            "粘贴处理结果   Enter".to_owned()
+                        } else if plain_only {
                             "粘贴文本   Enter".to_owned()
                         } else {
                             "粘贴原文   Enter".to_owned()
@@ -1821,6 +1891,7 @@ pub(super) fn application_label(original: &str) -> String {
         "notepad.exe" | "Notepad.exe" => "记事本",
         "explorer.exe" => "文件资源管理器",
         "SnippingTool.exe" | "ScreenClippingHost.exe" => "截图",
+        "powershell.exe" | "PowerShell.exe" | "pwsh.exe" => "PowerShell",
         _ => raw
             .strip_suffix(".exe")
             .or_else(|| raw.strip_suffix(".EXE"))
@@ -1875,8 +1946,15 @@ fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color, width: f32) 
                 "截图" => Color::hex(0xc25c39),
                 "备忘录" => Color::hex(0x9b6c14),
                 "设计稿" => Color::hex(0x7b52b6),
-                "终端" | "Terminal" => Color::hex(0x33445e),
-                _ => tint,
+                "终端" | "Terminal" | "PowerShell" => Color::hex(0x33445e),
+                // A source has the same badge across all of its content types.
+                _ => {
+                    let palette = [0x3d6d8b, 0x7263a4, 0x865f4b, 0x367971, 0x9f4e67, 0x485f87];
+                    let id = caption
+                        .bytes()
+                        .fold(0usize, |acc, b| (acc * 31 + b as usize) % palette.len());
+                    Color::hex(palette[id])
+                }
             };
             monogram(ui, &caption, bg);
             let inferred = matches!(row.origin, Origin::Inferred(_));
@@ -2010,6 +2088,7 @@ fn card(
     width: f32,
     on: bool,
     index: usize,
+    badge: Option<String>,
     info: CardInfo,
 ) -> CardHit {
     let CardInfo {
@@ -2193,13 +2272,27 @@ fn card(
                             } else {
                                 label.into()
                             };
-                            ui.text(label)
-                                .w_fill()
-                                .truncate()
-                                .text_size(14)
-                                .font_medium()
-                                .text_color(MUTED)
-                                .tooltip(info);
+                            if let Some(note) = badge {
+                                ui.text(label)
+                                    .text_size(14)
+                                    .font_medium()
+                                    .text_color(MUTED)
+                                    .tooltip(info);
+                                ui.text(&note)
+                                    .w_fill()
+                                    .truncate()
+                                    .text_size(12)
+                                    .text_color(TEAL)
+                                    .font_medium();
+                            } else {
+                                ui.text(label)
+                                    .w_fill()
+                                    .truncate()
+                                    .text_size(14)
+                                    .font_medium()
+                                    .text_color(MUTED)
+                                    .tooltip(info);
+                            }
                             if repeat > 1 {
                                 ui.text(format!("×{repeat}")).text_color(TEAL).text_size(12);
                             }

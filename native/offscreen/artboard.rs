@@ -17,6 +17,10 @@ fn offer(f: &mut Fixture, name: &str, data: Payload) {
 }
 
 fn shelf(w: f32, h: f32, target: bool) -> Fixture {
+    shelf_state(w, h, target, false)
+}
+
+fn shelf_state(w: f32, h: f32, target: bool, rule: bool) -> Fixture {
     let mut f = Fixture::new_library(w, h);
     f.click("在本机保留历史");
     f.wait(|s| s.primed() && !s.is_saving());
@@ -25,6 +29,42 @@ fn shelf(w: f32, h: f32, target: bool) -> Fixture {
     if target {
         f.shell.session.as_mut().unwrap().set_send(true);
         f.wait(Session::primed);
+    }
+    if rule {
+        let s = f.shell.session.as_mut().unwrap();
+        s.show_settings();
+        use cliploom::rules::{Hook, Sample, Spec, book::Change};
+        let spec = Spec {
+            name: "Chrome 至 Obsidian 净化链接".into(),
+            hook: Hook::Paste,
+            stop: true,
+            ..Spec::default()
+        };
+        s.change_rule(Change::Draft { id: None, spec }).unwrap();
+        f.wait(|s| !s.updating_rules() && !s.is_saving());
+        let request = f
+            .shell
+            .session
+            .as_mut()
+            .unwrap()
+            .simulate_rule(
+                Change::Publish(1),
+                &Sample {
+                    text: ORIGINAL.into(),
+                    source: "Chrome".into(),
+                    target: "Obsidian".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+        f.shell
+            .session
+            .as_mut()
+            .unwrap()
+            .publish_rule(request)
+            .unwrap();
+        f.wait(|s| !s.updating_rules() && !s.is_saving() && s.primed());
     }
     f.toggle();
     offer(&mut f, "设计稿", Payload::plain("#006D60"));
@@ -48,11 +88,7 @@ fn shelf(w: f32, h: f32, target: bool) -> Fixture {
         Payload::plain("出发前的清单\n备份照片和工作文档\n导出常用快捷键\n整理设备安装笔记"),
     );
     offer(&mut f, "截图", super::pictures::landscape(440, 216));
-    offer(
-        &mut f,
-        "Chrome",
-        Payload::plain("https://example.com/guide?id=42&utm_source=newsletter#install"),
-    );
+    offer(&mut f, "Chrome", Payload::plain(ORIGINAL));
     let generation = f.board.0.lock().unwrap().generation;
     (f.signal)(NativeEvent::Panel(Invocation {
         generation: Some(generation),
@@ -232,4 +268,220 @@ fn u01_keeps_the_control_groups_and_five_card_columns_at_the_design_size() {
     assert_eq!(pixel(362, 33), 0x153c38);
     assert_eq!(pixel(1070, 296), 0x006d60);
     assert_eq!(f.state().stats(), (5, 0, 0));
+}
+
+const ORIGINAL: &str = "https://example.com/guide?id=42&utm_source=newsletter#install";
+const CLEAN: &str = "https://example.com/guide?id=42#install";
+
+pub(super) fn review(w: f32, h: f32, scale: f32) -> Fixture {
+    let mut f = shelf_state(w, 324., true, true);
+    f.click("预览粘贴规则");
+    f.surface = Offscreen::new_transparent(w, h, scale)
+        .unwrap()
+        .with_buffers(3);
+    f.ctx.input.pointer = None;
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    f.frame();
+    f.button("查看规则");
+    assert!(f.exposed("将移除 1 个跟踪参数"));
+    f
+}
+
+fn skip(f: &mut Fixture) {
+    f.ctx
+        .input
+        .push_shortcut(Shortcut::new(InputKey::Enter).shift());
+    f.frame();
+}
+
+#[test]
+fn the_review_strip_never_writes_on_bypass_or_reuses_a_submission_between_states() {
+    let mut f = review(1312., 519., 1.);
+    let processed = f.button("复制结果");
+    let before = f.state().selected.ready();
+    skip(&mut f);
+    assert_eq!(f.state().output_text(), Some(ORIGINAL));
+    assert_ne!(f.state().selected.ready(), before);
+    assert!(!f.action(processed, Action::Click));
+    let old = f.button("复制纯文本");
+    f.click("恢复处理");
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    assert!(!f.action(old, Action::Click));
+    assert_eq!(f.state().stats(), (5, 0, 0));
+    f.click("复制结果");
+    f.wait(|s| !s.visible && s.verified_writes() == 1);
+    assert_eq!(f.state().sent_count, 0);
+    assert_eq!(f.board.0.lock().unwrap().data.text, CLEAN);
+}
+
+#[test]
+fn bypass_is_local_to_one_card_and_details_expire_the_target() {
+    let mut f = review(1312., 519., 1.);
+    f.click("跳过处理");
+    assert_eq!(f.state().output_text(), Some(ORIGINAL));
+    f.key(InputKey::Right);
+    assert_eq!(f.state().screen, Screen::Cards);
+    assert!(f.state().preview().is_none());
+    f.key(InputKey::Left);
+    f.click("预览粘贴规则");
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    let stale = f.button("复制结果");
+    f.click("查看规则");
+    assert_eq!(f.state().screen, Screen::Settings);
+    assert!(f.state().preview().is_none() && !f.state().target_available());
+    assert!(!f.action(stale, Action::Click));
+    assert_eq!(f.state().stats(), (5, 0, 0));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn transparent_rule_strip_does_not_shift_the_shelf_or_leave_a_square_backdrop() {
+    for scale in [1., 2.] {
+        let mut f = review(1312., 519., scale);
+        for skip in [false, true] {
+            if skip {
+                f.click("跳过处理");
+            }
+            f.frame();
+            let image = f.surface.snapshot();
+            let unit = scale as usize;
+            let alpha =
+                |x: usize, y: usize| image.pixels[unit * (y * image.width as usize + x)] >> 24;
+            assert_eq!(
+                [
+                    alpha(24, 80),
+                    alpha(1294, 80),
+                    alpha(753, 186),
+                    alpha(1, 196)
+                ],
+                [0; 4]
+            );
+            assert_eq!([alpha(710, 80), alpha(511, 318)], [255; 2]);
+            let id = f.button("资料库");
+            let tree = f.ctx.accessibility();
+            let rect = tree
+                .nodes
+                .iter()
+                .find(|(key, _)| *key == id)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            assert!((rect.y0 - 209.).abs() < 4., "toolbar drifted: {rect:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "export the two active rule shelf states"]
+fn export_rule_shelf() {
+    let dest = std::env::var_os("CLIPLOOM_PASTE_STRIP").unwrap();
+    let d = Path::new(&dest);
+    std::fs::create_dir(d).unwrap();
+    let mut f = review(1312., 519., 1.);
+    for (name, bypass) in [("u11", false), ("u24", true)] {
+        if bypass {
+            f.click("跳过处理");
+        }
+        f.ctx.input.pointer = None;
+        f.frame();
+        let image = f.surface.snapshot();
+        let rgba: Vec<u8> = image
+            .pixels
+            .iter()
+            .flat_map(|px| {
+                let [a, r, g, b] = px.to_be_bytes();
+                let channel = |v: u8| {
+                    if a == 0 {
+                        0
+                    } else {
+                        ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8
+                    }
+                };
+                [channel(r), channel(g), channel(b), a]
+            })
+            .collect();
+        let bitmap = cpui::Bitmap::from_rgba(image.width, image.height, rgba).unwrap();
+        let png = cpui::ClipboardImage::from_bitmap(&bitmap).unwrap();
+        std::fs::write(d.join(format!("{name}.png")), png.png()).unwrap();
+    }
+}
+
+#[test]
+fn a_focused_rule_button_cannot_turn_enter_into_paste_and_search_retires_its_output() {
+    let mut f = review(1312., 519., 1.);
+    let old = f.button("复制结果");
+    assert!(f.action(f.button("跳过处理"), Action::Focus));
+    f.frame();
+    f.key(InputKey::Enter);
+    f.frame();
+    assert_eq!(f.state().output_text(), Some(ORIGINAL));
+    assert!(!f.action(old, Action::Click));
+    assert!(!f.state().busy());
+    assert!(f.action(f.button("恢复处理"), Action::Focus));
+    f.frame();
+    f.key(InputKey::Space);
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    f.ctx.input.text.push_str("清单");
+    f.frame();
+    f.wait(|s| !s.searching() && s.matching().len() == 1);
+    assert_eq!(f.state().screen, Screen::Cards);
+    assert!(f.state().preview().is_none() && f.state().selected.entry().is_none());
+    assert_eq!(f.state().stats(), (5, 0, 0));
+}
+
+#[test]
+fn opening_the_action_editor_from_the_shelf_preserves_the_verified_rule_input() {
+    let mut f = review(1312., 519., 1.);
+    let active = f.state().selected.ready();
+    let stale = f.button("跳过处理");
+    f.ctx.input.push_shortcut(Shortcut::command('k'));
+    f.frame();
+    f.button("套用模板");
+    assert_eq!(f.state().selected.ready(), active);
+    assert!(!f.action(stale, Action::Click));
+    assert_eq!(f.state().output_text(), Some(CLEAN));
+    assert_eq!(f.state().stats(), (5, 0, 0));
+}
+
+#[test]
+fn search_from_a_rule_preview_preserves_focus_and_enter_only_selects() {
+    for method in ["typing", "shortcut", "click"] {
+        let mut f = review(1312., 519., 1.);
+        let first = f.button("复制结果");
+        let field = |f: &Fixture| f.control(Role::TextInput, "搜索文字或来源");
+        match method {
+            "shortcut" => {
+                f.ctx.input.push_shortcut(Shortcut::command('f'));
+                f.frame();
+            }
+            "click" => {
+                f.press(field(&f));
+                f.release();
+            }
+            _ => (),
+        }
+        f.ctx.input.text.push_str("VS");
+        f.frame();
+        f.wait(|s| !s.searching() && s.matching().len() == 1);
+        assert_eq!(f.state().screen, Screen::Cards);
+        assert!(!f.action(first, Action::Click));
+        assert_eq!(
+            f.ctx.accessibility().focus,
+            field(&f),
+            "{method} lost search after VS"
+        );
+        f.key(InputKey::Space);
+        assert_eq!(f.state().screen, Screen::Cards);
+        f.ctx.input.text.push_str("Code");
+        f.frame();
+        f.wait(|s| !s.searching());
+        assert_eq!(f.state().query, "VS Code");
+        assert_eq!(f.state().matching().len(), 1);
+        assert!(f.state().selected.ready().is_none());
+        f.key(InputKey::Enter);
+        assert_eq!(f.state().selected.entry(), Some(f.state().matching()[0]));
+        assert_eq!(f.state().screen, Screen::Cards);
+        assert_eq!(f.state().stats(), (5, 0, 0));
+    }
 }

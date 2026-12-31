@@ -36,6 +36,16 @@ impl Panel {
                 132 => (section, title, "此设备的配置"),
                 133 => (section, title, "已发布版本"),
                 135 => (section, title, "保存中"),
+                141 => (section, "冲突示例", "只读"),
+                140 => (
+                    section,
+                    if self.workflows {
+                        "工作流详情"
+                    } else {
+                        "规则详情"
+                    },
+                    "只读   /   资料库",
+                ),
                 144..=230 => (section, title, "编辑草稿"),
                 134 => (section, title, "确认变更"),
                 _ => (section, "模拟运行", "规则联测"),

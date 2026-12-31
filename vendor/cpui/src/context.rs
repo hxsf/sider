@@ -1148,6 +1148,10 @@ impl Context {
         }
     }
 
+    pub(crate) fn system_dark(&self) -> bool {
+        self.system_dark
+    }
+
     pub(crate) fn pending_escape(&self) -> bool {
         self.window_focused && self.input.preedit.is_empty()
             && self.input.keys.contains(&Key::Escape) && !self.key_claimed(Key::Escape)

@@ -55,6 +55,7 @@ fn main() {
         [arg] if arg == "--named-smoke" => Some(driver::Mode::Smoke),
         [arg] if arg == "--named-flow" => Some(driver::Mode::Flow),
         [arg] if arg == "--named-placement" => Some(driver::Mode::Placement),
+        [arg] if arg == "--named-rule-shelf" => Some(driver::Mode::RuleShelf),
         [arg] if arg == "--named-missed" => Some(driver::Mode::Missed),
         [arg] if arg == "--named-first" => Some(driver::Mode::First),
         [arg] if arg == "--named-quick" => Some(driver::Mode::Quick),

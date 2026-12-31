@@ -27,12 +27,15 @@ mod flow;
 mod missed;
 #[path = "placement.rs"]
 mod placement;
+#[path = "rule_shelf.rs"]
+mod rule_shelf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mode {
     Smoke,
     Flow,
     Placement,
+    RuleShelf,
     Missed,
     First,
     Quick,
@@ -45,6 +48,7 @@ const SEED: &str = "synthetic before consent";
 
 struct Bridge {
     private: board::Private,
+    synthetic_target: bool,
     signal: RefCell<Option<Sink>>,
     complete: Cell<bool>,
 }
@@ -96,7 +100,11 @@ impl Host for Desktop {
         Ok(Self(bridge))
     }
     fn clipboard(&self) -> Arc<dyn Clipboard> {
-        self.0.private.adapter()
+        if self.0.synthetic_target {
+            rule_shelf::read_only(&self.0.private)
+        } else {
+            self.0.private.adapter()
+        }
     }
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
         if key.is_none() || (binding == Binding::Panel && key == Some(Key::DEFAULT_PANEL)) {
@@ -112,7 +120,9 @@ impl Host for Desktop {
         self.0.private.generation()
     }
     fn send_available(&self) -> bool {
-        false
+        // The opt-in review fixture can hold a synthetic target. There is
+        // still no route to an OS window, keyboard or writable adapter.
+        self.0.synthetic_target
     }
     fn request_send_access(&mut self) {
         panic!("unexpected permission prompt")
@@ -149,6 +159,8 @@ enum Phase {
     Copy,
     Flow,
     Placement,
+    RuleSetup,
+    RuleShelf,
     Bench,
     Finish,
 }
@@ -168,6 +180,7 @@ struct Probe {
     bench: Option<baseline::Baseline>,
     flow: Option<flow::Flow>,
     placement: Option<placement::Placement>,
+    rule: Option<rule_shelf::Review>,
     fault: Option<missed::Missed>,
 }
 
@@ -198,8 +211,13 @@ fn click(ctx: &mut Context, label: &str) -> NodeId {
     id
 }
 
-fn check(s: &Session<Desktop>) {
-    assert!(s.has_platform() && s.target_name().is_none() && !s.send_enabled);
+fn check(s: &Session<Desktop>, synthetic_target: bool) {
+    if synthetic_target {
+        assert!(s.has_platform() && s.target_name().is_none_or(|t| t == rule_shelf::TARGET));
+        assert_eq!((s.stats().1, s.verified_writes()), (0, 0));
+    } else {
+        assert!(s.has_platform() && s.target_name().is_none() && !s.send_enabled);
+    }
     assert_eq!((s.sent_count, s.send_unknown_count), (0, 0));
     let iso = cpui::isolation_stats();
     assert_eq!(
@@ -223,8 +241,13 @@ impl App for Probe {
             .session
             .as_mut()
             .expect("native session required");
-        check(s);
+        check(s, self.bridge.synthetic_target);
         if self.started.elapsed() >= self.time_limit {
+            if let Some(rule) = &self.rule
+                && !s.quit
+            {
+                rule.timeout(self.missed);
+            }
             if let Some(placement) = &self.placement
                 && !s.quit
             {
@@ -268,12 +291,18 @@ impl App for Probe {
             assert!(!w.isVisible());
             match self.stage {
                 Phase::Closing => {
-                    if self.placement.is_some() {
+                    if self.rule.is_some() {
+                        self.bridge.publish(rule_shelf::LINK, false);
+                    } else if self.placement.is_some() {
                         self.bridge.publish(placement::LINK, false);
                     } else {
                         self.bridge.publish(FIRST, true);
                     }
                     self.stage = Phase::First;
+                }
+                Phase::First if s.count() == 1 && self.rule.is_some() => {
+                    self.stage = Phase::RuleShelf;
+                    self.rule.as_mut().unwrap().open(&self.bridge);
                 }
                 Phase::First if s.count() == 1 && self.placement.is_some() => {
                     self.stage = Phase::Placement;
@@ -329,6 +358,9 @@ impl App for Probe {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if let Some(rule) = &mut self.rule {
+            rule.layout(ui);
+        }
         if let Some(placement) = &mut self.placement {
             placement.layout = ui.window_size();
         }
@@ -381,7 +413,7 @@ impl App for Probe {
         );
         self.presented += 1;
         let s = self.shell.session.as_mut().unwrap();
-        check(s);
+        check(s, self.bridge.synthetic_target);
         if let Some(fault) = &mut self.fault {
             assert_eq!(self.bridge.private.generation(), Some(self.seed));
             if fault.shown(ctx, s) {
@@ -410,7 +442,7 @@ impl App for Probe {
                     native.backingScaleFactor(),
                     u8::from(native.isKeyWindow())
                 );
-                if self.bench.is_some() || self.placement.is_some() {
+                if self.bench.is_some() || self.placement.is_some() || self.rule.is_some() {
                     click(ctx, "开启本次记录");
                     self.stage = Phase::Priming;
                 } else {
@@ -438,8 +470,35 @@ impl App for Probe {
             }
             Phase::Priming if s.primed() && s.anchor_ready() => {
                 assert_eq!((s.stats(), s.count()), ((0, 0, 0), 0));
+                if let Some(rule) = &mut self.rule {
+                    rule.prepare(s);
+                    self.stage = Phase::RuleSetup;
+                } else {
+                    self.stage = Phase::Closing;
+                    self.bridge.toggle();
+                }
+            }
+            Phase::RuleSetup => {
+                if !self.rule.as_mut().unwrap().prepared(s) {
+                    return;
+                }
+                assert_eq!(self.bridge.private.generation(), Some(self.seed));
+                assert_eq!((s.stats(), s.count()), ((0, 0, 0), 0));
                 self.stage = Phase::Closing;
                 self.bridge.toggle();
+            }
+            Phase::RuleShelf => {
+                if self
+                    .rule
+                    .as_mut()
+                    .unwrap()
+                    .shown(native, ctx, s, &self.bridge)
+                {
+                    assert_eq!(self.missed, 0);
+                    self.stage = Phase::Finish;
+                    self.bridge.event(NativeEvent::Quit);
+                }
+                return;
             }
             Phase::Bench => {
                 if self
@@ -494,6 +553,7 @@ pub(super) fn run(mode: Mode) {
     let bridge = autoreleasepool(|_| {
         let b = Rc::new(Bridge {
             private: board::Private::new().expect("unique pasteboard unavailable"),
+            synthetic_target: mode == Mode::RuleShelf,
             signal: RefCell::new(None),
             complete: Cell::new(false),
         });
@@ -514,11 +574,13 @@ pub(super) fn run(mode: Mode) {
         time_limit: Duration::from_secs(match mode {
             Mode::Round => 840,
             Mode::Quick => 55,
+            Mode::RuleShelf => 22,
             _ => 12,
         }),
         bench: baseline::Baseline::new(mode),
         flow: (mode == Mode::Flow).then(flow::Flow::default),
         placement: (mode == Mode::Placement).then(placement::Placement::default),
+        rule: (mode == Mode::RuleShelf).then(rule_shelf::Review::default),
         fault: (mode == Mode::Missed).then(missed::Missed::default),
         mtm,
     };

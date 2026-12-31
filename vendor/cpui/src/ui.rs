@@ -365,6 +365,13 @@ impl<'a> Ui<'a> {
         self.ctx.theme
     }
 
+    /// The system's application appearance, independent of a fixed palette
+    /// or a scoped [`Ui::with_theme`]. Offscreen hosts can set this with
+    /// [`Context::set_system_dark`](crate::Context::set_system_dark).
+    pub fn system_dark(&self) -> bool {
+        self.ctx.system_dark()
+    }
+
     /// Builds and paints what `f` adds with `theme`, while the rest of the window keeps the app's
     /// theme, which does not change. Derived from [`Ui::theme`], it follows appearance changes
     /// and theme transitions.

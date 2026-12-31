@@ -120,6 +120,7 @@ fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     Shelf,
+    RuleShelf,
     Setup,
     Preferences,
     Preview,
@@ -135,6 +136,8 @@ impl Surface {
         let available = (work_w - 32.).max(360.);
         let (width, height) = match self {
             Self::Shelf => (available, if available <= 745. { 360. } else { 324. }),
+            Self::RuleShelf if available >= 1000. && work_h >= 530. => (available, 519.),
+            Self::RuleShelf => (available.min(1146.), 586.),
             Self::Setup => (available.min(1044.), 610.),
             Self::Preferences => (available.min(1112.), 598.),
             Self::Preview => (available.min(1026.), 519.),
@@ -153,16 +156,23 @@ pub struct Panel {
     last: Option<Screen>,
     screens: Vec<cpui::Monitor>,
     layout: Option<Surface>,
+    expanding_shelf: bool,
     recorder: Option<recorder::Recorder>,
     archive: archive::Archive,
     focused: bool,
     focus_keep: bool,
+    // Carry only caret offsets between the expanded rule strip and the
+    // regular shelf. Both editors are backed by this same session query.
+    resume_search: Option<(u64, usize, usize)>,
     editing: bool,
     preedit: bool,
     field: Option<(u64, usize, usize)>,
     first: usize,
     digits: cards::Digits,
     scroll: cards::DeckScroll,
+    search_state: cards::search::Shelf,
+    #[cfg(test)]
+    pub(crate) search_mode: bool,
     pictures: pictures::Visible,
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
@@ -207,6 +217,8 @@ impl Panel {
             3
         } else if s.screen == Screen::Preview && s.rich_output() {
             4
+        } else if self.wants_rule_shelf(s) {
+            5
         } else if self.in_actions(s) {
             2
         } else {
@@ -353,6 +365,8 @@ impl Panel {
             Surface::Conflict
         } else if s.screen == Screen::ConfirmReplace {
             Surface::ConfirmReplace
+        } else if self.wants_rule_shelf(s) {
+            Surface::RuleShelf
         } else if self.in_actions(s) {
             Surface::Actions
         } else if self.managing_rules(s)
@@ -401,13 +415,17 @@ impl Panel {
             let r = m.work_area;
             let (w, h) = layout.size(r.w, r.h);
             let (ww, wh) = ui.window_size();
+            self.expanding_shelf =
+                layout == Surface::RuleShelf && w >= 1000. && h >= 506. && wh < 506.;
             if (w - ww).abs() >= 1. || (h - wh).abs() >= 1. {
                 ui.set_window_size(w, h)
             }
             ui.set_window_position_on_monitor(
                 m,
                 (r.x + (r.w - w) / 2.).round(),
-                (r.y + if layout == Surface::Shelf {
+                (r.y + if layout == Surface::Shelf
+                    || layout == Surface::RuleShelf && w >= 1000. && h >= 506.
+                {
                     r.h - h - 12.
                 } else {
                     (r.h - h) / 2.
@@ -563,12 +581,19 @@ impl Panel {
         // Read the exact chord before the activation guard removes modified
         // Enter. A mixed batch must never turn a bypass into a submission.
         let bypass = !editor && !filling && actions && self.bypass_shortcut(ui, s);
+        let (w, h) = ui.window_size();
+        let reviewing = self.wants_rule_shelf(s)
+            && !editor
+            && sheet.is_none()
+            && !filling
+            && w >= 1000.
+            && h >= 506.;
         let cards = matches!(screen, Screen::Cards | Screen::Demo)
             && !archive
             && !editor
             && sheet.is_none()
             && !first_example;
-        self.digits.observe(ui, cards);
+        self.digits.observe(ui, cards || reviewing);
         if self.template_tag() != 41 {
             activation::guard(ui);
         }
@@ -598,7 +623,64 @@ impl Panel {
             s.wake();
             return;
         }
-        let (w, h) = ui.window_size();
+        // While AppKit is resizing from 324pt, keep the existing card strip
+        // in place. Do not flash the compact action editor or accept a click
+        // on the old geometry.
+        if self.wants_rule_shelf(s) && self.expanding_shelf && w >= 1000. && (h - 324.).abs() < 1. {
+            ui.column()
+                .fill()
+                .bg(WASH)
+                .border(1, WHITE)
+                .rounded(WINDOW_RADIUS)
+                .overflow_hidden()
+                .disabled(true)
+                .children(|ui| self.desktop_shelf(ui, s, w, true));
+            self.presented_action = None;
+            ui.request_repaint();
+            return;
+        }
+        if reviewing {
+            ui.key("active-rule-shelf", |ui| {
+                self.rule_shelf(ui, s, w, ime, bypass)
+            });
+            if !self.wants_rule_shelf(s)
+                || s.screen != screen
+                || !s.visible
+                || s.in_archive()
+                || self.library.is_some()
+                || self.composing(s)
+            {
+                ui.request_repaint();
+                s.wake();
+            }
+            return;
+        }
+        let dark = crate::shell::dark_shelf(ui);
+        #[cfg(test)]
+        let dark = dark || self.search_mode;
+        if dark
+            && cards
+            && screen == Screen::Cards
+            && !s.demo
+            && s.target_name().is_none()
+            && w >= 746.
+            && !s.library_blocked()
+            && !filling
+            && !templates
+            && !rules
+        {
+            ui.key("dark-shelf", |ui| self.search_shelf(ui, s, w, ime));
+            if !s.visible
+                || s.screen != screen
+                || s.in_archive()
+                || self.library.is_some()
+                || self.composing(s)
+            {
+                ui.request_repaint();
+                s.wake();
+            }
+            return;
+        }
         let short = h < 352.;
         let shelf = cards && w >= 1000.;
         let management = (rules || templates && matches!(self.template_tag(), 40 | 41))
@@ -691,20 +773,7 @@ impl Panel {
                     Screen::Cards if archive => ui.key(("archive", archive_tag), |ui| {
                         self.draw_archive(ui, s, w, ime)
                     }),
-                    Screen::Demo | Screen::Cards if shelf => {
-                        let mut style = ui.theme();
-                        style.control_height = 37.;
-                        style.font_size = 15.;
-                        style.radius = 10.;
-                        ui.with_theme(style, |ui| {
-                            ui.column()
-                                .fill()
-                                .px(20)
-                                .pt(13)
-                                .pb(9)
-                                .children(|ui| self.deck(ui, s, w, ime));
-                        });
-                    }
+                    Screen::Demo | Screen::Cards if shelf => self.desktop_shelf(ui, s, w, ime),
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
                     Screen::Preview if s.picture_selected() => self.picture_preview(ui, s, w, ime),
                     Screen::Preview if actions => {

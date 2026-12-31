@@ -221,6 +221,9 @@ pub(super) fn index(
 
 fn description(ui: &mut Ui<'_>, r: &Record, spec: &Spec, paused: bool) {
     let live = r.published();
+    // The live status belongs to the published name, even if its draft
+    // has already been renamed. Draft actions below still name the draft.
+    let title = &live.unwrap_or(spec).name;
     let (status, color) = match live.map(|v| v.hook) {
         None => ("草稿", MUTED),
         Some(Hook::Flow) => ("供引用", TEAL),
@@ -231,22 +234,22 @@ fn description(ui: &mut Ui<'_>, r: &Record, spec: &Spec, paused: bool) {
     };
     ui.column().w_fill().gap(4).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(&spec.name)
+            ui.text(title)
                 .w_fill()
                 .truncate()
                 .font_semibold()
-                .tooltip(&spec.name);
+                .tooltip(title);
             ui.text(status)
                 .text_color(color)
                 .font_medium()
                 .text_size(13);
         });
         let info = if let (Some(active), Some(current)) = (r.active, live) {
-            if r.draft.is_some() {
+            if let Some(draft) = &r.draft {
                 format!(
-                    "草稿待发布 · 当前 v{active} {} · {}",
-                    current.name,
-                    current.hook.label()
+                    "当前 v{active} · {}   /   草稿待发布 · {}",
+                    current.hook.label(),
+                    draft.name
                 )
             } else {
                 format!("v{active} · {}", details(current))
@@ -373,6 +376,25 @@ fn row(
                 if r.active.is_some() && tool(ui, "查看版本", name, I::Clock, busy) {
                     *next = Event::Open(Page::Versions(r.id));
                 }
+                if let (Some(revision), Some(current)) = (r.active, r.published()) {
+                    let button = ui
+                        .button("查看详情")
+                        .small()
+                        .ghost()
+                        .icon(I::Eye)
+                        .aria_label(format!("查看详情 · {}", current.name))
+                        .tooltip(format!("查看已发布版本 v{revision} · {}", current.name))
+                        .disabled(busy);
+                    if (if w >= 820. || narrow {
+                        button
+                    } else {
+                        button.icon_only()
+                    })
+                    .clicked()
+                    {
+                        *next = Event::Open(Page::Published(Pin { id: r.id, revision }, false));
+                    }
+                }
                 if tool(ui, "删除规则", name, I::Trash, busy) {
                     *next = Event::Open(Page::Confirm(Confirm::Delete(r.id)));
                 }
@@ -481,6 +503,17 @@ pub(super) fn versions(ui: &mut Ui<'_>, s: &State, id: u64, busy: bool, w: f32) 
                                 .text_color(MUTED);
                         });
                         let current = r.active == Some(revision);
+                        let button = ui
+                            .button("查看详情")
+                            .small()
+                            .ghost()
+                            .icon(I::Eye)
+                            .aria_label(format!("查看 v{revision} 详情"))
+                            .tooltip(format!("只读查看 v{revision}"))
+                            .disabled(busy);
+                        if (if w < 600. { button.icon_only() } else { button }).clicked() {
+                            event = Event::Open(Page::Published(Pin { id, revision }, true));
+                        }
                         if ui
                             .button(if current {
                                 "联测当前版"

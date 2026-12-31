@@ -11,6 +11,7 @@ use cliploom::rules::{
 
 mod lab;
 mod list;
+mod published;
 
 use lab::Lab;
 
@@ -27,6 +28,8 @@ enum Page {
     Index,
     Edit(Box<Editor>, Option<Reuse>),
     Versions(u64),
+    Published(Pin, bool),
+    StopExample(Pin, bool),
     Confirm(Confirm),
     Simulate(Box<Lab>),
 }
@@ -97,6 +100,8 @@ impl Panel {
             Some(m) => match &m.page {
                 Page::Index => 132,
                 Page::Versions(_) => 133,
+                Page::Published(..) => 140,
+                Page::StopExample(..) => 141,
                 Page::Confirm(_) => 134,
                 Page::Simulate(lab) => lab.tag(),
                 Page::Edit(editor, _) => 144 + editor.tag(),
@@ -130,6 +135,10 @@ impl Panel {
                 m.notice = None;
                 if matches!(m.page, Page::Index) {
                     self.rules = None;
+                } else if let Page::StopExample(pin, from_versions) = m.page {
+                    m.page = Page::Published(pin, from_versions);
+                } else if let Page::Published(pin, true) = m.page {
+                    m.page = Page::Versions(pin.id);
                 } else {
                     m.page = Page::Index;
                 }
@@ -161,6 +170,11 @@ impl Panel {
             Event::Open(next) => {
                 s.discard_simulation();
                 m.notice = None;
+                if let Page::Published(pin, _) = &next
+                    && let Some(spec) = s.rules().pinned(*pin)
+                {
+                    self.workflows = spec.hook == Hook::Flow;
+                }
                 m.page = next;
             }
             Event::Change(change, request, notice) if !ime => {
@@ -267,6 +281,10 @@ impl Manager {
                 list::index(ui, s, w, busy, self.notice, filter)
             }
             Page::Versions(id) => list::versions(ui, s, *id, busy, w),
+            Page::Published(pin, from_versions) => {
+                published::detail(ui, s, *pin, *from_versions, busy, w)
+            }
+            Page::StopExample(pin, _) => published::example(ui, s, *pin, w),
             Page::Confirm(action) => list::confirm(ui, s, *action, busy),
             Page::Edit(editor, _) => match editor.draw(ui, s, w, ime) {
                 EditEvent::Stay => Event::Stay,

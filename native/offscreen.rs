@@ -867,6 +867,7 @@ mod recorder;
 mod reuse;
 mod review;
 mod rule_editor;
+mod search;
 mod templates;
 
 mod rules;

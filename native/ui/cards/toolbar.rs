@@ -172,6 +172,9 @@ impl Panel {
             {
                 ui.clear_focus();
                 self.editing = false;
+                if s.screen == Screen::Preview {
+                    s.cards();
+                }
                 s.open_archive();
                 ui.request_repaint();
                 return (false, false);
@@ -277,6 +280,9 @@ impl Panel {
             trigger.focused() || shown.is_some()
         });
         if let Some(next) = next {
+            if s.screen == Screen::Preview && !matches!(next, More::Quit | More::Hide) {
+                s.cards();
+            }
             match next {
                 More::New => self.begin_compose(ui, s, false),
                 More::Group => self.open_library(ui, s, Page::Entry),

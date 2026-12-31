@@ -6,6 +6,12 @@ use crate::{
 use cliploom::{instance::Instance, session::Session};
 use cpui::{App, AppControl, Options, Ui, Window};
 
+/// Only the Windows shelf follows the system's application appearance.
+/// Keep the shared theme fixed for all other panels and their popups.
+pub(crate) fn dark_shelf(ui: &Ui<'_>) -> bool {
+    cfg!(windows) && ui.system_dark()
+}
+
 pub(crate) fn options(title: &str) -> Options {
     Options::new(title)
         // CPUI draws these windows synchronously on creation, before
@@ -211,6 +217,37 @@ impl App for Shell {
             true
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shelf_appearance_tracks_the_system_without_changing_the_shared_palette() {
+    struct Probe(bool);
+    impl App for Probe {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            assert!(!ui.theme().is_dark());
+            assert_eq!(ui.system_dark(), self.0);
+            assert_eq!(dark_shelf(ui), cfg!(windows) && self.0);
+            ui.with_theme(cpui::Theme::dark(), |ui| {
+                assert!(ui.theme().is_dark());
+                assert_eq!(ui.system_dark(), self.0);
+                assert_eq!(dark_shelf(ui), cfg!(windows) && self.0);
+            });
+        }
+    }
+
+    cpui::enable_input_isolation();
+    let options = options("Synthetic appearance");
+    let mut ctx = cpui::Context::new(options.themes.0);
+    ctx.set_themes(options.themes.0, options.themes.1);
+    let mut surface = cpui::Offscreen::new(80., 36., 1.).unwrap();
+    for dark in [false, true, false] {
+        ctx.set_system_dark(dark);
+        assert!(ctx.frame(&mut surface, &mut Probe(dark)).drawn);
+    }
+    ctx.set_system_dark(true);
+    ctx.reset_private_state();
+    assert!(ctx.frame(&mut surface, &mut Probe(true)).drawn);
 }
 
 // The bin's test-only Desktop is an in-memory fixture. Exercise the real
