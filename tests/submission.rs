@@ -960,3 +960,56 @@ fn direct_only_skips_the_write_for_a_proven_unchanged_payload() {
         assert_eq!(s.sends, [sent]);
     }
 }
+
+#[test]
+fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_missing() {
+    use cliploom::rules::{
+        Hook, Op, Pin, Sample, Spec, Step, book::Change, conditions::Conditions,
+    };
+    for missing in [false, true] {
+        let mut r = Rig::open("stale history");
+        r.app.show_settings();
+        let text = "https://example.com/?id=9&utm_source=sample#section";
+        let mut spec = Spec {
+            hook: Hook::Paste,
+            conditions: Conditions::default(),
+            ..Spec::default()
+        };
+        if missing {
+            spec.steps
+                .push(Step::new(Op::Template(Pin { id: 0, revision: 1 })));
+        }
+        r.app.change_rule(Change::Draft { id: None, spec }).unwrap();
+        let request = r
+            .app
+            .simulate_rule(
+                Change::Publish(1),
+                &Sample {
+                    text: text.into(),
+                    answers: vec![vec![Some("test only".into())]],
+                    ..Sample::default()
+                },
+            )
+            .unwrap();
+        r.wait(|app| app.simulation().is_some_and(|rep| rep.positive));
+        r.app.publish_rule(request).unwrap();
+        r.wait(Session::primed);
+        r.app.dismiss();
+        r.host.publish(text);
+        r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        r.settled();
+        let state = r.host.state();
+        assert_eq!(state.restores, 0);
+        if missing {
+            assert!(state.writes.is_empty() && state.sends.is_empty());
+            assert_eq!(state.text, text);
+            assert_eq!(r.app.sent_count, 0);
+        } else {
+            assert_eq!(state.text, "https://example.com/?id=9#section");
+            assert_eq!(
+                (state.writes.len(), state.sends.len(), r.app.sent_count),
+                (1, 1, 1)
+            );
+        }
+    }
+}

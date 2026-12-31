@@ -95,6 +95,8 @@ pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 pub enum WriteMode {
     User,
     ReplaceOld,
+    /// A separately enabled, single after-save update, with stronger source checks.
+    Rule,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Written {

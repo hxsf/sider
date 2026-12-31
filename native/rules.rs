@@ -1,0 +1,135 @@
+//! Declarative local rules. Persistent definitions contain no sample values,
+//! clipboard events, live targets, or per-invocation template answers.
+pub mod book;
+pub mod conditions;
+pub(crate) mod execute;
+pub(crate) mod live;
+pub mod plan;
+use crate::transform::Action;
+use conditions::{Conditions, Field, MatchMode, Test};
+pub use live::Processed;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum Hook {
+    Copy,
+    Paste,
+    Flow,
+    Block,
+}
+impl Hook {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "复制时整理",
+            Self::Paste => "粘贴前处理",
+            Self::Flow => "可复用流程",
+            Self::Block => "禁止保存",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum Route {
+    History,
+    System,
+    Both,
+}
+impl Route {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => "仅历史",
+            Self::System => "仅剪贴板",
+            Self::Both => "两处",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub id: u64,
+    pub revision: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum Op {
+    Transform(Action),
+    Template(Pin),
+    Workflow(Pin),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub enabled: bool,
+    pub op: Op,
+    pub route: Route,
+}
+impl Step {
+    pub fn new(op: Op) -> Self {
+        Self {
+            enabled: true,
+            op,
+            route: Route::History,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub name: String,
+    pub hook: Hook,
+    pub conditions: Conditions,
+    pub steps: Vec<Step>,
+    pub stop: bool,
+}
+impl Default for Spec {
+    fn default() -> Self {
+        Self {
+            name: "整理网页链接".into(),
+            hook: Hook::Copy,
+            conditions: Conditions {
+                mode: MatchMode::All,
+                tests: vec![Test {
+                    field: Field::Kind,
+                    value: "link".into(),
+                    not: false,
+                }],
+            },
+            steps: vec![Step::new(Op::Transform(Action::CleanLink))],
+            stop: false,
+        }
+    }
+}
+
+/// Editable inputs for a single isolated simulation. No serde implementation.
+#[derive(Clone, Default)]
+pub struct Sample {
+    pub text: String,
+    pub html: Option<String>,
+    pub source: String,
+    pub target: String,
+    pub answers: Vec<Vec<Option<String>>>,
+}
+
+#[derive(Clone)]
+pub struct Missing {
+    pub slot: usize,
+    pub name: String,
+    pub fields: Vec<crate::template::pattern::Field>,
+    pub pin: Pin,
+}
+
+pub struct Report {
+    pub request: u64,
+    pub positive: bool,
+    pub summary: String,
+    pub trace: Vec<String>,
+    pub history: Option<String>,
+    pub system: Option<String>,
+    pub output: Option<String>,
+    pub missing: Option<Missing>,
+}
+
+pub(crate) struct Simulation {
+    pub env: execute::Environment,
+    pub selected: Pin,
+    pub request: u64,
+    pub sample: Sample,
+}

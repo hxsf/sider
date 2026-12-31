@@ -20,12 +20,15 @@ pub(super) struct Local {
     // Only the last outstanding policy transition may rearm the watcher.
     control: Option<u64>,
     pub(super) template_change: Option<u64>,
+    pub(super) rule_change: Option<u64>,
+    pub(super) activating: bool,
+    pub(super) ended_rules: bool,
     enabling: Option<u64>,
     reload_on_unlock: bool,
     favorites: bool,
     group: Option<String>,
     repeats: HashMap<u64, usize>,
-    capture: Option<u64>,
+    pub(super) capture: Option<u64>,
     next_expiry: Option<Instant>,
 }
 
@@ -49,6 +52,9 @@ impl<H: Host> Session<H> {
         session.connect_storage(None, wake);
         Ok(session)
     }
+    pub fn temporary_rules_ended(&self) -> bool {
+        self.local.ended_rules
+    }
     pub fn library_available(&self) -> bool {
         self.local.worker.is_some()
     }
@@ -56,13 +62,13 @@ impl<H: Host> Session<H> {
         self.local.mode == Mode::Opening
     }
     pub(super) fn can_monitor(&self) -> bool {
-        self.local.control.is_none() && !self.storage_busy()
+        self.local.control.is_none() && !self.local.activating && !self.storage_busy()
     }
     pub fn is_saved(&self) -> bool {
         self.local.mode == Mode::Saved
     }
     pub fn is_saving(&self) -> bool {
-        self.local.worker.as_ref().is_some_and(Library::pending)
+        self.checking_manual() || self.local.worker.as_ref().is_some_and(Library::pending)
     }
     pub fn library_blocked(&self) -> bool {
         matches!(self.local.mode, Mode::Failed(_))
@@ -184,6 +190,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
         let controls = matches!(&cmd, Command::Edit(Edit::Configure(..)));
+        let rule_change = matches!(&cmd, Command::Edit(Edit::Rules { .. }));
         let template_change = matches!(&cmd, Command::Edit(Edit::Template(..)));
         let Some(lib) = self.local.worker.as_mut() else {
             return;
@@ -192,6 +199,9 @@ impl<H: Host> Session<H> {
             Ok(number) => {
                 if barrier {
                     self.local.floor = number;
+                }
+                if rule_change {
+                    self.local.rule_change = Some(number);
                 }
                 if template_change {
                     self.local.template_change = Some(number);
@@ -205,7 +215,9 @@ impl<H: Host> Session<H> {
     }
     fn fail_library(&mut self, error: Error) {
         self.local.mode = Mode::Failed(error);
+        self.local.activating = false;
         self.templates = Default::default();
+        self.automation = Default::default();
         self.local.control = None;
         self.retire_feedback();
         self.invalidate();
@@ -242,22 +254,29 @@ impl<H: Host> Session<H> {
         if self.recording == Recording::Off && self.is_saved() {
             self.history = History::default();
             self.templates = Default::default();
+            self.automation = Default::default();
             self.local.mode = Mode::Temporary;
             self.reset_filter();
         }
     }
     pub(super) fn clear_capture_marker(&mut self) {
+        self.cancel_rewrite();
         self.local.capture = None;
     }
-    pub(super) fn persist_capture(&mut self, generation: u64, snap: Snapshot) {
+    pub(super) fn persist_capture(
+        &mut self,
+        generation: u64,
+        snap: Snapshot,
+        applied: Vec<crate::rules::Pin>,
+    ) {
         let Ok(lease) = self.monitored_lease() else {
             return;
         };
-        self.local.capture = Some(generation);
         self.enqueue(
             Command::Edit(Edit::Capture {
                 data: snap.data,
                 origin: snap.origin,
+                applied,
                 protected: snap.protected,
                 generation,
                 lease,
@@ -266,7 +285,18 @@ impl<H: Host> Session<H> {
         );
     }
     pub(super) fn storage_lock(&mut self) {
+        if self.local.mode == Mode::Temporary && !self.rules().entries.is_empty() {
+            // An ephemeral exclusion must never silently disappear while
+            // recording continues. A new session requires explicit consent.
+            self.local.ended_rules = true;
+            self.recording = Recording::Off;
+            self.send_enabled = false;
+            if let Some(h) = self.host.as_mut() {
+                h.set_send_enabled(false)
+            }
+        }
         self.templates = Default::default();
+        self.automation = Default::default();
         self.local.capture = None;
         self.local.control = None;
         self.local.reload_on_unlock = self.is_saved() || self.library_loading();
@@ -294,6 +324,11 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn receive_storage(&mut self, reply: Reply) {
         // Even a reply superseded by a control barrier settles the gate.
+        let rule_ack = self.local.rule_change == Some(reply.number);
+        let resume_rules = rule_ack && std::mem::take(&mut self.local.activating);
+        if rule_ack {
+            self.local.rule_change = None;
+        }
         if self.local.template_change == Some(reply.number) {
             self.local.template_change = None;
         }
@@ -328,15 +363,19 @@ impl<H: Host> Session<H> {
                     history,
                     settings,
                     templates,
+                    rules,
                 },
                 interrupted,
             )) => {
                 self.templates = templates;
+                self.automation = Default::default();
+                self.automation.book = rules;
                 self.local.control = None;
                 self.retire_feedback();
                 self.invalidate();
                 self.reset_filter();
                 let initial_enable = self.local.enabling.take();
+                self.local.ended_rules = false;
                 self.local.mode = Mode::Saved;
                 self.local.next_expiry = Some(Instant::now() + Duration::from_secs(60));
                 self.history = history;
@@ -385,7 +424,7 @@ impl<H: Host> Session<H> {
                 };
                 self.wake();
             }
-            Ok(Response::Committed(history, effect, templates)) => {
+            Ok(Response::Committed(history, effect, templates, rules)) => {
                 if effect == Effect::Control && self.local.control == Some(reply.number) {
                     self.local.control = None;
                     if self.recording == Recording::On {
@@ -397,6 +436,7 @@ impl<H: Host> Session<H> {
                     return;
                 }
                 self.history = history;
+                self.automation.book = rules;
                 self.templates = templates;
                 if let Effect::SavedCopy { request } = effect {
                     self.copy_saved(request);
@@ -406,6 +446,7 @@ impl<H: Host> Session<H> {
                     && self.recording == Recording::On
                 {
                     self.latest = Some((generation, id));
+                    self.dispatch_rewrite(generation);
                 }
                 if let Effect::Changed = effect {
                     self.refresh_existing();
@@ -413,6 +454,9 @@ impl<H: Host> Session<H> {
                 self.reconcile_history();
                 self.wake();
             }
+        }
+        if resume_rules && self.recording == Recording::On && self.can_monitor() {
+            self.resume_monitor();
         }
     }
 

@@ -21,6 +21,13 @@ impl<H: Host> Session<H> {
         &self.date
     }
     pub fn template_choices(&self) -> Vec<Arc<Definition>> {
+        if self.screen == Screen::Preview
+            && let Some(missing) = self.preview().and_then(|p| p.missing.as_ref())
+        {
+            return crate::rules::plan::definition(missing.pin, &self.templates)
+                .into_iter()
+                .collect();
+        }
         let mut items = template::builtins();
         if !self.demo && !self.locked && !self.updating_templates() {
             items.extend(self.templates.current());
@@ -39,6 +46,13 @@ impl<H: Host> Session<H> {
         {
             return Err("请在设置中等待当前操作完成");
         }
+        if change
+            .delete_id()
+            .is_some_and(|id| self.rules().uses_template(id))
+        {
+            return Err("有规则草稿或已发布版本正在引用此模板，请先移除引用");
+        }
+        self.discard_simulation();
         let mut candidate = self.templates.clone();
         candidate.apply(change.clone())?;
         self.release_target();
@@ -70,6 +84,32 @@ impl<H: Host> Session<H> {
         }
         if !self.can_transform() || self.demo || self.mask_reset_required || self.storage_busy() {
             return Err("请先打开有效的预览");
+        }
+        let required = self
+            .actions
+            .filling_rule
+            .clone()
+            .or_else(|| self.preview()?.missing.clone());
+        if let Some(missing) = required {
+            if missing.pin.id != id
+                || missing.pin.revision != revision
+                || values.len() != missing.fields.len()
+                || values.iter().flatten().any(|v| v.len() > 4096)
+            {
+                self.cancel_template();
+                return Err("这一步的模板字段已变化，请重新填写");
+            }
+            let auto = self
+                .actions
+                .auto
+                .as_mut()
+                .ok_or("原目标已变化，请重新呼出")?;
+            auto.input.answers.resize_with(missing.slot + 1, Vec::new);
+            auto.input.answers[missing.slot] = values.to_vec();
+            self.actions.trying = true;
+            self.actions.filling_rule = Some(missing);
+            self.rebuild_preview(false);
+            return Ok(());
         }
         if !self.trying_template() {
             if self.preview().is_none_or(|p| !p.ready() || p.bypass) {
@@ -126,28 +166,45 @@ impl<H: Host> Session<H> {
             return;
         }
         self.actions.trying = false;
-        self.actions.plan.pop();
+        if let Some(m) = self.actions.filling_rule.take() {
+            if let Some(auto) = self.actions.auto.as_mut() {
+                auto.input.answers.truncate(m.slot)
+            }
+        } else {
+            self.actions.plan.pop();
+        }
         self.rebuild_preview(false);
+    }
+    pub fn next_rule_field(&self) -> bool {
+        self.actions.filling_rule.as_ref().is_some_and(|active| {
+            self.preview().is_some_and(|p| {
+                !p.pending && p.missing.as_ref().is_some_and(|m| m.slot > active.slot)
+            })
+        })
     }
     pub fn confirm_template(&mut self) -> Result<(), &'static str> {
         if !self.actions.trying
             || !self.can_transform()
-            || self.preview().is_none_or(|p| !p.ready())
+            || (self.preview().is_none_or(|p| !p.ready()) && !self.next_rule_field())
         {
             return Err("请先填写完整并核对结果");
         }
-        let d = self
-            .actions
-            .plan
-            .last()
-            .and_then(|s| s.template.as_ref())
-            .map(|f| &f.definition)
-            .ok_or("请重新选择模板")?;
-        if self.updating_templates() || d.id != 0 && self.templates.latest(d.id).as_ref() != Some(d)
-        {
-            self.cancel_template();
-            return Err("模板已变化，请重新选择");
+        if self.actions.filling_rule.is_none() {
+            let d = self
+                .actions
+                .plan
+                .last()
+                .and_then(|s| s.template.as_ref())
+                .map(|f| &f.definition)
+                .ok_or("请重新选择模板")?;
+            if self.updating_templates()
+                || d.id != 0 && self.templates.latest(d.id).as_ref() != Some(d)
+            {
+                self.cancel_template();
+                return Err("模板已变化，请重新选择");
+            }
         }
+        self.actions.filling_rule = None;
         self.actions.trying = false;
         let next = self.serial();
         self.selected.select(self.selected.entry());

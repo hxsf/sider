@@ -4,6 +4,8 @@ mod actions;
 mod compose;
 pub use compose::EDIT_LIMIT;
 mod library;
+mod live;
+mod rules;
 mod templates;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
 use library::Local;
@@ -102,6 +104,8 @@ pub struct Session<H: Host> {
     draft: compose::Draft,
     templates: crate::template::catalog::Catalog,
     date: String,
+    automation: rules::Automation,
+    live: live::Live,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -181,6 +185,8 @@ impl<H: Host> Session<H> {
             draft: compose::Draft::default(),
             templates: Default::default(),
             date: crate::template::local_date(),
+            automation: Default::default(),
+            live: Default::default(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -530,6 +536,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
@@ -603,6 +610,9 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn dismiss(&mut self) {
+        if self.visible && !self.quit && !self.locked {
+            self.take_over_board(None);
+        }
         let cancelled_wait = self.cancel_panel_wait();
         self.reset_view();
         self.needs_reset = true;
@@ -640,6 +650,7 @@ impl<H: Host> Session<H> {
         }
         self.workers.configure(None);
         self.templates = Default::default();
+        self.automation = Default::default();
         self.close_storage();
         self.operation = None;
         self.history.clear();
@@ -676,6 +687,8 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.stop_active_rules();
+        self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
@@ -728,6 +741,9 @@ impl<H: Host> Session<H> {
         self.retire_feedback();
         self.invalidate();
         self.recording = state;
+        if state == Recording::On {
+            self.local.ended_rules = false;
+        }
         if state != Recording::Paused {
             self.epoch().acknowledge_pause();
         }
@@ -820,6 +836,7 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn open(&mut self, inv: Invocation) {
+        self.take_over_board(inv.generation);
         if self.quit || self.locked || self.busy() && !self.stalled() {
             return;
         }
@@ -1038,6 +1055,7 @@ impl<H: Host> Session<H> {
         )
     }
     pub fn apply_filter(&mut self) {
+        self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
@@ -1173,11 +1191,17 @@ impl<H: Host> Session<H> {
         {
             return Err(Fault::Busy);
         }
-        if self.demo || self.recording == Recording::Off || intent == Intent::Direct {
+        if self.demo
+            || self.recording == Recording::Off
+            || matches!(intent, Intent::Direct | Intent::Rewrite)
+        {
             return Err(Fault::Denied);
         }
         if self.selected.ready() != Some(view) {
             return Err(Fault::Expired);
+        }
+        if intent == Intent::Paste && (self.paste_review_required() || self.updating_rules()) {
+            return Err(Fault::Denied);
         }
         let generation = if intent == Intent::Replace {
             if self.screen != Screen::ConfirmReplace || !self.can_replace() {
@@ -1266,6 +1290,7 @@ impl<H: Host> Session<H> {
         Ok(())
     }
     fn enhance(&mut self, inv: Invocation) -> Result<(), Fault> {
+        self.take_over_board(inv.generation);
         if self.direct_key.is_none()
             || self.visible
             || self.recording != Recording::On
@@ -1443,8 +1468,12 @@ impl<H: Host> Session<H> {
                         self.resolve(Verified::Failed(Fault::Unavailable));
                         return;
                     };
-                    let read =
-                        ReadCommand::Direct(op.ticket.id, generation, self.policy.clone(), permit);
+                    let load = if self.has_paste_rules() {
+                        ReadCommand::DirectInput
+                    } else {
+                        ReadCommand::Direct
+                    };
+                    let read = load(op.ticket.id, generation, self.policy.clone(), permit);
                     match self.workers.read(read) {
                         Ok(()) => self.operation.as_mut().unwrap().step = Step::Read,
                         Err(e) => self.resolve(Verified::Failed(e)),
@@ -1486,15 +1515,7 @@ impl<H: Host> Session<H> {
             }
             Ok(Observation::Captured(g, snap)) => {
                 self.capture_issue = None;
-                if self.is_saved() {
-                    self.persist_capture(g, snap);
-                    return;
-                }
-                match self.history.insert(snap.data, snap.origin, snap.protected) {
-                    Ok(id) => self.latest = Some((g, id)),
-                    Err(e) => self.capture_issue = Some(e),
-                }
-                self.reconcile_history();
+                self.observed_copy(g, snap);
             }
             Ok(Observation::Skipped(_, Fault::Expired) | Observation::Unchanged) => (),
             Ok(Observation::Skipped(_, e)) | Err(e) => {
@@ -1610,7 +1631,11 @@ impl<H: Host> Session<H> {
                     self.message = Some(e.message())
                 }
             },
+            Message::Processed(reply) => self.accept_processed(*reply),
+            Message::DirectInput(id, snap) => self.direct_rules(id, snap),
+            Message::Wrote(id, status) if self.handles_rewrite(id) => self.rewrite_finished(status),
             Message::Preview(reply) => self.receive_preview(*reply),
+            Message::Simulation(report) => self.receive_simulation(report),
             Message::Results(token, ids) if self.filter == Some(token) => {
                 self.matches = ids.into_iter().filter(|i| self.ids.contains(i)).collect();
                 self.filter = None;
@@ -1828,6 +1853,7 @@ pub fn examples() -> Vec<Arc<Entry>> {
             created_ms: now_ms().saturating_sub((i * i * 33_000) as u64),
             favorite: false,
             group: None,
+            applied: vec![],
         })
     })
     .collect()

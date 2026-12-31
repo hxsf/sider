@@ -1,0 +1,614 @@
+//! A local dry run. Its sample, any invocation answers and the reviewed
+//! output never originate in a history row and never enter the rule book.
+use super::*;
+use crate::ui::cards::prefix;
+use cliploom::rules::{Missing, Report, Sample};
+use zeroize::Zeroize;
+
+pub(super) const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";
+
+pub(super) struct Lab {
+    change: Change,
+    name: String,
+    hook: Hook,
+    version: u64,
+    disabled: bool,
+    current: bool,
+    sample: Sample,
+    missing: Option<Missing>,
+    field_tag: u64,
+    request: Option<u64>,
+    received: Option<u64>,
+    presented: Option<u64>,
+    error: Option<&'static str>,
+    outputs: bool,
+    show_report: bool,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.clear_answers();
+        self.sample.text.zeroize();
+        self.sample.source.zeroize();
+        self.sample.target.zeroize();
+        if let Some(html) = &mut self.sample.html {
+            html.zeroize();
+        }
+    }
+}
+
+impl Lab {
+    pub(super) fn new(r: &Record, spec: &Spec, change: Change) -> Self {
+        let version = match change {
+            Change::Publish(_) => r.versions.len() as u64 + 1,
+            Change::Activate(pin) => pin.revision,
+            _ => r.active.unwrap_or_default(),
+        };
+        Self {
+            current: r.active == Some(version) && matches!(change, Change::Activate(_)),
+            change,
+            name: spec.name.clone(),
+            hook: spec.hook,
+            version,
+            disabled: !r.enabled,
+            sample: Sample {
+                text: LINK.into(),
+                ..Sample::default()
+            },
+            missing: None,
+            field_tag: 137,
+            request: None,
+            received: None,
+            presented: None,
+            error: None,
+            outputs: false,
+            show_report: false,
+        }
+    }
+
+    pub(super) fn tag(&self) -> u64 {
+        if self.filling() { self.field_tag } else { 136 }
+    }
+    pub(super) fn filling(&self) -> bool {
+        self.missing.is_some()
+    }
+    fn clear_answers(&mut self) {
+        for answer in self.sample.answers.iter_mut().flatten().flatten() {
+            answer.zeroize();
+        }
+        self.sample.answers.clear();
+    }
+    pub(super) fn reset_fields(&mut self) {
+        self.clear_answers();
+        self.missing = None;
+        self.request = None;
+        self.received = None;
+        self.presented = None;
+        self.error = None;
+        self.show_report = false;
+    }
+
+    fn action(&self) -> (&'static str, &'static str) {
+        match self.change {
+            Change::Publish(_) if self.hook == Hook::Flow => {
+                ("发布流程", "已发布流程，原有引用保持不变")
+            }
+            Change::Publish(_) => ("发布并启用", "已发布并启用"),
+            Change::Activate(_) if self.disabled => ("确认切换", "已切换版本，仍保持停用"),
+            Change::Activate(_) => ("确认切换", "已切换版本，其他规则的引用保持不变"),
+            _ => ("确认启用", "已启用规则"),
+        }
+    }
+
+    fn status(&self, s: &State) -> &'static str {
+        if self.filling() {
+            "实填值仅用于本次联测"
+        } else if self.current {
+            if self.disabled {
+                "只读试算，仍保持停用"
+            } else {
+                "只读试算，当前版本保持不变"
+            }
+        } else if matches!(self.change, Change::Activate(_)) && self.disabled {
+            "切换版本后仍保持停用"
+        } else if self.hook == Hook::Flow {
+            "独立试算，仅引用时运行"
+        } else if self.hook == Hook::Block {
+            "暂停普通规则时保护仍生效"
+        } else if s.rules().paused {
+            "按恢复后的顺序联测，保留暂停状态"
+        } else if self.hook == Hook::Copy && !s.writeback_enabled() {
+            "未开启回写，剪贴板输出仅供模拟"
+        } else {
+            "联测不写历史或剪贴板，不发按键"
+        }
+    }
+
+    fn report<'a>(&self, s: &'a State) -> Option<&'a Report> {
+        s.simulation().filter(|r| self.request == Some(r.request))
+    }
+
+    // Never derive answers for a new invocation from the prior field name.
+    fn receive(&mut self, s: &State, narrow: bool) {
+        let Some(report) = self.report(s) else { return };
+        if self.received == self.request {
+            return;
+        }
+        self.received = self.request;
+        self.outputs = false;
+        self.show_report = narrow && report.missing.is_none();
+        if let Some(need) = &report.missing {
+            if need.slot >= 128 || need.fields.len() > 12 {
+                self.error = Some("模板调用次数或字段数超出上限");
+                return;
+            }
+            self.sample.answers.resize_with(need.slot + 1, Vec::new);
+            self.sample.answers[need.slot].resize(need.fields.len(), None);
+            self.field_tag = if self.field_tag == 137 { 138 } else { 137 };
+            self.missing = Some(need.clone());
+        } else {
+            self.missing = None;
+        }
+    }
+
+    fn invalidate(&mut self, s: &mut State) {
+        s.discard_simulation();
+        self.request = None;
+        self.received = None;
+        self.presented = None;
+        self.error = None;
+        if self.missing.is_none() {
+            self.clear_answers();
+        }
+    }
+
+    fn run(&mut self, s: &mut State) {
+        self.presented = None;
+        self.received = None;
+        self.request = None;
+        self.error = None;
+        s.discard_simulation();
+        if self.sample.text.is_empty() || self.sample.text.len() > 64 * 1024 {
+            self.error = Some("请输入样本文字，最多 64 KiB");
+        } else if self.sample.source.len() > 256 || self.sample.target.len() > 256 {
+            self.error = Some("来源和目标各限 256 字节");
+        } else if self
+            .sample
+            .answers
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|v| v.len() > 4096)
+        {
+            self.error = Some("每个模板字段最多 4 KiB");
+        } else {
+            match s.simulate_rule(self.change.clone(), &self.sample) {
+                Ok(request) => self.request = Some(request),
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, busy: bool) -> Event {
+        let narrow = w < 640.;
+        let short = ui.window_size().1 < 352.;
+        let tag = self.tag();
+        self.receive(s, narrow);
+        if tag != self.tag() {
+            // The new invocation must start in a fresh private scope. Input
+            // intended for the previous slot must not reach a new field.
+            ui.request_repaint();
+            return Event::Stay;
+        }
+        let mut back = false;
+        ui.row()
+            .w_fill()
+            .h(34)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                back = icon_btn(
+                    ui,
+                    I::ArrowLeft,
+                    if self.filling() {
+                        "返回联测样本"
+                    } else {
+                        "返回规则列表"
+                    },
+                );
+                ui.text("隔离联测").font_semibold().text_size(17);
+                ui.text(format!("{} · v{}", self.name, self.version))
+                    .truncate()
+                    .w_fill();
+                if !narrow {
+                    chip(ui, self.hook.label(), TEAL, PALE);
+                } else if ui
+                    .button(if self.show_report { "样本" } else { "报告" })
+                    .small()
+                    .outline()
+                    .disabled(busy || self.request.is_none())
+                    .clicked()
+                {
+                    self.show_report = !self.show_report;
+                }
+            });
+        if back {
+            return Event::Back;
+        }
+
+        let mut changed = false;
+        ui.row().fill().gap(10).children(|ui| {
+            if !narrow || !self.show_report {
+                let inputs = ui
+                    .scroll()
+                    .h_fill()
+                    .p(if short { 8 } else { 12 })
+                    .gap(7)
+                    .bg(WHITE)
+                    .rounded(12)
+                    .border(1, STROKE);
+                let inputs = if narrow {
+                    inputs.w_fill()
+                } else {
+                    inputs.w((w * 0.40).clamp(306., 420.))
+                };
+                inputs.children(|ui| {
+                    changed = if let Some(need) = &self.missing {
+                        fields(ui, need, &mut self.sample.answers[need.slot], busy)
+                    } else {
+                        self.inputs(ui, short, busy)
+                    };
+                });
+                if changed {
+                    self.invalidate(s);
+                    ui.request_repaint();
+                }
+            }
+            if !narrow || self.show_report {
+                let report = self.report(s);
+                let margin = if short {
+                    20.
+                } else if w >= 850. {
+                    36.
+                } else {
+                    24.
+                };
+                let width = if narrow {
+                    w - margin
+                } else {
+                    w - margin - 10. - (w * 0.40).clamp(306., 420.)
+                };
+                ui.column().w(width).h_fill().gap(6).children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .h(32)
+                        .gap(6)
+                        .items_center()
+                        .children(|ui| {
+                            for (label, output) in [("执行轨迹", false), ("输出对照", true)]
+                            {
+                                let b = ui.button(label).small().disabled(busy || report.is_none());
+                                if (if output == self.outputs {
+                                    b.primary()
+                                } else {
+                                    b.outline()
+                                })
+                                .clicked()
+                                {
+                                    self.outputs = output;
+                                }
+                            }
+                            ui.spacer();
+                            if let Some(r) = report {
+                                let (label, color) = if r.positive {
+                                    ("联测通过", TEAL)
+                                } else if r.missing.is_some() {
+                                    ("待补填", WARN)
+                                } else {
+                                    ("未通过", WARN)
+                                };
+                                ui.text(label).font_medium().text_color(color);
+                            }
+                        });
+                    ui.key((self.request, self.outputs), |ui| {
+                        ui.scroll()
+                            .fill()
+                            .bg(WHITE)
+                            .rounded(12)
+                            .border(1, STROKE)
+                            .p(10)
+                            .gap(7)
+                            .children(|ui| {
+                                if let Some(report) = report {
+                                    render_report(ui, report, self.outputs, self.current);
+                                } else if self.request.is_some() {
+                                    hint(ui, "正在试算…");
+                                } else {
+                                    ui.text("核对命中顺序与每一步的结果").font_medium().w_fill();
+                                    ui.text("来源和目标留空表示未知。普通规则只在明确命中时执行。")
+                                        .w_fill()
+                                        .text_color(MUTED);
+                                    if self.hook == Hook::Block {
+                                        ui.text(
+                                            "无法判定时仍会阻止保存，发布前需有明确命中的样本。",
+                                        )
+                                        .w_fill()
+                                        .text_color(WARN);
+                                    }
+                                    ui.text("联测不会读取系统剪贴板、保存样本或发送粘贴按键。")
+                                        .w_fill()
+                                        .text_color(MUTED);
+                                }
+                            });
+                    });
+                });
+            }
+        });
+        if ui.take_isolated_paste() {
+            self.invalidate(s);
+            self.error = Some("请直接输入样本，此处不读取系统剪贴板");
+        }
+        let (action, success) = self.action();
+        let ready = self
+            .report(s)
+            .filter(|r| !self.current && r.positive && r.missing.is_none())
+            .map(|r| r.request);
+        let seen = self.presented == ready;
+        self.presented = ready;
+        let mut rerun = false;
+        let mut commit = false;
+        let note = self.error.unwrap_or_else(|| self.status(s));
+        if narrow {
+            ui.text(note)
+                .w_fill()
+                .text_size(13)
+                .text_color(if self.error.is_some() { WARN } else { MUTED });
+        }
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .h(36)
+            .items_center()
+            .children(|ui| {
+                if !narrow {
+                    ui.text(note)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(note)
+                        .text_size(13)
+                        .text_color(if self.error.is_some() { WARN } else { MUTED });
+                } else {
+                    ui.spacer();
+                }
+                if self.missing.is_none()
+                    && !self.sample.answers.is_empty()
+                    && ui
+                        .button("清空补填")
+                        .small()
+                        .outline()
+                        .disabled(busy)
+                        .clicked()
+                {
+                    self.reset_fields();
+                    self.invalidate(s);
+                    ui.request_repaint();
+                    return;
+                }
+                rerun = ui
+                    .button(if self.filling() {
+                        "继续联测"
+                    } else {
+                        "运行联测"
+                    })
+                    .small()
+                    .outline()
+                    .disabled(busy || changed)
+                    .clicked();
+                if self.current {
+                    return;
+                }
+                commit = ui.key(("publish", ready), |ui| {
+                    ui.button(action)
+                        .small()
+                        .primary()
+                        .disabled(busy || changed || ready.is_none())
+                        .clicked()
+                });
+            });
+        if rerun {
+            self.run(s);
+            ui.request_repaint();
+            s.wake();
+        } else if commit
+            && seen
+            && let Some(request) = ready
+        {
+            return Event::Change(self.change.clone(), Some(request), success);
+        }
+        Event::Stay
+    }
+
+    fn inputs(&mut self, ui: &mut Ui<'_>, short: bool, busy: bool) -> bool {
+        let mut changed = false;
+        ui.row().w_fill().items_center().gap(4).children(|ui| {
+            for (label, text, html) in [
+                ("网址", LINK, None),
+                ("名单", "  One \n\n Two \n One", None),
+                ("JSON", r#"{"name":"Cliploom","count":2}"#, None),
+                (
+                    "富文本",
+                    "阅读指南",
+                    Some("<p>阅读<strong>指南</strong></p>"),
+                ),
+            ] {
+                if ui
+                    .button(label)
+                    .aria_label(format!("{label}样本"))
+                    .small()
+                    .outline()
+                    .w_fill()
+                    .disabled(busy)
+                    .clicked()
+                {
+                    self.sample.text.zeroize();
+                    self.sample.text = text.into();
+                    self.sample.html = html.map(str::to_owned);
+                    changed = true;
+                    ui.clear_focus();
+                }
+            }
+        });
+        if ui
+            .textarea(&mut self.sample.text)
+            .aria_label("联测样本")
+            .placeholder("输入独立测试文字")
+            .max_length(65537)
+            .w_fill()
+            .h(if short { 68 } else { 110 })
+            .changed()
+        {
+            self.sample.html = None;
+            changed = true;
+        }
+        if self.sample.html.is_some() {
+            hint(ui, "含示例 HTML，修改文字后仅测纯文本");
+        }
+        if self.hook != Hook::Flow {
+            ui.row().w_fill().gap(6).children(|ui| {
+                changed |= ui
+                    .text_input(&mut self.sample.source)
+                    .placeholder("来源 · 留空未知")
+                    .aria_label("模拟来源")
+                    .small()
+                    .max_length(257)
+                    .w_fill()
+                    .changed();
+                if self.hook == Hook::Paste {
+                    changed |= ui
+                        .text_input(&mut self.sample.target)
+                        .placeholder("目标 · 留空未知")
+                        .aria_label("模拟目标")
+                        .small()
+                        .max_length(257)
+                        .w_fill()
+                        .changed();
+                }
+            });
+        }
+        if !short {
+            hint(ui, "样本只在本页使用，可直接输入");
+        }
+        changed
+    }
+}
+
+fn fields(ui: &mut Ui<'_>, need: &Missing, answers: &mut [Option<String>], busy: bool) -> bool {
+    let mut changed = false;
+    ui.text(format!("补填 {} · v{}", need.name, need.pin.revision))
+        .font_semibold()
+        .w_fill();
+    hint(ui, format!("第 {} 次模板调用", need.slot + 1));
+    for (i, (field, value)) in need.fields.iter().zip(answers).enumerate() {
+        ui.key(i, |ui| {
+            ui.row()
+                .w_fill()
+                .h(30)
+                .gap(6)
+                .items_center()
+                .children(|ui| {
+                    ui.text(&field.name).font_medium().w_fill().truncate();
+                    hint(ui, if field.required { "必填" } else { "选填" });
+                    if field.default.is_some() {
+                        let label = if value.is_none() {
+                            "留空"
+                        } else {
+                            "恢复默认"
+                        };
+                        if ui
+                            .button(label)
+                            .aria_label(format!("{} · {label}", field.name))
+                            .small()
+                            .ghost()
+                            .disabled(busy)
+                            .clicked()
+                        {
+                            if let Some(mut old) = value.take() {
+                                old.zeroize();
+                            } else {
+                                *value = Some(String::new());
+                            }
+                            ui.clear_focus();
+                            changed = true;
+                        }
+                    }
+                });
+            let mut empty = String::new();
+            let placeholder = if value.is_none() {
+                field.default.as_deref().unwrap_or_default()
+            } else {
+                "已留空"
+            };
+            let input = ui
+                .text_input(value.as_mut().unwrap_or(&mut empty))
+                .aria_label(&field.name)
+                .placeholder(prefix(placeholder, 128))
+                .max_length(4097)
+                .small()
+                .w_fill();
+            if (if i == 0 { input.autofocus() } else { input }).changed() {
+                if value.is_none() {
+                    *value = Some(empty);
+                }
+                changed = true;
+            }
+        });
+    }
+    changed
+}
+
+fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool) {
+    ui.text(if current && r.positive {
+        "已完成当前版本试算"
+    } else {
+        &r.summary
+    })
+    .font_medium()
+    .w_fill()
+    .text_color(if r.positive { TEAL } else { WARN });
+    if outputs {
+        for (label, text) in [
+            ("历史候选", &r.history),
+            ("剪贴板候选", &r.system),
+            ("处理结果", &r.output),
+        ] {
+            if let Some(value) = text {
+                line(ui);
+                ui.text(format!("{label} · {} 字节", value.len()))
+                    .font_medium()
+                    .text_color(TEAL);
+                ui.text(prefix(value, 16 * 1024))
+                    .mono()
+                    .text_size(13)
+                    .line_height(19)
+                    .w_fill();
+                if value.len() > 16 * 1024 {
+                    hint(ui, "仅展示前 16 KiB");
+                }
+            }
+        }
+        if r.history.is_none() && r.system.is_none() && r.output.is_none() {
+            hint(ui, "本次没有输出");
+        } else if r.history.is_some() && r.system.is_none() {
+            hint(ui, "没有剪贴板改动");
+        }
+    } else {
+        for row in &r.trace {
+            let skipped =
+                row.contains("未到达") || row.contains("无法判定") || row.contains("已跳过");
+            ui.text(row)
+                .text_size(13)
+                .w_fill()
+                .text_color(if skipped { WARN } else { INK });
+        }
+    }
+}

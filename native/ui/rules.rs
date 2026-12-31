@@ -1,0 +1,265 @@
+//! Rule management never inherits a live target. A simulation owns synthetic
+//! input and a review request; only an acknowledged book mutation is success.
+use super::{
+    rule_editor::{EditEvent, Editor},
+    *,
+};
+use cliploom::rules::{
+    Hook, Pin, Spec,
+    book::{Book, Change, Record},
+};
+
+mod lab;
+mod list;
+
+use lab::Lab;
+
+pub(super) struct Manager {
+    scope: u64,
+    local: bool,
+    revision: u64,
+    page: Page,
+    pending: Option<(Book, &'static str)>,
+    notice: Option<(&'static str, Color)>,
+}
+
+enum Page {
+    Index,
+    Edit(Box<Editor>),
+    Versions(u64),
+    Confirm(Confirm),
+    Simulate(Box<Lab>),
+}
+
+#[derive(Clone, Copy)]
+enum Confirm {
+    Delete(u64),
+    DisableBlock(u64),
+    Writeback,
+}
+
+enum Event {
+    Stay,
+    Back,
+    Open(Page),
+    Change(Change, Option<u64>, &'static str),
+    Writeback(bool),
+}
+
+impl Panel {
+    pub(super) fn open_rules(&mut self, ui: &mut Ui<'_>, s: &mut State, initial: Option<Spec>) {
+        if self.rules.is_some() || !available(s) || s.busy() {
+            return;
+        }
+        s.release_target();
+        s.discard_simulation();
+        self.rules = Some(Manager {
+            scope: s.scope,
+            local: s.is_saved(),
+            revision: s.rules().revision,
+            page: initial.map_or(Page::Index, |spec| Page::editor(None, spec)),
+            pending: None,
+            notice: None,
+        });
+        self.rule_transition(ui, s);
+    }
+
+    pub(super) fn managing_rules(&self, s: &State) -> bool {
+        self.rules
+            .as_ref()
+            .is_some_and(|m| available(s) && m.scope == s.scope && m.local == s.is_saved())
+    }
+
+    pub(super) fn rules_tag(&self) -> u64 {
+        match self.rules.as_ref() {
+            None => 0,
+            Some(m) if m.pending.is_some() => 135,
+            Some(m) => match &m.page {
+                Page::Index => 132,
+                Page::Versions(_) => 133,
+                Page::Confirm(_) => 134,
+                Page::Simulate(lab) => lab.tag(),
+                Page::Edit(editor) => 144 + editor.tag(),
+            },
+        }
+    }
+
+    fn rule_transition(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        self.editing = false;
+        self.field = None;
+        self.presented_action = None;
+        s.cancel_field_paste();
+        ui.clear_focus();
+        ui.request_repaint();
+        s.wake();
+    }
+
+    pub(super) fn back_rules(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if let Some(m) = self.rules.as_mut() {
+            if m.pending.is_some() {
+                // Leaving after submitting a transaction cannot undo it.
+                self.rules = None;
+            } else {
+                s.discard_simulation();
+                m.notice = None;
+                match &mut m.page {
+                    Page::Index => self.rules = None,
+                    Page::Simulate(lab) if lab.filling() => lab.reset_fields(),
+                    _ => m.page = Page::Index,
+                }
+            }
+        }
+        self.rule_transition(ui, s);
+    }
+
+    pub(super) fn draw_rules(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        if !self.managing_rules(s) {
+            self.rules = None;
+            s.discard_simulation();
+            self.rule_transition(ui, s);
+            return;
+        }
+        if ime {
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
+        let tag = self.rules_tag();
+        let m = self.rules.as_mut().unwrap();
+        let event = m.draw(ui, s, w, ime);
+        match event {
+            Event::Stay => (),
+            Event::Back => {
+                self.back_rules(ui, s);
+                return;
+            }
+            Event::Open(next) => {
+                s.discard_simulation();
+                m.notice = None;
+                m.page = next;
+            }
+            Event::Change(change, request, notice) if !ime => {
+                m.submit(s, change, request, notice);
+                ui.request_repaint();
+            }
+            Event::Writeback(enable) if !ime => {
+                let outcome = s.set_writeback(enable);
+                if let Err(error) = outcome {
+                    m.notice = Some((error, WARN));
+                } else if s.writeback_enabled() == enable {
+                    m.notice = Some((
+                        if enable {
+                            "本次运行已开启剪贴板回写"
+                        } else {
+                            "已关闭剪贴板回写"
+                        },
+                        TEAL,
+                    ));
+                    m.page = Page::Index;
+                }
+                ui.request_repaint();
+            }
+            _ => (),
+        }
+        if self.rules_tag() != tag {
+            self.rule_transition(ui, s);
+        }
+    }
+}
+
+fn available(s: &State) -> bool {
+    s.visible && !s.quit && !s.demo && s.screen == Screen::Settings && !s.library_blocked()
+}
+
+impl Page {
+    fn editor(id: Option<u64>, spec: Spec) -> Self {
+        Self::Edit(Box::new(Editor::new(id, spec)))
+    }
+}
+
+impl Manager {
+    fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> Event {
+        if self.pending.is_some() {
+            if s.updating_rules() {
+                ui.spacer();
+                ui.text("正在保存规则…").font_semibold();
+                ui.spacer();
+                return Event::Stay;
+            }
+            self.settle(s);
+            return Event::Stay;
+        }
+        if self.revision != s.rules().revision {
+            s.discard_simulation();
+            self.notice =
+                (!matches!(self.page, Page::Index)).then_some(("规则已变化，请重新选择", WARN));
+            self.page = Page::Index;
+            self.revision = s.rules().revision;
+            ui.request_repaint();
+            return Event::Stay;
+        }
+        let busy = ime || s.busy() || s.is_saving() || s.updating_rules() || s.updating_templates();
+        if !matches!(self.page, Page::Index)
+            && let Some((note, color)) = self.notice
+        {
+            ui.text(note).text_size(13).text_color(color).w_fill();
+        }
+        match &mut self.page {
+            Page::Index => list::index(ui, s, w, busy, self.notice),
+            Page::Versions(id) => list::versions(ui, s, *id, busy, w),
+            Page::Confirm(action) => list::confirm(ui, s, *action, busy),
+            Page::Edit(editor) => match editor.draw(ui, s, w, ime) {
+                EditEvent::Stay => Event::Stay,
+                EditEvent::Cancel => Event::Back,
+                EditEvent::Save(id, spec) if !busy => Event::Change(
+                    Change::Draft { id, spec },
+                    None,
+                    "已保存草稿，联测通过后可发布",
+                ),
+                EditEvent::Save(..) => {
+                    self.notice = Some(("正在更新，请稍后再保存", WARN));
+                    Event::Stay
+                }
+            },
+            Page::Simulate(lab) => lab.draw(ui, s, w, busy),
+        }
+    }
+
+    fn submit(
+        &mut self,
+        s: &mut State,
+        change: Change,
+        request: Option<u64>,
+        notice: &'static str,
+    ) {
+        let mut expected = s.rules().clone();
+        let result = expected
+            .apply(self.revision, change.clone())
+            .and_then(|()| match request {
+                Some(id) => s.publish_rule(id),
+                None => s.change_rule(change),
+            });
+        if let Err(error) = result {
+            self.notice = Some((error, WARN));
+            return;
+        }
+        self.pending = Some((expected, notice));
+        self.notice = None;
+        if !s.updating_rules() {
+            self.settle(s);
+        }
+    }
+
+    fn settle(&mut self, s: &mut State) {
+        let Some((expected, notice)) = self.pending.take() else {
+            return;
+        };
+        if expected == *s.rules() {
+            self.revision = expected.revision;
+            self.page = Page::Index;
+            self.notice = Some((notice, TEAL));
+            s.discard_simulation();
+        } else {
+            self.notice = Some(("规则变更未保存，请核对目录后重试", WARN));
+        }
+    }
+}

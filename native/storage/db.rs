@@ -130,6 +130,7 @@ impl Database {
         let state = State {
             history: History::persistent(),
             templates: Default::default(),
+            rules: Default::default(),
             settings,
         };
         let tx = db.transaction()?;
@@ -184,12 +185,15 @@ impl Database {
             return Err(Error::Invalid);
         }
         let templates = crate::template::catalog::load(&db)?;
+        let rules = Arc::new(crate::rules::book::load(&db)?);
+        crate::rules::plan::validate(&rules, &templates).map_err(|_| Error::Invalid)?;
         let mut this = Self {
             db,
             state: State {
                 history,
                 settings,
                 templates,
+                rules,
             },
         };
         let tx = this
@@ -219,6 +223,9 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         update_history(&tx, &self.state.history, &next.history)?;
         crate::template::catalog::save(&tx, &self.state.templates, &next.templates)?;
+        if !Arc::ptr_eq(&next.rules, &self.state.rules) {
+            crate::rules::book::save(&tx, &self.state.rules, &next.rules)?;
+        }
         if next.settings != self.state.settings {
             settings_update(&tx, &next, true)?;
         } else if next.history.newest() != self.state.history.newest() {
@@ -330,6 +337,23 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
                 entry.group
             ],
         )?;
+        if !entry.applied.is_empty() {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS applied_rules(
+                event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                ordinal INTEGER NOT NULL, rule_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+                PRIMARY KEY(event_id,ordinal)) WITHOUT ROWID",
+            )?;
+            let mut save = tx.prepare_cached("INSERT INTO applied_rules VALUES(?1,?2,?3,?4)")?;
+            for (position, pin) in entry.applied.iter().enumerate() {
+                save.execute(params![
+                    sql(entry.id)?,
+                    position as i64,
+                    sql(pin.id)?,
+                    sql(pin.revision)?
+                ])?;
+            }
+        }
         if entry.origin == Origin::Manual {
             // Additive metadata keeps B10 readable. Old builds show an
             // unknown source and still cascade deletion of this reference.
@@ -377,6 +401,27 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
         }
         content.insert(id, (Arc::new(data), protected));
     }
+    let mut sources = HashMap::<u64, Vec<crate::rules::Pin>>::new();
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='applied_rules' AND type='table')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let mut sql = db.prepare(
+            "SELECT event_id,ordinal,rule_id,revision FROM applied_rules ORDER BY event_id,ordinal",
+        )?;
+        let mut rows = sql.query([])?;
+        while let Some(row) = rows.next()? {
+            let entries = sources.entry(unsigned(row, 0)?).or_default();
+            if unsigned(row, 1)? != entries.len() as u64 || entries.len() >= 64 {
+                return Err(Error::Invalid);
+            }
+            entries.push(crate::rules::Pin {
+                id: unsigned(row, 2)?,
+                revision: unsigned(row, 3)?,
+            });
+        }
+    }
     let mut manual = HashSet::new();
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_entries')",
@@ -415,9 +460,10 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
             created_ms: unsigned(row, 1)?,
             favorite: row.get(5)?,
             group: row.get(6)?,
+            applied: sources.remove(&id).unwrap_or_default(),
         }));
     }
-    if !manual.is_empty() {
+    if !manual.is_empty() || !sources.is_empty() {
         return Err(Error::Invalid);
     }
     let history = History::from_parts(serial, entries).map_err(|_| Error::Invalid)?;

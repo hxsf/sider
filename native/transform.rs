@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 pub const MAX_STEPS: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     CleanLink,
     PrettyJson,
@@ -64,8 +64,19 @@ pub struct Preview {
     pub notice: Option<String>,
     pub error: Option<String>,
     pub pending: bool,
+    pub automatic: bool,
+    pub frozen: bool,
+    pub matched: Vec<String>,
+    pub missing: Option<crate::rules::Missing>,
+    pub transient: bool,
 }
 impl Preview {
+    pub fn processed(&self) -> bool {
+        !self.bypass && (!self.steps.is_empty() || !self.matched.is_empty())
+    }
+    pub fn has_steps(&self) -> bool {
+        self.automatic || !self.steps.is_empty()
+    }
     pub fn ready(&self) -> bool {
         !self.pending
             && self.error.is_none()
@@ -76,11 +87,17 @@ impl Preview {
 #[derive(Clone)]
 pub(crate) struct Instruction {
     pub action: Action,
-    pub keep: Vec<usize>,
+    pub keep: Vec<links::Parameter>,
     pub template: Option<Arc<crate::template::Fill>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct Automatic {
+    pub env: crate::rules::execute::Environment,
+    pub input: crate::rules::execute::Input,
+}
 pub(crate) struct Work {
+    pub automatic: Option<Automatic>,
     pub request: u64,
     pub view: ViewKey,
     pub input: Arc<Payload>,
@@ -92,8 +109,13 @@ impl Work {
     // An unmodified preview can borrow the existing immutable representation.
     // The delivery boundary always emits plain text, never the markup field.
     pub(crate) fn initial(&self) -> Preview {
-        let pending = !self.bypass && !self.plan.is_empty();
+        let pending = !self.bypass && (!self.plan.is_empty() || self.automatic.is_some());
         Preview {
+            automatic: self.automatic.is_some(),
+            frozen: false,
+            matched: vec![],
+            missing: None,
+            transient: false,
             request: self.request,
             view: self.view,
             steps: self.plan.iter().map(|s| s.action).collect(),
@@ -111,6 +133,21 @@ impl Work {
             return Some(preview);
         }
         let mut last = self.input.clone();
+        if let Some(auto) = &self.automatic {
+            let evaluated = auto
+                .env
+                .run(crate::rules::Hook::Paste, &auto.input, None, &live)?;
+            preview.matched = evaluated.matched;
+            preview.transient = evaluated.transient;
+            if let Some(output) = evaluated.output {
+                last = output;
+            } else {
+                preview.pending = false;
+                preview.error = evaluated.error;
+                preview.missing = evaluated.missing;
+                return live().then_some(preview);
+            }
+        }
         let mut skipped = None;
         for step in &self.plan {
             if !live() {
@@ -118,68 +155,25 @@ impl Work {
             }
             preview.params.clear();
             preview.notice = None;
-            let result = match step.action {
-                Action::CleanLink => match links::inspect(&last.text) {
-                    Ok(fields) => {
-                        let count = fields.len();
-                        preview.params = fields
-                            .into_iter()
-                            .map(|field| Param {
-                                index: field.index,
-                                name: field.name,
-                                value: field.value,
-                                keep: step.keep.contains(&field.index),
-                            })
-                            .collect();
-                        let removed = preview.params.iter().filter(|p| !p.keep).count();
-                        preview.notice = Some(if count == 0 {
-                            "未发现清单内的跟踪参数".into()
-                        } else {
-                            format!("移除 {removed} 项，保留 {} 项", count - removed)
-                        });
-                        links::clean(&last.text, &step.keep).map_err(|e| e.message().into())
-                    }
-                    Err(links::Skip::Unsupported) => {
-                        Err("这一步需要一条完整的 HTTP 或 HTTPS 链接".into())
-                    }
-                    Err(skip) => {
-                        skipped = Some(skip.message().to_owned());
-                        continue;
-                    }
-                },
-                Action::Template => match &step.template {
-                    Some(fill) => {
-                        preview.notice =
-                            Some(format!("{} · 实填结果仅本次使用", fill.definition.name));
-                        fill.render(&last.text).map_err(str::to_owned)
-                    }
-                    None => Err("请选择要使用的模板".into()),
-                },
-                Action::Markdown => {
-                    preview.notice = Some("保留常用排版和链接文字，忽略样式及链接地址".into());
-                    last.html
-                        .as_deref()
-                        .ok_or("没有可用的 HTML，请使用纯文本")
-                        .and_then(markdown::convert)
-                        .map_err(str::to_owned)
-                }
-                Action::PrettyJson | Action::CompactJson => {
-                    json::format(&last.text, step.action == Action::PrettyJson)
-                        .map_err(|e| e.message())
-                }
-                other => text::apply(&last.text, other).map_err(str::to_owned),
-            };
-            let next = match result {
+            let next = match render(step, &last) {
                 Err(error) => {
                     preview.error = Some(error);
                     break;
                 }
-                Ok(next) if next.is_empty() => {
-                    last = Arc::new(Payload::plain(next));
-                    preview.error = Some("处理结果为空，请撤销这一步再复制".into());
-                    break;
+                Ok(out) => {
+                    preview.params = out.params;
+                    preview.notice = out.notice;
+                    if out.skipped {
+                        skipped = preview.notice.take();
+                        continue;
+                    }
+                    if out.text.is_empty() {
+                        last = Arc::new(Payload::plain(out.text));
+                        preview.error = Some("处理结果为空，请撤销这一步再复制".into());
+                        break;
+                    }
+                    out.text
                 }
-                Ok(next) => next,
             };
             if !live() {
                 return None;
@@ -201,6 +195,17 @@ impl Work {
             let after = lines(&last.text);
             preview.notice = Some(format!("{before} 行 → {after} 行"));
         }
+        if preview.automatic && preview.error.is_none() {
+            let label = if preview.matched.is_empty() {
+                "未命中粘贴规则".into()
+            } else {
+                format!("已应用 {}", preview.matched.join(" → "))
+            };
+            preview.notice = Some(match preview.notice.take() {
+                Some(note) => format!("{label} · {note}"),
+                None => label,
+            });
+        }
         preview.pending = false;
         preview.result = Some(last);
         live().then_some(preview)
@@ -219,4 +224,94 @@ fn lines(s: &str) -> usize {
         cr = b == b'\r';
     }
     n + usize::from(!s.ends_with(['\r', '\n']))
+}
+
+#[derive(Default)]
+pub(crate) struct Render {
+    pub text: String,
+    pub skipped: bool,
+    pub params: Vec<Param>,
+    pub notice: Option<String>,
+}
+/// Used by manual editing, rule previews, simulation and live execution.
+pub(crate) fn render(step: &Instruction, last: &Payload) -> Result<Render, String> {
+    let mut out = Render::default();
+    let result: Result<String, String> = match step.action {
+        Action::CleanLink => match links::inspect(&last.text) {
+            Ok(fields) => {
+                // A later automatic prefix can change a manual step's URL.
+                // Never transfer a checked box to another occurrence by index.
+                if !step.keep.iter().all(|old| fields.contains(old)) {
+                    return Err("链接参数已变化，请撤销清理后重新选择".into());
+                }
+                let keep: Vec<usize> = step.keep.iter().map(|p| p.index).collect();
+                let count = fields.len();
+                out.params = fields
+                    .into_iter()
+                    .map(|field| Param {
+                        index: field.index,
+                        name: field.name,
+                        value: field.value,
+                        keep: keep.contains(&field.index),
+                    })
+                    .collect();
+                let removed = out.params.iter().filter(|p| !p.keep).count();
+                out.notice = Some(if count == 0 {
+                    "未发现清单内的跟踪参数".into()
+                } else {
+                    format!("移除 {removed} 项，保留 {} 项", count - removed)
+                });
+                links::clean(&last.text, &keep).map_err(|e| e.message().into())
+            }
+            Err(links::Skip::Unsupported) => Err("这一步需要一条完整的 HTTP 或 HTTPS 链接".into()),
+            Err(skip) => {
+                out.notice = Some(skip.message().to_owned());
+                out.skipped = true;
+                return Ok(out);
+            }
+        },
+        Action::Template => match &step.template {
+            Some(fill) => {
+                out.notice = Some(format!("{} · 实填结果仅本次使用", fill.definition.name));
+                fill.render(&last.text).map_err(str::to_owned)
+            }
+            None => Err("请选择要使用的模板".into()),
+        },
+        Action::Markdown => {
+            out.notice = Some("保留常用排版和链接文字，忽略样式及链接地址".into());
+            last.html
+                .as_deref()
+                .ok_or("没有可用的 HTML，请使用纯文本")
+                .and_then(markdown::convert)
+                .map_err(str::to_owned)
+        }
+        Action::PrettyJson | Action::CompactJson => {
+            json::format(&last.text, step.action == Action::PrettyJson).map_err(|e| e.message())
+        }
+        other => text::apply(&last.text, other).map_err(str::to_owned),
+    };
+
+    out.text = result?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    #[test]
+    fn a_different_url_cannot_inherit_a_manually_kept_parameter_by_position() {
+        let old = "https://example.com/?id=2&utm_source=chosen";
+        let step = Instruction {
+            action: Action::CleanLink,
+            keep: links::inspect(old).unwrap(),
+            template: None,
+        };
+        for changed in [
+            "https://example.com/?id=2&utm_source=other",
+            "https://example.com/?id=2&utm_campaign=chosen",
+        ] {
+            assert!(render(&step, &Payload::plain(changed)).is_err());
+        }
+        assert_eq!(render(&step, &Payload::plain(old)).unwrap().text, old);
+    }
 }

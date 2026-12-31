@@ -31,6 +31,7 @@ accesskit_windows 0.35.3 | MIT OR Apache-2.0 | 10, 3, 4, 5
 accesskit_winit 0.34.3 | Apache-2.0 | 11, 3, 4, 5
 adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | 12, 13, 4
 ahash 0.8.17 | MIT OR Apache-2.0 | 14, 15
+aho-corasick 1.1.5 | Unlicense OR MIT | 78, 79, 80
 arrayref 0.3.9 | BSD-2-Clause | 16
 arrayvec 0.7.9 | MIT OR Apache-2.0 | 14, 17
 as-raw-xcb-connection 1.0.1 | MIT OR Apache-2.0 | 18, 19
@@ -116,6 +117,7 @@ icu_provider 2.4.0 | Unicode-3.0 | 72
 icu_segmenter 2.4.0 | Unicode-3.0 | 72
 icu_segmenter_data 2.4.0 | Unicode-3.0 | 72
 indexmap 2.15.0 | Apache-2.0 OR MIT | 14, 73
+itoa 1.0.19 | MIT OR Apache-2.0 | 3, 4
 libc 0.2.192 | MIT OR Apache-2.0 | 3, 74
 libloading 0.8.9 | ISC | 75
 libsqlite3-sys 0.41.0 | MIT | 147
@@ -160,6 +162,9 @@ quick-xml 0.41.0 | MIT | 91
 quote 1.0.47 | MIT OR Apache-2.0 | 3, 4
 raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | 1, 92, 93
 read-fonts 0.47.0 | MIT OR Apache-2.0 | 61, 62
+regex 1.13.2 | MIT OR Apache-2.0 | 14, 24
+regex-automata 0.4.19 | MIT OR Apache-2.0 | 14, 24
+regex-syntax 0.8.12 | MIT OR Apache-2.0 | 14, 24
 rusqlite 0.44.0 | MIT | 147
 rustix 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 94, 14, 77, 4
 rustix 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 94, 14, 77, 4
@@ -169,6 +174,7 @@ sctk-adwaita 0.10.1 | MIT | 96
 serde 1.0.230 | MIT OR Apache-2.0 | 3, 4
 serde_core 1.0.230 | MIT OR Apache-2.0 | 3, 4
 serde_derive 1.0.230 | MIT OR Apache-2.0 | 3, 4
+serde_json 1.0.157 | MIT OR Apache-2.0 | 3, 4
 serde_repr 0.1.21 | MIT OR Apache-2.0 | 3, 4
 signal-hook-registry 1.4.9 | MIT OR Apache-2.0 | 14, 97
 simdutf8 0.1.5 | MIT OR Apache-2.0 | 1, 98
@@ -267,6 +273,7 @@ zeroize 1.9.2 | Apache-2.0 OR MIT | 18, 148
 zerotrie 0.2.5 | Unicode-3.0 | 72
 zerovec 0.11.9 | Unicode-3.0 | 72
 zerovec-derive 0.11.7 | Unicode-3.0 | 72
+zmij 1.0.23 | MIT | 4
 zvariant 5.15.2 | MIT | 137
 zvariant_derive 5.15.1 | MIT | 137
 zvariant_utils 4.2.1 | MIT | 4
@@ -274,6 +281,7 @@ zvariant_utils 4.2.1 | MIT | 4
 Additional data, source packages and native libraries for ARM64
 ----------------------------------------------------------------
 Unicode CaseFolding 16.0.0 (caseless) | Unicode-3.0 | 72, 155
+Unicode tables 16.0.0 (regex-syntax) | Unicode License Agreement (LICENSE-UNICODE) | 157
 vcpkg 0.2.15 | MIT/Apache-2.0 | 14, 154
 sqlcipher-src 421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2 | MIT AND BSD-3-Clause AND blessing AND WTFPL | 153, 149, 151, 152
 SQLCipher Community Edition 4.21.0 | BSD-3-Clause | 149, 150
@@ -7933,3 +7941,65 @@ Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
 
 https://github.com/openssl/openssl/blob/openssl-4.1.1/README.md
 https://openssl-library.org/source/license/
+
+=======================================================================
+Text 157
+=======================================================================
+
+UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+
+Unicode Data Files include all data files under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+Unicode Data Files do not include PDF online code charts under the
+directory http://www.unicode.org/Public/.
+
+Software includes any source code published in the Unicode Standard
+or under the directories
+http://www.unicode.org/Public/, http://www.unicode.org/reports/,
+http://www.unicode.org/cldr/data/, http://source.icu-project.org/repos/icu/, and
+http://www.unicode.org/utility/trac/browser/.
+
+NOTICE TO USER: Carefully read the following legal agreement.
+BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT.
+IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+THE DATA FILES OR SOFTWARE.
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2018 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in http://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Unicode data files and any associated documentation
+(the "Data Files") or Unicode software and any associated documentation
+(the "Software") to deal in the Data Files or Software
+without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, and/or sell copies of
+the Data Files or Software, and to permit persons to whom the Data Files
+or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies
+of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated
+Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder
+shall not be used in advertising or otherwise to promote the sale,
+use or other dealings in these Data Files or Software without prior
+written authorization of the copyright holder.

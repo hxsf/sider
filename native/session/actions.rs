@@ -7,6 +7,8 @@ use crate::transform::{Action, Instruction, MAX_STEPS, Preview, Work};
 pub(super) struct Actions {
     pub(super) plan: Vec<Instruction>,
     pub(super) trying: bool,
+    pub(super) auto: Option<crate::transform::Automatic>,
+    pub(super) filling_rule: Option<crate::rules::Missing>,
     pub(super) shown: Option<Preview>,
 }
 
@@ -53,6 +55,8 @@ impl<H: Host> Session<H> {
 
     pub(super) fn discard_preview(&mut self) {
         self.actions.trying = false;
+        self.actions.auto = None;
+        self.actions.filling_rule = None;
         if let Some(p) = self.actions.shown.take() {
             if p.pending {
                 self.workers.cancel_search();
@@ -66,6 +70,21 @@ impl<H: Host> Session<H> {
     // A conflict is a new confirmation of the same output, never a new
     // transformation. A receipt cannot borrow an unrelated row's result.
     pub(super) fn rebind_output(&mut self) {
+        if self.target.is_none() && self.actions.auto.take().is_some() {
+            if self.trying_template() || self.actions.shown.as_ref().is_none_or(|p| !p.ready()) {
+                self.selected.select(None);
+                self.cards();
+                return;
+            }
+            // U11 retains exactly the reviewed bytes for a deliberate copy.
+            // No further computation may refer to the lost target or fields.
+            self.actions.plan.clear();
+            if let Some(p) = self.actions.shown.as_mut() {
+                p.frozen = true;
+                p.params.clear();
+                p.notice = Some("目标已释放，只能复制当前结果或返回重选".into());
+            }
+        }
         if let Some(p) = self.actions.shown.as_mut()
             && let Some(key) = self.selected.ready()
             && p.view.entry == key.entry
@@ -95,13 +114,55 @@ impl<H: Host> Session<H> {
         self.rebuild_preview(false)
     }
 
+    pub fn paste_review_required(&self) -> bool {
+        self.has_paste_rules()
+            && self.target_available()
+            && self.actions.auto.is_none()
+            && !self.demo
+            && !self.is_draft()
+            && matches!(self.screen, Screen::Cards | Screen::Preview)
+    }
+    pub fn review_paste(&mut self) {
+        if !self.paste_review_required()
+            || self.busy()
+            || self.editing_copy()
+            || self.trying_template()
+            || self.updating_rules()
+            || self.mask_reset_required
+        {
+            return;
+        }
+        if self.screen == Screen::Cards {
+            self.open_preview();
+        }
+        if !self.can_transform() || self.preview().is_none_or(|p| !p.ready()) {
+            return;
+        }
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let Some(name) = self.target_name().map(str::to_owned) else {
+            return;
+        };
+        let bypass = self.preview().is_some_and(|p| p.bypass);
+        self.actions.auto = Some(crate::transform::Automatic {
+            env: self.environment(),
+            input: crate::rules::execute::Input {
+                data: row.data.clone(),
+                source: row.origin.clone(),
+                target: Some(name),
+                answers: vec![],
+            },
+        });
+        self.rebuild_preview(bypass);
+    }
     pub(super) fn can_transform(&self) -> bool {
         self.screen == Screen::Preview
             && !self.editing_copy()
             && !self.busy()
             && self
                 .preview()
-                .is_some_and(|p| Some(p.view) == self.selected.ready())
+                .is_some_and(|p| !p.frozen && Some(p.view) == self.selected.ready())
     }
     pub fn apply_step(&mut self, action: Action) {
         if self.trying_template() || action == Action::Template {
@@ -142,15 +203,26 @@ impl<H: Host> Session<H> {
         {
             return;
         }
+        let Some(param) = self
+            .preview()
+            .and_then(|p| p.params.iter().find(|f| f.index == index))
+            .cloned()
+        else {
+            return;
+        };
         let Some(last) = self.actions.plan.last_mut() else {
             return;
         };
         if last.action != Action::CleanLink {
             return;
         }
-        last.keep.retain(|i| *i != index);
+        last.keep.retain(|i| i.index != index);
         if keep {
-            last.keep.push(index)
+            last.keep.push(crate::transform::links::Parameter {
+                index,
+                name: param.name,
+                value: param.value,
+            })
         }
         self.rebuild_preview(false);
     }
@@ -177,7 +249,7 @@ impl<H: Host> Session<H> {
             return;
         }
         if !self.can_transform()
-            || self.actions.plan.is_empty()
+            || (self.actions.plan.is_empty() && self.actions.auto.is_none())
             || self.preview().is_none_or(|p| p.bypass == skip)
         {
             return;
@@ -198,6 +270,7 @@ impl<H: Host> Session<H> {
         };
         self.message = None;
         let job = Work {
+            automatic: self.actions.auto.clone(),
             request: self.serial(),
             view,
             input: row.data.clone(),

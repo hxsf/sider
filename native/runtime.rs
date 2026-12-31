@@ -71,9 +71,12 @@ pub enum Message {
     EmptyDestination(u64),
     FieldProof(u64, Result<Meta, Fault>),
     Direct(u64, Result<Option<Payload>, Fault>),
+    DirectInput(u64, Result<Snapshot, Fault>),
+    Processed(Box<crate::rules::Processed>),
     Wrote(u64, Verified),
     Results(u64, Vec<u64>),
     Preview(Box<crate::transform::Preview>),
+    Simulation(Box<crate::rules::Report>),
     Slow,
 }
 
@@ -253,6 +256,7 @@ pub enum ReadCommand {
     Inspect(u64, Lease),
     CheckField(u64, Lease),
     Direct(u64, u64, Policy, Permit),
+    DirectInput(u64, u64, Policy, Permit),
 }
 struct IoOrder {
     id: u64,
@@ -263,6 +267,7 @@ struct IoOrder {
 }
 
 enum Compute {
+    Simulate(u64, Box<crate::rules::Simulation>),
     Search(Query),
     Transform(u64, Box<crate::transform::Work>),
 }
@@ -300,6 +305,7 @@ pub struct Workers {
     pub replace: bool,
     board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
+    rules: SyncSender<crate::rules::live::Job>,
     watch: Arc<Mutex<Config>>,
     search: Arc<Mutex<Option<Compute>>>,
     query_number: Arc<AtomicU64>,
@@ -355,6 +361,17 @@ impl Workers {
             wake: signals.wake.clone(),
             stats: stats.clone(),
         };
+        let (rules, incoming) = mpsc::sync_channel::<crate::rules::live::Job>(3);
+        let output = results.clone();
+        thread::Builder::new()
+            .name("clip-rules".into())
+            .spawn(move || {
+                for item in incoming {
+                    if let Some(done) = item.process() {
+                        output.post(Message::Processed(Box::new(done)))
+                    }
+                }
+            })?;
         let stop = Arc::new(AtomicBool::new(false));
         let watch = Arc::new(Mutex::new(Config::default()));
         let start_read = Arc::new(ReadTimer::default());
@@ -420,6 +437,17 @@ impl Workers {
                         let job = pending.lock().unwrap().take();
                         let q = match job {
                             Some(Compute::Search(q)) => q,
+                            Some(Compute::Simulate(token, query)) => {
+                                if let Some(report) = query.env.simulate(
+                                    query.request,
+                                    query.selected,
+                                    &query.sample,
+                                    || latest.load(Ordering::Acquire) == token,
+                                ) {
+                                    out.post(Message::Simulation(Box::new(report)));
+                                }
+                                continue;
+                            }
                             Some(Compute::Transform(token, work)) => {
                                 if let Some(reply) =
                                     work.compute(|| latest.load(Ordering::Acquire) == token)
@@ -515,6 +543,7 @@ impl Workers {
             messages,
             signals,
             writer,
+            rules,
             watch,
             search,
             query_wake,
@@ -571,6 +600,14 @@ impl Workers {
         *self.search.lock().unwrap() = Some(Compute::Search(Query { token, text, rows }));
         let _ = self.query_wake.try_send(());
         token
+    }
+    pub(crate) fn process(&self, job: crate::rules::live::Job) -> Result<(), Fault> {
+        self.rules.try_send(job).map_err(|_| Fault::Busy)
+    }
+    pub(crate) fn simulate(&self, query: crate::rules::Simulation) {
+        let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.search.lock().unwrap() = Some(Compute::Simulate(token, Box::new(query)));
+        let _ = self.query_wake.try_send(());
     }
     pub(crate) fn transform(&self, work: crate::transform::Work) {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
@@ -730,6 +767,15 @@ fn read_loop(
                 if lease.valid() {
                     out.post(Message::FieldProof(id, result))
                 }
+            }
+            ReadCommand::DirectInput(id, generation, policy, permit) => {
+                let result = busy.measure(out, active.as_ref(), || {
+                    direct_input(board, generation, &policy, &permit)
+                });
+                if let Some(c) = &active {
+                    retire_read(out, &c.lease, result.as_ref().err().copied());
+                }
+                out.post(Message::DirectInput(id, result));
             }
             ReadCommand::Direct(id, generation, policy, permit) => {
                 let result = busy.measure(out, active.as_ref(), || {

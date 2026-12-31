@@ -1,0 +1,437 @@
+//! A deterministic evaluation of an immutable rule book. Simulation and
+//! actual events call this same function. It cannot perform IO.
+use super::{
+    Hook, Missing, Op, Pin, Report, Route, Sample, Step, book::Book, conditions::Truth, plan,
+};
+use crate::{
+    model::Policy,
+    platform::{Origin, Payload},
+    template::{Fill, catalog::Catalog, pattern},
+    transform::{self, Action, Instruction},
+};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct Environment {
+    pub book: Arc<Book>,
+    pub templates: Catalog,
+    pub policy: Policy,
+    pub date: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct Input {
+    pub data: Arc<Payload>,
+    pub source: Origin,
+    pub target: Option<String>,
+    pub answers: Vec<Vec<Option<String>>>,
+}
+
+pub(crate) struct Outcome {
+    pub history: Option<Arc<Payload>>,
+    pub system: Option<Arc<Payload>>,
+    pub output: Option<Arc<Payload>>,
+    pub trace: Vec<String>,
+    pub matched: Vec<String>,
+    pub applied: Vec<Pin>,
+    pub missing: Option<Missing>,
+    pub error: Option<String>,
+    pub transient: bool,
+    pub blocked: bool,
+    positive: bool,
+}
+impl Outcome {
+    fn empty() -> Self {
+        Self {
+            history: None,
+            system: None,
+            output: None,
+            trace: vec![],
+            matched: vec![],
+            applied: vec![],
+            missing: None,
+            error: None,
+            transient: false,
+            blocked: false,
+            positive: false,
+        }
+    }
+    fn fail(&mut self, e: impl Into<String>) {
+        // No partial output is usable even when an earlier step succeeded.
+        self.history = None;
+        self.system = None;
+        self.output = None;
+        self.positive = false;
+        self.error = Some(e.into());
+    }
+    fn report(self, request: u64) -> Report {
+        let summary = if let Some(e) = self.error {
+            e
+        } else if self.missing.is_some() {
+            "请先填写这一步的样本值".into()
+        } else if self.positive && self.blocked {
+            "已命中禁止保存，不会产生历史或回写".into()
+        } else if self.blocked {
+            "禁止保存条件阻止了这次处理".into()
+        } else if self.positive {
+            "已按实际顺序运行，可确认发布".into()
+        } else {
+            "本次未完整执行所选规则，请检查条件和顺序".into()
+        };
+        let text = |v: Arc<Payload>| v.text.clone();
+        Report {
+            request,
+            positive: self.positive,
+            summary,
+            trace: self.trace,
+            history: self.history.map(text),
+            system: self.system.map(text),
+            output: self.output.map(text),
+            missing: self.missing,
+        }
+    }
+}
+struct Run<'a> {
+    env: &'a Environment,
+    input: &'a Input,
+    slot: usize,
+    result: Outcome,
+}
+impl Run<'_> {
+    fn apply(
+        &mut self,
+        step: &Step,
+        initial: &Arc<Payload>,
+    ) -> Result<(Arc<Payload>, bool), String> {
+        let (action, template) = match step.op {
+            Op::Transform(a) => (a, None),
+            Op::Workflow(_) => return Err("流程未能展开".into()),
+            Op::Template(pin) => {
+                let def = plan::definition(pin, &self.env.templates).ok_or("引用的模板不可用")?;
+                let definition = pattern::parse(&def.body)?;
+                let slot = self.slot;
+                self.slot += 1;
+                let values = self
+                    .input
+                    .answers
+                    .get(slot)
+                    .cloned()
+                    .unwrap_or_else(|| vec![None; definition.fields().len()]);
+                if definition.fields().len() != values.len()
+                    || definition.fields().iter().zip(&values).any(|(f, v)| {
+                        f.required
+                            && v.as_deref()
+                                .or(f.default.as_deref())
+                                .is_none_or(|s| s.trim().is_empty())
+                    })
+                {
+                    self.result.missing = Some(Missing {
+                        slot,
+                        pin,
+                        name: def.name.clone(),
+                        fields: definition.fields().to_vec(),
+                    });
+                    return Err(format!("请填写模板「{}」的必填项", def.name));
+                }
+                if values.iter().any(Option::is_some) {
+                    self.result.transient = true;
+                }
+                (
+                    Action::Template,
+                    Some(Arc::new(Fill {
+                        definition: def,
+                        values,
+                        date: self.env.date.clone(),
+                    })),
+                )
+            }
+        };
+        let rendered = transform::render(
+            &Instruction {
+                action,
+                keep: vec![],
+                template,
+            },
+            initial,
+        )?;
+        if rendered.skipped {
+            self.result
+                .trace
+                .push(rendered.notice.unwrap_or_else(|| "已跳过此动作".to_owned()));
+            return Ok((initial.clone(), false));
+        }
+        if rendered.text.is_empty() {
+            return Err("处理结果为空，已停止".into());
+        }
+        let out = self
+            .env
+            .policy
+            .protect(Payload::plain(rendered.text))
+            .map_err(|_| "结果不符合当前保护设置")?;
+        Ok((Arc::new(out), true))
+    }
+}
+
+impl Environment {
+    pub fn enabled(&self, hook: Hook) -> bool {
+        (hook == Hook::Block || !self.book.paused)
+            && self
+                .book
+                .entries
+                .iter()
+                .any(|r| r.enabled && r.published().is_some_and(|s| s.hook == hook))
+    }
+
+    // A block condition must be disproved, even when ordinary rules are paused.
+    // Unknown source evidence cannot turn an exclusion into a permission.
+    fn exclusions(&self, input: &Input, proposal: Option<u64>, result: &mut Outcome) {
+        for record in self
+            .book
+            .entries
+            .iter()
+            .filter(|r| r.enabled || proposal == Some(r.id))
+        {
+            let Some(spec) = record.published().filter(|s| s.hook == Hook::Block) else {
+                continue;
+            };
+            let verdict = spec.conditions.evaluate(&input.data, &input.source, None);
+            let after = if let Some(h) = result
+                .history
+                .as_ref()
+                .filter(|h| !Arc::ptr_eq(h, &input.data))
+            {
+                spec.conditions.evaluate(h, &input.source, None)
+            } else {
+                verdict
+            };
+            if proposal.is_some() {
+                result.trace.push(format!(
+                    "{} · 禁止保存 · {} / {}",
+                    spec.name,
+                    verdict.label(),
+                    after.label()
+                ));
+            }
+            if verdict != Truth::No || after != Truth::No {
+                result.blocked = true;
+                if proposal == Some(record.id) && (verdict == Truth::Yes || after == Truth::Yes) {
+                    result.positive = true
+                }
+            }
+        }
+        if result.blocked {
+            result.history = None;
+            result.system = None;
+            if proposal
+                .and_then(|id| self.book.record(id))
+                .and_then(|r| r.published())
+                .is_none_or(|s| s.hook != Hook::Block)
+            {
+                result.positive = false;
+            }
+        }
+    }
+
+    pub fn run(
+        &self,
+        hook: Hook,
+        input: &Input,
+        proposal: Option<u64>,
+        live: impl Fn() -> bool,
+    ) -> Option<Outcome> {
+        let mut job = Run {
+            env: self,
+            input,
+            slot: 0,
+            result: Outcome::empty(),
+        };
+        let mut system = input.data.clone();
+        let mut history = input.data.clone();
+        let mut wants_system = false;
+        let mut stopped = false;
+        let mut budget = 32 * 1024 * 1024usize;
+        let simulation = proposal.is_some();
+        let copy = matches!(hook, Hook::Copy | Hook::Block);
+        if simulation && self.book.paused {
+            job.result
+                .trace
+                .push("普通规则已暂停，本次按恢复后的顺序试算".into());
+        }
+        if (simulation || !self.book.paused) && !(hook == Hook::Block && !simulation) {
+            for record in &self.book.entries {
+                if !live() {
+                    return None;
+                }
+                let Some(spec) = record.published() else {
+                    continue;
+                };
+                if copy && spec.hook != Hook::Copy
+                    || !copy && spec.hook != hook
+                    || hook == Hook::Flow && proposal != Some(record.id)
+                {
+                    continue;
+                }
+                let heading = format!("{} · v{}", spec.name, record.active.unwrap_or(0));
+                if !record.enabled && proposal != Some(record.id) {
+                    if simulation {
+                        job.result.trace.push(format!("{heading} · 已停用"))
+                    }
+                    continue;
+                }
+                if stopped {
+                    if simulation {
+                        job.result.trace.push(format!("{heading} · 未到达"))
+                    }
+                    continue;
+                }
+                // Evaluate every predicate against the original approved input.
+                let (match_state, target_only) = spec.conditions.evaluate_with_reason(
+                    &input.data,
+                    &input.source,
+                    input.target.as_deref(),
+                );
+                if simulation {
+                    job.result.trace.push(format!(
+                        "{heading} · {}{}",
+                        match_state.label(),
+                        if target_only {
+                            "（仅目标命中）"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                if match_state != Truth::Yes {
+                    continue;
+                }
+                job.result.matched.push(spec.name.clone());
+                let steps = match plan::expand(spec, &self.book, &self.templates) {
+                    Ok(items) => items,
+                    Err(e) => {
+                        job.result.fail(e);
+                        return Some(job.result);
+                    }
+                };
+                let mut completed = !steps.is_empty();
+                let mut edited_history = false;
+                for step in steps {
+                    if !live() {
+                        return None;
+                    }
+                    let title = match step.op {
+                        Op::Transform(a) => a.title().to_owned(),
+                        Op::Template(pin) => format!("模板 v{}", pin.revision),
+                        Op::Workflow(_) => "流程".into(),
+                    };
+                    for track in [Route::History, Route::System] {
+                        let current = match (copy, track) {
+                            (true, Route::History) if step.route != Route::System => &mut history,
+                            (true, Route::System) if step.route != Route::History => {
+                                wants_system = true;
+                                &mut system
+                            }
+                            (false, Route::System) => &mut system,
+                            _ => continue,
+                        };
+                        if !live() {
+                            return None;
+                        }
+                        let Some(left) = budget.checked_sub(current.size()) else {
+                            job.result.fail("累计处理内容超过 32 MiB，已停止");
+                            return Some(job.result);
+                        };
+                        budget = left;
+                        let route = if copy { track.label() } else { "处理结果" };
+                        match job.apply(&step, current) {
+                            Ok((value, done)) => {
+                                if simulation {
+                                    job.result.trace.push(format!(
+                                        "{route} · {title} · {}",
+                                        if done { "已执行" } else { "已跳过" }
+                                    ));
+                                }
+                                edited_history |= done && copy && track == Route::History;
+                                *current = value;
+                                completed &= done;
+                            }
+                            Err(e) => {
+                                job.result.fail(format!("{heading} · {title} · {e}"));
+                                return Some(job.result);
+                            }
+                        }
+                    }
+                }
+                if edited_history {
+                    job.result.applied.push(Pin {
+                        id: record.id,
+                        revision: record.active.unwrap(),
+                    });
+                }
+                if proposal == Some(record.id) {
+                    job.result.positive = completed
+                }
+                if spec.stop {
+                    stopped = true;
+                }
+            }
+        }
+        if copy {
+            job.result.history = Some(history);
+            if wants_system && system != input.data {
+                job.result.system = Some(system);
+            }
+            self.exclusions(input, proposal, &mut job.result);
+        } else {
+            job.result.output = Some(system);
+        }
+        live().then_some(job.result)
+    }
+
+    pub fn simulate(
+        &self,
+        request: u64,
+        selected: Pin,
+        sample: &Sample,
+        live: impl Fn() -> bool,
+    ) -> Option<Report> {
+        let wrong = |s: &'static str| {
+            let mut result = Outcome::empty();
+            result.fail(s);
+            Some(result.report(request))
+        };
+        if self.book.record(selected.id).and_then(|r| r.active) != Some(selected.revision) {
+            return wrong("模拟版本已变化");
+        }
+        let Some(spec) = self.book.pinned(selected) else {
+            return wrong("模拟版本已变化");
+        };
+        let protected = match self.policy.protect(Payload {
+            text: sample.text.clone(),
+            html: sample.html.clone(),
+        }) {
+            Ok(data) => Arc::new(data),
+            Err(_) => return wrong("请提供可用的隔离样本"),
+        };
+        let source = if sample.source.trim().is_empty() {
+            Origin::Unknown
+        } else {
+            Origin::Verified(sample.source.trim().to_owned())
+        };
+        let target = (!sample.target.trim().is_empty()).then(|| sample.target.trim().to_owned());
+        let input = Input {
+            data: protected,
+            source,
+            target,
+            answers: if matches!(spec.hook, Hook::Paste | Hook::Flow) {
+                sample.answers.clone()
+            } else {
+                vec![]
+            },
+        };
+        self.run(spec.hook, &input, Some(selected.id), live)
+            .map(|r| r.report(request))
+    }
+}
+
+#[cfg(test)]
+mod tests;

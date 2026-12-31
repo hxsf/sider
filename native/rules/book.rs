@@ -1,0 +1,292 @@
+//! Ordered definitions only. The publisher is responsible for validating the
+//! proposed execution plan and its evidence before admitting a change.
+use super::{Op, Pin, Spec};
+use crate::storage::Error;
+use rusqlite::{Connection, Transaction};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, io};
+
+const MAX_ENTRIES: usize = 64;
+const MAX_VERSIONS: usize = 128;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+const STALE: &str = "规则已变化，请重新核对";
+const INVALID: &str = "无法核对规则目录和版本";
+const LARGE: &str = "规则、草稿与旧版本合计超过 2 MiB";
+
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Book {
+    pub revision: u64,
+    pub paused: bool,
+    pub entries: Vec<Record>,
+    // Never derive a new ID from the remaining rows, even after deleting all.
+    serial: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub id: u64,
+    pub draft: Option<Spec>,
+    /// Append-only. Revision numbers start at one and never shift.
+    pub versions: Vec<Spec>,
+    pub active: Option<u64>,
+    pub enabled: bool,
+}
+
+impl Record {
+    fn version(&self, revision: u64) -> Option<&Spec> {
+        self.versions
+            .get(usize::try_from(revision.checked_sub(1)?).ok()?)
+    }
+
+    pub fn published(&self) -> Option<&Spec> {
+        self.version(self.active?)
+    }
+
+    // Drafts, disabled steps, inactive versions and paused rules still own
+    // their references. An older revision may become active again.
+    fn operations(&self) -> impl Iterator<Item = &Op> {
+        self.draft
+            .iter()
+            .chain(&self.versions)
+            .flat_map(|s| &s.steps)
+            .map(|step| &step.op)
+    }
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Draft { id: Option<u64>, spec: Spec },
+    Publish(u64),
+    Activate(Pin),
+    Enable(u64, bool),
+    Move(u64, isize),
+    Delete(u64),
+    Pause(bool),
+}
+
+impl Book {
+    pub fn record(&self, id: u64) -> Option<&Record> {
+        self.entries.iter().find(|r| r.id == id)
+    }
+
+    pub fn pinned(&self, pin: Pin) -> Option<&Spec> {
+        self.record(pin.id)?.version(pin.revision)
+    }
+
+    pub fn uses_template(&self, id: u64) -> bool {
+        self.entries
+            .iter()
+            .flat_map(Record::operations)
+            .any(|op| matches!(op, Op::Template(pin) if pin.id == id))
+    }
+
+    fn index(&self, id: u64) -> Result<usize, &'static str> {
+        self.entries.iter().position(|r| r.id == id).ok_or(STALE)
+    }
+
+    fn edit(&mut self, id: u64) -> Result<&mut Record, &'static str> {
+        let index = self.index(id)?;
+        Ok(&mut self.entries[index])
+    }
+
+    /// Publish a new value only after checking the whole candidate, including
+    /// its encoded size. Never roll the book generation back with a rule.
+    pub fn apply(&mut self, expected: u64, change: Change) -> Result<(), &'static str> {
+        if self.revision != expected {
+            return Err(STALE);
+        }
+        let mut next = self.clone();
+        next.revision = expected.checked_add(1).ok_or("规则变更次数已达上限")?;
+        match change {
+            Change::Draft { id: Some(id), spec } => next.edit(id)?.draft = Some(spec),
+            Change::Draft { id: None, spec } => {
+                next.serial = next.serial.checked_add(1).ok_or("规则编号已用尽")?;
+                next.entries.push(Record {
+                    id: next.serial,
+                    draft: Some(spec),
+                    versions: Vec::new(),
+                    active: None,
+                    enabled: false,
+                });
+            }
+            Change::Publish(id) => {
+                let r = next.edit(id)?;
+                r.versions.push(r.draft.take().ok_or("请先保存草稿")?);
+                r.active = Some(r.versions.len() as u64);
+                r.enabled = true;
+            }
+            Change::Activate(pin) => {
+                let r = next.edit(pin.id)?;
+                r.version(pin.revision).ok_or("没有这个已发布版本")?;
+                r.active = Some(pin.revision);
+            }
+            Change::Enable(id, enabled) => {
+                let r = next.edit(id)?;
+                r.published().ok_or("请先发布草稿")?;
+                r.enabled = enabled;
+            }
+            Change::Move(id, offset) => {
+                let from = next.index(id)?;
+                let to = from
+                    .checked_add_signed(offset)
+                    .filter(|&i| i < next.entries.len() && i != from)
+                    .ok_or("无法移动到这个位置")?;
+                let item = next.entries.remove(from);
+                next.entries.insert(to, item);
+            }
+            Change::Delete(id) => {
+                let index = next.index(id)?;
+                if next
+                    .entries
+                    .iter()
+                    .filter(|r| r.id != id)
+                    .flat_map(Record::operations)
+                    .any(|op| matches!(op, Op::Workflow(pin) if pin.id == id))
+                {
+                    return Err("其他草稿或已发布版本仍引用这个工作流，无法删除");
+                }
+                next.entries.remove(index);
+            }
+            Change::Pause(paused) => next.paused = paused,
+        }
+        next.encode()?;
+        *self = next;
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.entries.len() > MAX_ENTRIES {
+            return Err("规则和工作流合计最多 64 条");
+        }
+        if self.serial > self.revision || self.revision == 0 && self.paused {
+            return Err(INVALID);
+        }
+        let mut ids = BTreeSet::new();
+        for r in &self.entries {
+            if r.versions.len() > MAX_VERSIONS {
+                return Err("每条规则或工作流最多保留 128 个版本");
+            }
+            if r.id == 0 || r.id > self.serial || !ids.insert(r.id) {
+                return Err(INVALID);
+            }
+            if r.versions.is_empty() {
+                if r.draft.is_none() || r.enabled || r.active.is_some() {
+                    return Err(INVALID);
+                }
+            } else if r.published().is_none() {
+                return Err(INVALID);
+            }
+        }
+        Ok(())
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, &'static str> {
+        self.validate()?;
+        let mut json = Bounded(Vec::new());
+        serde_json::to_writer(&mut json, self).map_err(|_| LARGE)?;
+        Ok(json.0)
+    }
+}
+
+// Stop at the bound while encoding, including escaped characters in literals.
+struct Bounded(Vec<u8>);
+impl io::Write for Bounded {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > MAX_BYTES - self.0.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Existing stores have user_version 1 and no rule table. Only an absent
+/// table represents a fresh book. Never silently discard an unreadable row.
+pub(crate) fn load(db: &Connection) -> Result<Book, Error> {
+    let objects = db.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE type='table') FROM main.sqlite_schema
+         WHERE name='rule_book' COLLATE NOCASE",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    match objects {
+        (0, 0) => return Ok(Book::default()),
+        (1, 1) => (),
+        _ => return Err(Error::Invalid),
+    }
+    let mut stmt = db.prepare("SELECT singleton,format,body FROM main.rule_book LIMIT 2")?;
+    let mut rows = stmt.query([])?;
+    let row = rows.next()?.ok_or(Error::Invalid)?;
+    if row.get::<_, i64>(0).map_err(|_| Error::Invalid)? != 1 {
+        return Err(Error::Invalid);
+    }
+    if row.get::<_, i64>(1).map_err(|_| Error::Invalid)? != 1 {
+        return Err(Error::Version);
+    }
+    let data = row.get_ref(2)?.as_blob().map_err(|_| Error::Invalid)?;
+    if data.len() > MAX_BYTES {
+        return Err(Error::Invalid);
+    }
+    let book: Book = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    if book.revision == 0 || rows.next()?.is_some() {
+        return Err(Error::Invalid);
+    }
+    book.validate().map_err(|_| Error::Invalid)?;
+    Ok(book)
+}
+
+/// The storage owner commits the enclosing transaction and publishes the
+/// resulting state. This function never opens a connection or commits it.
+pub(crate) fn save(tx: &Transaction<'_>, before: &Book, after: &Book) -> Result<(), Error> {
+    if before == after {
+        return Ok(());
+    }
+    if after.revision <= before.revision || after.serial < before.serial || &load(tx)? != before {
+        return Err(Error::Invalid);
+    }
+    for r in &after.entries {
+        if r.id <= before.serial
+            && before
+                .record(r.id)
+                .is_none_or(|old| !r.versions.starts_with(&old.versions))
+        {
+            return Err(Error::Invalid);
+        }
+    }
+    let bytes = after.encode().map_err(|_| Error::Invalid)?;
+    tx.execute_batch("SAVEPOINT cliploom_book_edit")?;
+    let result = write(tx, before.revision == 0, &bytes);
+    if result.is_err() {
+        tx.execute_batch("ROLLBACK TO cliploom_book_edit")?;
+    }
+    tx.execute_batch("RELEASE cliploom_book_edit")?;
+    result
+}
+
+fn write(tx: &Transaction<'_>, first: bool, data: &[u8]) -> Result<(), Error> {
+    let sql = if first {
+        tx.execute_batch(
+            "CREATE TABLE main.rule_book (
+               singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+               format INTEGER NOT NULL,
+               body BLOB NOT NULL CHECK(typeof(body)='blob' AND length(body) BETWEEN 1 AND 2097152)
+             );",
+        )?;
+        "INSERT INTO main.rule_book(singleton,format,body) VALUES(1,1,?1)"
+    } else {
+        "UPDATE main.rule_book SET body=?1 WHERE singleton=1 AND format=1"
+    };
+    if tx.execute(sql, [data])? != 1 {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "book/tests.rs"]
+mod tests;

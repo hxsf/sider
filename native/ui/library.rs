@@ -189,6 +189,12 @@ impl Sheet {
                 Page::Enable => {
                     ui.text("从下一次复制开始保留").font_bold().text_size(18);
                     let templates = s.templates().current().len();
+                    let rules = s.rules().entries.len();
+                    if rules > 0 {
+                        ui.text(format!("切换后会清除 {rules} 条临时规则与流程。"))
+                            .w_fill()
+                            .text_color(WARN);
+                    }
                     if templates > 0 {
                         ui.text(format!(
                             "切换后会清除 {templates} 个临时模板，不会自动转存。"

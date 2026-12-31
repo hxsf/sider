@@ -490,6 +490,8 @@ impl Panel {
             (m.to_string(), TEAL)
         } else if s.demo {
             ("示例操作不会读写系统剪贴板".into(), MUTED)
+        } else if let Some(note) = s.rule_note() {
+            (note.into(), MUTED)
         } else if let Some(e) = s.capture_issue {
             (e.message().into(), WARN)
         } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
@@ -581,6 +583,8 @@ impl Panel {
             && !s.busy()
             && Some(p.view) == s.selected.ready()
             && !s.mask_reset_required();
+        let missing = p.missing.is_some();
+        let frozen = p.frozen;
         let long = p
             .result
             .as_ref()
@@ -589,22 +593,54 @@ impl Panel {
             && !s.transient_output()
             && (s.is_draft() || !p.steps.is_empty() && !p.bypass);
         let bypass = p.bypass;
+        let reusable = !frozen && !p.steps.is_empty() && !p.bypass;
         let key = p.view;
         let stamp = (key.session, key.revision, p.request);
         let narrow = ui.window_size().0 < 680.;
         ui.key(("draft-tools", stamp), |ui| {
+            if reusable {
+                let b = ui
+                    .button("存为规则")
+                    .aria_label("存为规则")
+                    .tooltip("将手动步骤存为草稿，不带入样本和填写值")
+                    .icon(I::ListTree)
+                    .small()
+                    .outline()
+                    .disabled(!enabled);
+                if (if narrow { b.icon_only() } else { b }).clicked() {
+                    match s.manual_rule() {
+                        Ok(spec) => {
+                            s.show_settings();
+                            self.open_rules(ui, s, Some(spec));
+                        }
+                        Err(e) => s.message = Some(e),
+                    }
+                    return;
+                }
+            }
+            let template_label = if missing {
+                "填写必填项"
+            } else {
+                "套用模板"
+            };
             let template = ui
-                .button("套用模板")
-                .aria_label("套用模板")
+                .button(template_label)
+                .aria_label(template_label)
                 .icon(I::FileText)
                 .small()
                 .outline()
                 .tooltip(if bypass {
                     "恢复处理后可套用模板"
                 } else {
-                    "套用模板"
+                    template_label
                 })
-                .disabled(!enabled || bypass || s.updating_templates());
+                .disabled(
+                    frozen
+                        || (!enabled && !missing)
+                        || s.busy()
+                        || bypass
+                        || s.updating_templates(),
+                );
             if (if narrow {
                 template.icon_only()
             } else {
@@ -811,13 +847,12 @@ impl Panel {
             // to another selection or a newly available permission.
             let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
             let paste = s.target_available();
-            let processed = s
-                .preview()
-                .is_some_and(|p| !p.steps.is_empty() && !p.bypass);
+            let processed = s.preview().is_some_and(|p| p.processed());
+            let review = s.paste_review_required();
             let request = s.preview().map(|p| (p.request, p.ready()));
             let empty = s.may_fill_empty();
             let pending = s.destination_pending();
-            ui.key((stamp, paste, request, empty, pending), |ui| {
+            ui.key((stamp, paste, request, empty, pending, review), |ui| {
                 if pending {
                     if ui
                         .button("重新确认副本")
@@ -875,6 +910,19 @@ impl Panel {
                     Self::submit(s, Intent::Copy)
                 }
                 if paste {
+                    if review {
+                        if ui
+                            .button("预览粘贴规则")
+                            .primary()
+                            .aria_label("预览粘贴规则")
+                            .tooltip("核对结果后再确认粘贴")
+                            .disabled(!enabled || !s.anchor_ready() || s.updating_rules())
+                            .clicked()
+                        {
+                            s.review_paste()
+                        }
+                        return;
+                    }
                     let app = s.target_name().unwrap_or("原窗口");
                     let max = if w < 410. {
                         4
@@ -1004,6 +1052,25 @@ impl Panel {
             .rounded(12)
             .bg(WHITE)
             .children(|ui| {
+                if !row.applied.is_empty() {
+                    let names = row
+                        .applied
+                        .iter()
+                        .map(|pin| {
+                            let name = s
+                                .rules()
+                                .pinned(*pin)
+                                .map_or("已删除的规则", |spec| spec.name.as_str());
+                            format!("{name} v{}", pin.revision)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    ui.text(format!("历史处理 · {names}"))
+                        .w_fill()
+                        .text_color(TEAL)
+                        .text_size(13);
+                    line(ui);
+                }
                 let text = ui
                     .text(&plain[..end])
                     .text_size(16)

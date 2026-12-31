@@ -1,0 +1,496 @@
+//! T27–T32. Exercise the same engine used for live events with synthetic
+//! payloads only. Positive evidence belongs to a single selected version.
+use super::*;
+use crate::rules::{
+    Spec,
+    book::Change,
+    conditions::{Conditions, Field, MatchMode, Test},
+};
+
+fn rule(name: &str, hook: Hook, steps: Vec<Step>) -> Spec {
+    Spec {
+        name: name.into(),
+        hook,
+        conditions: Conditions::default(),
+        steps,
+        stop: false,
+    }
+}
+
+fn action(action: Action, route: Route) -> Step {
+    Step {
+        route,
+        ..Step::new(Op::Transform(action))
+    }
+}
+
+fn test(field: Field, value: &str) -> Test {
+    Test {
+        field,
+        value: value.into(),
+        not: false,
+    }
+}
+
+fn publish(book: &mut Book, id: Option<u64>, spec: Spec) -> Pin {
+    book.apply(book.revision, Change::Draft { id, spec })
+        .unwrap();
+    let id = id.unwrap_or_else(|| book.entries.last().unwrap().id);
+    book.apply(book.revision, Change::Publish(id)).unwrap();
+    Pin {
+        id,
+        revision: book.record(id).unwrap().active.unwrap(),
+    }
+}
+
+fn environment(book: Book, templates: Catalog) -> Environment {
+    plan::validate(&book, &templates).unwrap();
+    Environment {
+        book: Arc::new(book),
+        templates,
+        policy: Policy::default(),
+        date: "2026-12-31".into(),
+    }
+}
+
+fn input(text: &str) -> Input {
+    Input {
+        data: Arc::new(Payload::plain(text)),
+        source: Origin::Unknown,
+        target: None,
+        answers: Vec::new(),
+    }
+}
+
+fn sample(text: &str) -> Sample {
+    Sample {
+        text: text.into(),
+        ..Sample::default()
+    }
+}
+
+#[test]
+fn t29_predicates_read_the_original_while_each_lane_accumulates_its_own_actions() {
+    let source = " A \n A ";
+    let mut b = Book::default();
+    let mut selection = None;
+    for (name, op, route) in [
+        ("unique", Action::Deduplicate, Route::History),
+        ("trim", Action::TrimLines, Route::System),
+        ("lower", Action::Lower, Route::System),
+    ] {
+        let mut s = rule(name, Hook::Copy, vec![action(op, route)]);
+        s.conditions.tests.push(test(Field::Contains, source));
+        selection = Some(publish(&mut b, None, s));
+    }
+    let env = environment(b, Catalog::default());
+    let event = input(source);
+    let live = env.run(Hook::Copy, &event, None, || true).unwrap();
+    assert_eq!(live.matched, ["unique", "trim", "lower"]);
+    assert!(live.history.unwrap().text == " A ");
+    assert!(live.system.unwrap().text == "a\na");
+    assert!(event.data.text == source);
+    let report = env
+        .simulate(31, selection.unwrap(), &sample(source), || true)
+        .unwrap();
+    assert_eq!(report.request, 31);
+    assert!(report.positive && report.history.as_deref() == Some(" A "));
+    assert!(report.system.as_deref() == Some("a\na") && report.output.is_none());
+
+    let stale = std::cell::Cell::new(0);
+    assert!(
+        env.run(Hook::Copy, &event, None, || {
+            stale.set(stale.get() + 1);
+            stale.get() < 5
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn history_only_meeting_cleanup_never_creates_a_system_candidate() {
+    let mut b = Book::default();
+    let pin = publish(
+        &mut b,
+        None,
+        rule(
+            "meeting",
+            Hook::Copy,
+            vec![
+                action(Action::TrimLines, Route::History),
+                action(Action::Deduplicate, Route::History),
+            ],
+        ),
+    );
+    let m4 = "会议要点\n    更新安装指南\n整理会议记录\n更新安装指南";
+    let m3 = "会议要点\n更新安装指南\n整理会议记录";
+    let env = environment(b, Catalog::default());
+    let report = env.simulate(7, pin, &sample(m4), || true).unwrap();
+    assert!(report.positive && report.history.as_deref() == Some(m3));
+    assert!(report.system.is_none() && report.output.is_none());
+}
+
+#[test]
+fn t28_a_negated_unknown_source_cannot_match_but_a_proven_target_can() {
+    let mut b = Book::default();
+    let mut s = rule(
+        "target",
+        Hook::Paste,
+        vec![action(Action::Lower, Route::History)],
+    );
+    s.conditions = Conditions {
+        mode: MatchMode::Any,
+        tests: vec![
+            Test {
+                not: true,
+                ..test(Field::Source, "Editor")
+            },
+            test(Field::Target, "Notes"),
+        ],
+    };
+    let pin = publish(&mut b, None, s);
+    let env = environment(b, Catalog::default());
+    let mut event = input("CASE");
+    event.source = Origin::Inferred("Browser".into());
+    let unchanged = env.run(Hook::Paste, &event, None, || true).unwrap();
+    assert!(unchanged.matched.is_empty() && unchanged.output.unwrap().text == "CASE");
+    let mut example = sample("CASE");
+    let unknown = env.simulate(8, pin, &example, || true).unwrap();
+    assert!(!unknown.positive && unknown.trace.iter().any(|t| t.contains("无法判定")));
+    example.target = " notes ".into();
+    let target = env.simulate(9, pin, &example, || true).unwrap();
+    assert!(target.positive && target.output.as_deref() == Some("case"));
+    assert!(target.trace.iter().any(|t| t.contains("仅目标命中")));
+    example.source = "Browser".into();
+    let both = env.simulate(10, pin, &example, || true).unwrap();
+    assert!(both.positive && !both.trace.iter().any(|t| t.contains("仅目标命中")));
+}
+
+#[test]
+fn stop_hides_later_copy_rules_but_not_exclusions_or_a_separate_paste() {
+    let mut b = Book::default();
+    let mut first = rule(
+        "first",
+        Hook::Copy,
+        vec![action(Action::Upper, Route::Both)],
+    );
+    first.stop = true;
+    let first = publish(&mut b, None, first);
+    let later = publish(
+        &mut b,
+        None,
+        rule(
+            "later",
+            Hook::Copy,
+            vec![action(Action::Lower, Route::Both)],
+        ),
+    );
+    let mut block = rule("guard", Hook::Block, vec![]);
+    block.conditions = Conditions {
+        mode: MatchMode::Any,
+        tests: vec![
+            test(Field::Contains, "deny"),
+            test(Field::Contains, "PRIVATE"),
+        ],
+    };
+    let guard = publish(&mut b, None, block);
+    publish(
+        &mut b,
+        None,
+        rule(
+            "paste",
+            Hook::Paste,
+            vec![action(Action::Lower, Route::History)],
+        ),
+    );
+    let env = environment(b, Catalog::default());
+
+    let stopped = env.simulate(1, later, &sample("mixed"), || true).unwrap();
+    assert!(!stopped.positive);
+    assert!(
+        stopped
+            .trace
+            .iter()
+            .any(|t| t.contains("later") && t.contains("未到达"))
+    );
+    assert!(
+        stopped.history.as_deref() == Some("MIXED") && stopped.system.as_deref() == Some("MIXED")
+    );
+    let paste = env
+        .run(Hook::Paste, &input("MiXeD"), None, || true)
+        .unwrap();
+    assert!(paste.output.unwrap().text == "mixed");
+
+    // One exclusion matches only the initial input and one only the result.
+    for text in ["deny", "private"] {
+        let blocked = env.run(Hook::Copy, &input(text), None, || true).unwrap();
+        assert!(blocked.blocked && blocked.history.is_none() && blocked.system.is_none());
+        let rejected = env.simulate(2, first, &sample(text), || true).unwrap();
+        assert!(!rejected.positive && rejected.history.is_none() && rejected.system.is_none());
+        let proof = env.simulate(3, guard, &sample(text), || true).unwrap();
+        assert!(proof.positive && proof.history.is_none() && proof.system.is_none());
+    }
+}
+
+#[test]
+fn pause_preserves_exclusions_and_uncertainty_is_neither_consent_nor_a_positive_example() {
+    let mut b = Book::default();
+    publish(
+        &mut b,
+        None,
+        rule(
+            "ordinary",
+            Hook::Copy,
+            vec![action(Action::Upper, Route::Both)],
+        ),
+    );
+    let mut block = rule("guard", Hook::Block, vec![]);
+    block.conditions.tests.push(Test {
+        not: true,
+        ..test(Field::Source, "Editor")
+    });
+    let guard = publish(&mut b, None, block);
+    b.apply(b.revision, Change::Pause(true)).unwrap();
+    let env = environment(b, Catalog::default());
+    assert!(!env.enabled(Hook::Copy) && env.enabled(Hook::Block));
+    let mut event = input("approved");
+    for source in [
+        Origin::Unknown,
+        Origin::Manual,
+        Origin::Inferred("Editor".into()),
+        Origin::Verified("Other".into()),
+    ] {
+        event.source = source;
+        let result = env.run(Hook::Copy, &event, None, || true).unwrap();
+        assert!(result.blocked && result.history.is_none() && result.system.is_none());
+        assert!(result.matched.is_empty());
+    }
+    let report = env
+        .simulate(4, guard, &sample("approved"), || true)
+        .unwrap();
+    assert!(!report.positive && report.history.is_none() && report.system.is_none());
+    event.source = Origin::Verified("Editor".into());
+    let allowed = env.run(Hook::Copy, &event, None, || true).unwrap();
+    assert!(!allowed.blocked && allowed.system.is_none());
+    assert!(Arc::ptr_eq(allowed.history.as_ref().unwrap(), &event.data));
+}
+
+#[test]
+fn a_protective_signature_skip_does_not_count_as_a_successful_execution() {
+    let mut b = Book::default();
+    let pin = publish(
+        &mut b,
+        None,
+        rule(
+            "clean",
+            Hook::Copy,
+            vec![action(Action::CleanLink, Route::Both)],
+        ),
+    );
+    let env = environment(b, Catalog::default());
+    let signed = "https://example.com/a?utm_source=mail&X-Amz-Signature=example#intro";
+    let report = env.simulate(1, pin, &sample(signed), || true).unwrap();
+    assert!(!report.positive && report.history.as_deref() == Some(signed));
+    assert!(report.system.is_none() && report.trace.iter().any(|t| t.contains("已跳过")));
+    let regular = sample("https://example.com/a?utm_source=mail#intro");
+    let valid = env.simulate(2, pin, &regular, || true).unwrap();
+    assert!(valid.positive && valid.history.as_deref() == Some("https://example.com/a#intro"));
+    assert!(valid.history == valid.system);
+}
+
+#[test]
+fn a_late_failure_revokes_an_earlier_positive_and_discards_both_outputs() {
+    let mut b = Book::default();
+    let earlier = publish(
+        &mut b,
+        None,
+        rule("trim", Hook::Copy, vec![action(Action::Trim, Route::Both)]),
+    );
+    publish(
+        &mut b,
+        None,
+        rule(
+            "json",
+            Hook::Copy,
+            vec![action(Action::PrettyJson, Route::System)],
+        ),
+    );
+    let env = environment(b, Catalog::default());
+    let invalid = input("   not JSON   ");
+    let result = env.run(Hook::Copy, &invalid, None, || true).unwrap();
+    assert!(result.error.is_some() && result.history.is_none() && result.system.is_none());
+    let report = env
+        .simulate(5, earlier, &sample(&invalid.data.text), || true)
+        .unwrap();
+    assert!(!report.positive && report.history.is_none() && report.system.is_none());
+    assert!(report.trace.iter().any(|t| t.contains("已执行")));
+}
+
+#[test]
+fn each_invocation_of_one_template_has_its_own_answers_and_missing_slot() {
+    let mut c = Catalog::default();
+    c.apply(crate::template::catalog::Change::Create {
+        name: "greeting".into(),
+        body: "{{姓名}} / {{姓名}} · {{内容}}".into(),
+    })
+    .unwrap();
+    let template = Pin {
+        id: c.current()[0].id,
+        revision: 1,
+    };
+    let mut b = Book::default();
+    let flow = publish(
+        &mut b,
+        None,
+        rule(
+            "reusable",
+            Hook::Flow,
+            vec![Step::new(Op::Template(template))],
+        ),
+    );
+    let pin = publish(
+        &mut b,
+        None,
+        rule(
+            "compound",
+            Hook::Paste,
+            vec![Step::new(Op::Workflow(flow)); 2],
+        ),
+    );
+    let env = environment(b, c);
+    let mut example = sample("initial");
+    let first = env.simulate(1, pin, &example, || true).unwrap();
+    assert!(!first.positive && first.output.is_none());
+    let missing = first.missing.unwrap();
+    assert_eq!(missing.slot, 0);
+    assert_eq!(missing.pin, template);
+    assert_eq!(missing.fields.len(), 1);
+    example.answers.push(vec![Some("{{日期}}".into())]);
+    let second = env.simulate(2, pin, &example, || true).unwrap();
+    assert!(!second.positive && second.output.is_none());
+    assert_eq!(second.missing.unwrap().slot, 1);
+    example.answers.push(vec![Some("　 ".into())]);
+    let blank = env.simulate(3, pin, &example, || true).unwrap();
+    assert!(!blank.positive && blank.output.is_none());
+    assert_eq!(blank.missing.unwrap().slot, 1);
+    example.answers[1] = vec![Some("B".into())];
+    let full = env.simulate(4, pin, &example, || true).unwrap();
+    assert!(
+        full.positive && full.output.as_deref() == Some("B / B · {{日期}} / {{日期}} · initial")
+    );
+    let mut event = input("initial");
+    event.answers = example.answers;
+    let actual = env.run(Hook::Paste, &event, None, || true).unwrap();
+    assert!(actual.transient && actual.output.unwrap().text == full.output.unwrap());
+}
+
+#[test]
+fn pinned_flow_versions_survive_activation_and_stale_simulations_cannot_certify_them() {
+    let mut b = Book::default();
+    let old = publish(
+        &mut b,
+        None,
+        rule(
+            "case",
+            Hook::Flow,
+            vec![action(Action::Lower, Route::History)],
+        ),
+    );
+    let new = publish(
+        &mut b,
+        Some(old.id),
+        rule(
+            "case",
+            Hook::Flow,
+            vec![action(Action::Upper, Route::System)],
+        ),
+    );
+    let both = publish(
+        &mut b,
+        None,
+        rule(
+            "pinned",
+            Hook::Copy,
+            vec![
+                Step {
+                    route: Route::System,
+                    ..Step::new(Op::Workflow(old))
+                },
+                Step {
+                    route: Route::History,
+                    ..Step::new(Op::Workflow(new))
+                },
+            ],
+        ),
+    );
+    for (active, stale) in [(new, old), (old, new)] {
+        b.apply(b.revision, Change::Activate(active)).unwrap();
+        let env = environment(b.clone(), Catalog::default());
+        let report = env.simulate(1, both, &sample("MiXeD"), || true).unwrap();
+        assert!(report.positive && report.history.as_deref() == Some("MIXED"));
+        assert!(report.system.as_deref() == Some("mixed"));
+        let wrong = env.simulate(2, stale, &sample("MiXeD"), || true).unwrap();
+        assert!(!wrong.positive && wrong.output.is_none());
+    }
+}
+
+#[test]
+fn manual_save_only_checks_the_exclusions_and_never_runs_copy_actions() {
+    let mut b = Book::default();
+    publish(
+        &mut b,
+        None,
+        rule(
+            "ordinary",
+            Hook::Copy,
+            vec![action(Action::Lower, Route::Both)],
+        ),
+    );
+    let mut guard = rule("exclude", Hook::Block, vec![]);
+    guard
+        .conditions
+        .tests
+        .push(test(Field::Contains, "blocked"));
+    publish(&mut b, None, guard);
+    let env = environment(b, Catalog::default());
+    let mut manual = input("UNCHANGED");
+    manual.source = Origin::Manual;
+    let allowed = env.run(Hook::Block, &manual, None, || true).unwrap();
+    assert!(!allowed.blocked && allowed.matched.is_empty() && allowed.system.is_none());
+    assert!(Arc::ptr_eq(allowed.history.as_ref().unwrap(), &manual.data));
+    manual.data = Arc::new(Payload::plain("blocked"));
+    let denied = env.run(Hook::Block, &manual, None, || true).unwrap();
+    assert!(denied.blocked && denied.history.is_none() && denied.system.is_none());
+}
+
+#[test]
+fn automatic_copy_uses_definition_defaults_and_rechecks_protection_between_steps() {
+    let mut b = Book::default();
+    let pin = publish(
+        &mut b,
+        None,
+        rule(
+            "excerpt",
+            Hook::Copy,
+            vec![
+                action(Action::Lower, Route::Both),
+                action(Action::Upper, Route::System),
+                Step::new(Op::Template(Pin { id: 0, revision: 2 })),
+            ],
+        ),
+    );
+    let mut env = environment(b, Catalog::default());
+    env.policy.mask = Some("sample".into());
+    let mut example = sample("SAMPLE Note");
+    example.answers = vec![vec![Some("form value".into())]];
+    let report = env.simulate(13, pin, &example, || true).unwrap();
+    assert!(report.positive && report.missing.is_none());
+    assert!(report.history.as_deref() == Some("2026-12-31 · 摘录\n••• note"));
+    assert!(report.system.as_deref() == Some("••• NOTE"));
+    let actual = env
+        .run(Hook::Copy, &input(&example.text), None, || true)
+        .unwrap();
+    assert!(!actual.transient);
+    assert!(actual.history.unwrap().text == report.history.unwrap());
+    assert!(actual.system.unwrap().text == report.system.unwrap());
+}

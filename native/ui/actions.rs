@@ -13,7 +13,9 @@ enum Edit {
 
 impl Panel {
     pub(super) fn in_actions(&self, s: &State) -> bool {
-        self.actions_scope == Some(s.scope) && s.screen == Screen::Preview && s.preview().is_some()
+        s.screen == Screen::Preview
+            && s.preview()
+                .is_some_and(|p| p.automatic || self.actions_scope == Some(s.scope))
     }
 
     pub(super) fn actions_shortcut(ui: &Ui<'_>) -> bool {
@@ -123,9 +125,8 @@ impl Panel {
         let (Some(p), Some(row)) = (s.preview(), s.selected_row()) else {
             return;
         };
-        let editable = !s.busy() && s.selected.ready() == Some(p.view);
-        let mut edit =
-            (editable && bypass && !p.steps.is_empty()).then_some(Edit::Bypass(!p.bypass));
+        let editable = !p.frozen && !s.busy() && s.selected.ready() == Some(p.view);
+        let mut edit = (editable && bypass && p.has_steps()).then_some(Edit::Bypass(!p.bypass));
         let input = &row.data.text;
         let source = if row.protected {
             "受保护文本"
@@ -137,10 +138,10 @@ impl Panel {
             "历史副本"
         };
         let narrow = w < 640.;
-        let compare = w >= 900. && !p.steps.is_empty() && !p.bypass;
+        let compare = w >= 900. && p.has_steps() && !p.bypass;
         let short = ui.window_size().1 < 352.;
         let result = p.result.as_ref().map_or("", |d| d.text.as_str());
-        let label = if p.steps.is_empty() {
+        let label = if !p.has_steps() {
             source
         } else if p.bypass {
             "已跳过处理"
@@ -161,7 +162,7 @@ impl Panel {
         let controls = |ui: &mut Ui<'_>, edit: &mut Option<Edit>| {
             ui.key((p.request, p.pending), |ui| {
                 parameters(ui, p, editable, edit);
-                if narrow && !p.steps.is_empty() {
+                if narrow && p.has_steps() {
                     body(ui, label, result, true);
                     line(ui);
                 }
@@ -181,7 +182,7 @@ impl Panel {
                     .gap(8)
                     .children(|ui| {
                         controls(ui, &mut edit);
-                        if p.steps.is_empty() {
+                        if !p.has_steps() {
                             line(ui);
                             body(ui, source, input, false);
                         }
@@ -222,13 +223,7 @@ impl Panel {
                             pane(ui, source, input, false, pane_width);
                         }
                         ui.key(p.request, |ui| {
-                            pane(
-                                ui,
-                                label,
-                                result,
-                                !p.steps.is_empty() && !p.bypass,
-                                pane_width,
-                            )
+                            pane(ui, label, result, p.has_steps() && !p.bypass, pane_width)
                         });
                     });
                 });
@@ -255,7 +250,7 @@ impl Panel {
             "含模板填写内容 · 仅本次使用"
         } else if p.bypass {
             "仅跳过本次动作，隐私保护仍生效"
-        } else if p.steps.is_empty() {
+        } else if !p.has_steps() {
             "选择动作查看结果，历史内容保持不变"
         } else if w < 850. {
             "仅输出纯文本 · 历史不变"
@@ -310,7 +305,12 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
     } else {
         return;
     };
-    ui.text(text).w_fill().text_size(13).text_color(color);
+    ui.text(text)
+        .w_fill()
+        .text_size(13)
+        .text_color(color)
+        .truncate()
+        .tooltip(text);
 }
 
 fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mut Option<Edit>) {
@@ -326,13 +326,25 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
         .items_center()
         .gap(6)
         .children(|ui| {
-            if p.steps.is_empty() {
+            if !p.has_steps() {
                 ui.text("预览").text_size(16).font_semibold();
                 hint(ui, "还没有添加动作");
                 return;
             }
-            let title = format!("{} 步 · {}", p.steps.len(), p.steps.last().unwrap().title());
-            ui.text(if p.steps.len() == 1 || narrow {
+            let title = match p.steps.last() {
+                Some(step) => format!("{} 步 · {}", p.steps.len(), step.title()),
+                None => "粘贴规则".to_owned(),
+            };
+            let steps = if p.automatic {
+                if steps.is_empty() {
+                    "粘贴规则".to_owned()
+                } else {
+                    format!("自动处理 → {steps}")
+                }
+            } else {
+                steps
+            };
+            ui.text(if (p.steps.len() == 1 && !p.automatic) || narrow {
                 &title
             } else {
                 &steps
@@ -349,7 +361,7 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
                     .icon(I::Undo)
                     .aria_label("撤销一步")
                     .tooltip("撤销一步")
-                    .disabled(!editable);
+                    .disabled(!editable || p.steps.is_empty());
                 if (if narrow { undo.icon_only() } else { undo }).clicked() {
                     *edit = Some(Edit::Undo);
                 }
@@ -361,7 +373,7 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
                     .icon_only()
                     .aria_label("清空步骤")
                     .tooltip("清空步骤")
-                    .disabled(!editable)
+                    .disabled(!editable || p.steps.is_empty())
                     .clicked()
                 {
                     *edit = Some(Edit::Reset);

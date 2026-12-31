@@ -152,6 +152,15 @@ pub fn direct(
     policy: &Policy,
     permit: &Permit,
 ) -> Result<Option<Payload>, Fault> {
+    let snap = direct_input(board, generation, policy, permit)?;
+    default_direct(&snap.data, snap.complete, snap.protected)
+}
+pub(crate) fn direct_input(
+    board: &dyn Clipboard,
+    generation: u64,
+    policy: &Policy,
+    permit: &Permit,
+) -> Result<Snapshot, Fault> {
     if !permit() {
         return Err(Fault::Expired);
     }
@@ -165,14 +174,21 @@ pub fn direct(
     if meta.generation != generation {
         return Err(Fault::Changed);
     }
-    let snap = read_allowed(board, &meta, policy, &bounded)?;
-    let trimmed = snap.data.text.trim();
+    read_allowed(board, &meta, policy, &bounded)
+}
+
+pub(crate) fn default_direct(
+    data: &Payload,
+    complete: bool,
+    protected: bool,
+) -> Result<Option<Payload>, Fault> {
+    let trimmed = data.text.trim();
     if trimmed.is_empty() {
         return Err(Fault::Invalid);
     }
-    if trimmed != snap.data.text || snap.protected {
+    if trimmed != data.text || protected {
         Ok(Some(Payload::plain(trimmed)))
-    } else if snap.complete {
+    } else if complete {
         Ok(None)
     } else {
         Err(Fault::Unsupported)
@@ -185,6 +201,8 @@ pub enum Intent {
     Replace,
     Paste,
     Direct,
+    /// After-save system output of explicitly enabled desktop rules only.
+    Rewrite,
 }
 impl Intent {
     pub fn sends(self) -> bool {
@@ -299,7 +317,7 @@ pub fn execute_io(
     if !permit() {
         return Verified::Failed(Fault::Expired);
     }
-    if intent == Intent::Replace && !board.can_replace() {
+    if matches!(intent, Intent::Replace | Intent::Rewrite) && !board.can_replace() {
         return Verified::Failed(Fault::Unsupported);
     }
     let meta = match board.metadata() {
@@ -308,6 +326,17 @@ pub fn execute_io(
     };
     if meta.generation != expected {
         return Verified::Failed(Fault::Changed);
+    }
+    if intent == Intent::Rewrite {
+        if meta.sensitive {
+            return Verified::Failed(Fault::Sensitive);
+        }
+        if meta.own || !meta.text {
+            return Verified::Failed(Fault::Changed);
+        }
+        if data.is_none_or(|d| d.html.is_some()) {
+            return Verified::Failed(Fault::Unsupported);
+        }
     }
     if !permit() {
         return Verified::Failed(Fault::Expired);
@@ -329,10 +358,10 @@ pub fn execute_io(
     {
         return Verified::Failed(Fault::Invalid);
     }
-    let mode = if intent == Intent::Replace {
-        WriteMode::ReplaceOld
-    } else {
-        WriteMode::User
+    let mode = match intent {
+        Intent::Replace => WriteMode::ReplaceOld,
+        Intent::Rewrite => WriteMode::Rule,
+        _ => WriteMode::User,
     };
     verify_publication(board, data, board.write(expected, data, mode, permit))
 }

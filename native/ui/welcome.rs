@@ -285,7 +285,9 @@ impl Panel {
                             {
                                 if retry {
                                     s.retry_library();
-                                } else if !s.templates().current().is_empty() {
+                                } else if !s.templates().current().is_empty()
+                                    || !s.rules().entries.is_empty()
+                                {
                                     self.open_library(ui, s, library::Page::Enable);
                                 } else {
                                     s.enable_library();
@@ -465,7 +467,8 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
             } else if !s.has_platform() {
                 "未连接系统剪贴板。可先试用内置示例。"
             } else if s.library_available() && tall {
-                "在本机查找文字和链接，开启前的内容不会被读取。\n选择本机历史后，下次启动可以继续使用。"
+                if s.temporary_rules_ended(){"锁屏已清除临时规则，记录已关闭。请先检查规则，再重新开启。"}else{
+                "在本机查找文字和链接，开启前的内容不会被读取。\n选择本机历史后，下次启动可以继续使用。"}
             } else if tall {
                 "在本机查找复制过的文字和链接，无需账号。\n仅保留本次记录，不读取开启前的内容。"
             } else if compact {

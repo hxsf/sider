@@ -1,0 +1,306 @@
+//! Rule transactions and the lifetime of their dry runs. No trace, sample,
+//! invocation answer or clipboard input can be serialized by Book.
+use super::*;
+use crate::{
+    rules::{
+        Hook, Op, Pin, Report, Route, Sample, Simulation, Spec, Step as RuleStep,
+        book::{Book, Change},
+        conditions::{Conditions, Field, MatchMode, Test},
+        execute::Environment,
+        plan,
+    },
+    storage::{Command, Edit},
+    transform::Action,
+};
+
+#[derive(Default)]
+pub(super) struct Automation {
+    pub(super) book: Arc<Book>,
+    proof: Option<Proof>,
+    pub(super) allow_writeback: bool,
+}
+struct Proof {
+    request: u64,
+    base: u64,
+    scope: u64,
+    next: Arc<Book>,
+    lease: Lease,
+    report: Option<Box<Report>>,
+}
+
+impl<H: Host> Session<H> {
+    pub fn rules(&self) -> &Book {
+        &self.automation.book
+    }
+    pub fn updating_rules(&self) -> bool {
+        self.local.rule_change.is_some()
+    }
+    pub fn can_writeback(&self) -> bool {
+        cfg!(windows)
+            && self.workers.replace
+            && self.is_saved()
+            && !self.locked
+            && !self.quit
+            && !self.library_blocked()
+    }
+    pub fn writeback_enabled(&self) -> bool {
+        self.can_writeback() && self.automation.allow_writeback
+    }
+    pub fn set_writeback(&mut self, active: bool) -> Result<(), &'static str> {
+        self.check_rule_context()?;
+        if active && !self.can_writeback() {
+            return Err("仅 Windows 开启本机历史后可启用回写");
+        }
+        self.invalidate();
+        self.automation.allow_writeback = active;
+        self.resume_monitor();
+        self.wake();
+        Ok(())
+    }
+    fn check_rule_context(&self) -> Result<(), &'static str> {
+        if self.screen != Screen::Settings
+            || !self.visible
+            || self.quit
+            || self.locked
+            || self.demo
+            || self.storage_busy()
+            || self.busy()
+            || self.updating_rules()
+            || self.updating_templates()
+            || self.is_saving()
+        {
+            return Err("请在设置中等待当前操作完成");
+        }
+        if self.mask_reset_required {
+            return Err("请先确认当前遮盖设置");
+        }
+        Ok(())
+    }
+    pub(super) fn environment(&self) -> Environment {
+        Environment {
+            book: self.automation.book.clone(),
+            templates: self.templates.clone(),
+            policy: self.policy.clone(),
+            date: self.date.clone(),
+        }
+    }
+    fn candidate_rules(&self, change: Change) -> Result<Arc<Book>, &'static str> {
+        let mut next = self.rules().clone();
+        next.apply(self.rules().revision, change)?;
+        plan::validate(&next, &self.templates)?;
+        Ok(Arc::new(next))
+    }
+    fn commit_rule_book(&mut self, next: Arc<Book>, activate: bool) -> Result<(), &'static str> {
+        self.check_rule_context()?;
+        let base = self.rules().revision;
+        if base.checked_add(1) != Some(next.revision) {
+            return Err("目录已变化，请重新试算");
+        }
+        if activate {
+            self.retire_feedback();
+            self.invalidate();
+        } else {
+            // Draft metadata has no effect on the active program. Preserve
+            // both the observation baseline and all already admitted copies.
+            self.discard_simulation();
+        }
+        self.message = None;
+        if self.is_saved() {
+            self.enqueue(
+                Command::Edit(Edit::Rules {
+                    base,
+                    next,
+                    lease: self.epoch().lease(),
+                }),
+                false,
+            );
+            if self.library_blocked() {
+                return Err("保存失败，已暂停记录");
+            }
+            self.local.activating = activate;
+        } else {
+            self.automation.book = next;
+        }
+        if activate {
+            self.resume_monitor();
+        }
+        self.wake();
+        Ok(())
+    }
+    pub fn change_rule(&mut self, change: Change) -> Result<(), &'static str> {
+        self.check_rule_context()?;
+        if matches!(
+            change,
+            Change::Publish(_) | Change::Activate(_) | Change::Enable(_, true)
+        ) {
+            return Err("请先按当前顺序联测，再确认发布或启用");
+        }
+        let activate = !matches!(change, Change::Draft { .. });
+        let next = self.candidate_rules(change)?;
+        self.commit_rule_book(next, activate)
+    }
+    pub fn discard_simulation(&mut self) {
+        if self
+            .automation
+            .proof
+            .take()
+            .is_some_and(|p| p.report.is_none())
+        {
+            self.workers.cancel_search()
+        }
+    }
+    pub fn simulate_rule(&mut self, change: Change, sample: &Sample) -> Result<u64, &'static str> {
+        self.discard_simulation();
+        self.check_rule_context()?;
+        let id = match change {
+            Change::Publish(id) | Change::Enable(id, true) => id,
+            Change::Activate(pin) => pin.id,
+            _ => return Err("请先选择草稿或要启用的版本"),
+        };
+        if sample.text.is_empty()
+            || sample.text.len() > 64 * 1024
+            || sample.html.as_ref().is_some_and(|s| s.len() > 64 * 1024)
+            || sample.source.len() > 256
+            || sample.target.len() > 256
+            || sample.answers.len() > 128
+            || sample
+                .answers
+                .iter()
+                .any(|fields| fields.len() > 12 || fields.iter().flatten().any(|v| v.len() > 4096))
+        {
+            return Err("请提供有效样本，正文和 HTML 分别不超过 64 KiB");
+        }
+        let next = self.candidate_rules(change)?;
+        let revision = next
+            .record(id)
+            .and_then(|r| r.active)
+            .ok_or("请先保存草稿")?;
+        let request = self.serial();
+        let mut env = self.environment();
+        env.book = next.clone();
+        self.automation.proof = Some(Proof {
+            request,
+            base: self.rules().revision,
+            scope: self.scope,
+            next,
+            lease: self.epoch().lease(),
+            report: None,
+        });
+        self.workers.simulate(Simulation {
+            request,
+            selected: Pin { id, revision },
+            env,
+            sample: sample.clone(),
+        });
+        self.wake();
+        Ok(request)
+    }
+    pub fn simulation(&self) -> Option<&Report> {
+        let proof = self.automation.proof.as_ref()?;
+        if !proof.lease.valid()
+            || proof.scope != self.scope
+            || proof.base != self.rules().revision
+            || self.screen != Screen::Settings
+            || !self.visible
+        {
+            return None;
+        }
+        proof.report.as_deref()
+    }
+    pub(super) fn receive_simulation(&mut self, report: Box<Report>) {
+        let base = self.rules().revision;
+        if let Some(p) = self.automation.proof.as_mut()
+            && p.request == report.request
+            && p.scope == self.scope
+            && p.base == base
+            && p.lease.valid()
+            && self.visible
+            && self.screen == Screen::Settings
+        {
+            p.report = Some(report);
+            self.wake();
+        }
+    }
+    pub fn publish_rule(&mut self, request: u64) -> Result<(), &'static str> {
+        self.check_rule_context()?;
+        if self
+            .simulation()
+            .is_none_or(|r| r.request != request || !r.positive)
+        {
+            return Err("请先为拟发布的版本完成一次有效联测");
+        }
+        let proof = self.automation.proof.take().ok_or("请重新联测")?;
+        self.commit_rule_book(proof.next, true)
+    }
+
+    /// A manual step is reusable as configuration only. Neither occurrences
+    /// in a particular URL, filled answers, nor an inferred source is copied.
+    pub fn manual_rule(&self) -> Result<Spec, &'static str> {
+        if self.demo
+            || !self.can_transform()
+            || self.trying_template()
+            || self
+                .preview()
+                .is_none_or(|p| !p.ready() || p.bypass || p.steps.is_empty())
+        {
+            return Err("请先手动添加动作并核对结果");
+        }
+        let mut steps = Vec::new();
+        for step in &self.actions.plan {
+            if !step.keep.is_empty() {
+                return Err("保留项按这条链接的位置选择，请先恢复默认清单再创建规则");
+            }
+            let op = match &step.template {
+                Some(fill) => Op::Template(Pin {
+                    id: fill.definition.id,
+                    revision: fill.definition.revision,
+                }),
+                None => Op::Transform(step.action),
+            };
+            steps.push(RuleStep {
+                op,
+                enabled: true,
+                route: Route::History,
+            });
+        }
+        let mut tests = Vec::new();
+        if matches!(
+            steps.first().map(|s| s.op),
+            Some(Op::Transform(Action::CleanLink))
+        ) {
+            tests.push(Test {
+                field: Field::Kind,
+                value: "link".into(),
+                not: false,
+            });
+        }
+        if let Some(row) = self.selected_row()
+            && let Origin::Verified(name) = &row.origin
+        {
+            tests.push(Test {
+                field: Field::Source,
+                value: name.clone(),
+                not: false,
+            });
+        }
+        tests.push(Test {
+            field: Field::Target,
+            value: self
+                .target_name()
+                .filter(|_| self.target_available())
+                .unwrap_or_default()
+                .into(),
+            not: false,
+        });
+        Ok(Spec {
+            name: "我的处理步骤".into(),
+            hook: Hook::Paste,
+            steps,
+            conditions: Conditions {
+                mode: MatchMode::All,
+                tests,
+            },
+            stop: false,
+        })
+    }
+}

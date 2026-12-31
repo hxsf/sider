@@ -455,3 +455,61 @@ fn an_empty_destination_reply_preserves_an_edit_and_requires_new_confirmation() 
         );
     }
 }
+
+#[path = "library/rules.rs"]
+mod rules;
+
+#[cfg(windows)]
+#[path = "library/writeback.rs"]
+mod writeback;
+
+#[test]
+fn a_lock_cannot_drop_temporary_exclusions_and_silently_resume_monitoring() {
+    use cliploom::rules::{
+        Hook, Sample, Spec,
+        book::Change,
+        conditions::{Conditions, Field, Test},
+    };
+    let mut r = Rig::new();
+    r.app.set_recording(Recording::On);
+    r.until(Session::primed);
+    r.app.show_settings();
+    let spec = Spec {
+        name: "skip".into(),
+        hook: Hook::Block,
+        conditions: Conditions {
+            tests: vec![Test {
+                field: Field::Contains,
+                value: "trade".into(),
+                not: false,
+            }],
+            ..Default::default()
+        },
+        stop: false,
+        steps: vec![],
+    };
+    r.app.change_rule(Change::Draft { id: None, spec }).unwrap();
+    let request = r
+        .app
+        .simulate_rule(
+            Change::Publish(1),
+            &Sample {
+                text: "trade".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    r.until(|s| s.simulation().is_some_and(|v| v.positive));
+    r.app.publish_rule(request).unwrap();
+    r.until(Session::primed);
+    r.app.native_event(NativeEvent::Lock);
+    r.app.native_event(NativeEvent::Unlock);
+    r.app.open(Invocation::default());
+    assert_eq!(r.app.screen, Screen::Start);
+    assert!(r.app.temporary_rules_ended() && !r.watching());
+    assert_eq!(r.app.recording, Recording::Off);
+    assert!(r.app.rules().entries.is_empty());
+    r.change("trade");
+    r.app.pump();
+    assert_eq!(r.app.stats(), (0, 0, 0));
+}

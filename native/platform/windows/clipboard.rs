@@ -1,14 +1,18 @@
 //! The CPUI thread never calls GetClipboardData. A delayed provider can block
 //! that call. The one bounded reader in the coordinator owns this work.
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, SetLastError};
 use windows_sys::Win32::System::{
     DataExchange::*,
     Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-    Ole::CF_UNICODETEXT,
+    Ole::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use super::{focus, wire};
 use crate::platform::{
@@ -16,6 +20,72 @@ use crate::platform::{
 };
 
 const TEXT: u32 = CF_UNICODETEXT as u32;
+// Windows may synthesize ANSI/OEM text and add the associated locale. No
+// other format can be replaced automatically by our one plain-text output.
+const PLAIN: [u32; 4] = [TEXT, CF_TEXT as u32, CF_OEMTEXT as u32, CF_LOCALE as u32];
+
+fn plain_formats(ids: &[u32]) -> Option<u8> {
+    let mut mask = 0u8;
+    for id in ids {
+        let bit = 1 << PLAIN.iter().position(|f| f == id)?;
+        if mask & bit != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    (mask & 1 != 0).then_some(mask)
+}
+
+// A bounded metadata probe on the resident worker threads. Never open the
+// board a second time or render delayed formats just for a possible rewrite.
+fn read_formats() -> Option<u8> {
+    let mut ids = [0u32; PLAIN.len() + 1];
+    let mut count = 0;
+    if unsafe { GetUpdatedClipboardFormats(ids.as_mut_ptr(), ids.len() as u32, &mut count) } == 0 {
+        return None;
+    }
+    plain_formats(ids.get(..count as usize)?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RuleSource {
+    generation: u64,
+    epoch: u64,
+    owner: usize,
+    pid: u32,
+    tid: u32,
+    formats: u8,
+}
+
+#[derive(Default)]
+struct RuleRead {
+    generation: u64,
+    approved: Option<RuleSource>,
+}
+
+impl RuleRead {
+    fn begin(&mut self, generation: u64) -> bool {
+        self.approved = None;
+        // Another read of this generation (e.g. direct enhancement) may
+        // retire the first observation but cannot grant it a new owner.
+        std::mem::replace(&mut self.generation, generation) != generation
+    }
+
+    fn finish(&mut self, before: RuleSource, after: Option<RuleSource>) {
+        if self.generation == before.generation && after == Some(before) {
+            self.approved = after;
+        }
+    }
+
+    fn take(&mut self, generation: u64) -> Result<RuleSource, Fault> {
+        let source = self.approved.take().ok_or(Fault::Unsupported)?;
+        if source.generation != generation {
+            return Err(Fault::Changed);
+        }
+        Ok(source)
+    }
+}
+
 const MARKERS: [&str; 6] = [
     "ExcludeClipboardContentFromMonitorProcessing",
     "Clipboard Viewer Ignore",
@@ -56,6 +126,24 @@ impl Lease {
             EnumClipboardFormats(0) == 0 && GetLastError() == 0
         };
         empty && sequence().is_none()
+    }
+    fn plain_formats(&self) -> Option<u8> {
+        let mut ids = [0; PLAIN.len() + 1];
+        let mut previous = 0;
+        for index in 0..ids.len() {
+            // Zero can mean either completion or failure. The fifth entry
+            // alone disproves eligibility, even if enumeration never ends.
+            unsafe { SetLastError(0) };
+            previous = unsafe { EnumClipboardFormats(previous) };
+            if previous == 0 {
+                if unsafe { GetLastError() } != 0 {
+                    return None;
+                }
+                return plain_formats(&ids[..index]);
+            }
+            ids[index] = previous;
+        }
+        None
     }
     fn close(self) -> bool {
         std::mem::forget(self);
@@ -147,6 +235,8 @@ pub(super) struct Board {
     // HWND is an opaque USER handle, not dereferenced on worker threads.
     window: usize,
     enabled: AtomicBool,
+    rule_epoch: AtomicU64,
+    rule_read: Mutex<RuleRead>,
     html: u32,
     markers: Vec<u32>,
 }
@@ -156,6 +246,8 @@ impl Board {
         Ok(Self {
             window: window as usize,
             enabled: AtomicBool::new(true),
+            rule_epoch: AtomicU64::new(0),
+            rule_read: Mutex::default(),
             html: registered("HTML Format")?,
             markers: MARKERS
                 .iter()
@@ -166,6 +258,54 @@ impl Board {
 
     pub(super) fn enable(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            // Revocation must never make the UI wait on a reader or writer.
+            self.rule_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn rule_source(&self, generation: u64, lease: Option<&Lease>) -> Option<RuleSource> {
+        let epoch = self.rule_epoch.load(Ordering::Acquire);
+        let owner = unsafe { GetClipboardOwner() };
+        if generation == 0
+            || owner.is_null()
+            || owner as usize == self.window
+            || !self.enabled.load(Ordering::Acquire)
+            || sequence() != Some(generation)
+        {
+            return None;
+        }
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(owner, &mut pid) };
+        if tid == 0 || pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        // Use the same snapshot API before, after and at publication. Also
+        // enumerate under the lock, including Windows' synthesized formats.
+        let formats = read_formats()?;
+        if let Some(lease) = lease
+            && (lease.plain_formats()? & formats != formats
+                || unsafe { GetOpenClipboardWindow() } as usize != self.window
+                || !focus::is_ours(self.window as HWND))
+        {
+            return None;
+        }
+        if self.sensitive()
+            || unsafe { IsClipboardFormatAvailable(TEXT) } == 0
+            || unsafe { GetClipboardOwner() } != owner
+            || sequence() != Some(generation)
+            || self.rule_epoch.load(Ordering::Acquire) != epoch
+        {
+            return None;
+        }
+        Some(RuleSource {
+            generation,
+            epoch,
+            owner: owner as usize,
+            pid,
+            tid,
+            formats,
+        })
     }
 
     fn sensitive(&self) -> bool {
@@ -277,6 +417,7 @@ impl Board {
         expected: Option<u64>,
         payload: &Payload,
         permit: &Permit,
+        rule: Option<RuleSource>,
     ) -> Written {
         let (text, html) = match self.prepare(payload) {
             Ok(blocks) => blocks,
@@ -293,6 +434,11 @@ impl Board {
         // Comparison and clear are in the same Win32 clipboard critical section,
         // with a non-null owner and fully prepared movable allocations.
         if let Some(generation) = expected {
+            if let Some(approved) = rule
+                && self.rule_source(generation, Some(&lease)) != Some(approved)
+            {
+                return Written::Rejected(Fault::Changed);
+            }
             if let Err(fault) = self.verify(generation, permit) {
                 return Written::Rejected(fault);
             }
@@ -376,28 +522,64 @@ impl Clipboard for Board {
     }
 
     fn read(&self, expected: &Meta, permit: &Permit) -> Result<Payload, Fault> {
+        let generation = expected.generation;
+        self.rule_epoch.fetch_add(1, Ordering::AcqRel);
+        let fresh = self
+            .rule_read
+            .lock()
+            .is_ok_and(|mut state| state.begin(generation));
+        let before = if fresh
+            && expected.text
+            && !expected.html
+            && !expected.own
+            && !expected.sensitive
+            && permit()
+        {
+            self.rule_source(generation, None)
+        } else {
+            None
+        };
         // A release build never falls back to a potentially unbounded
         // GetClipboardData call in the resident process. Adapter unit tests
         // exercise that primitive directly on their disposable desktop.
         #[cfg(test)]
-        {
-            self.read_local(expected, permit, ptr::null_mut())
-        }
+        let data = self.read_local(expected, permit, ptr::null_mut())?;
         #[cfg(not(test))]
-        {
+        let data = {
             self.verify(expected.generation, permit)?;
-            super::reader::read(self, self.window, expected, permit)
+            super::reader::read(self, self.window, expected, permit)?
+        };
+        // Both paths bind evidence to the same successful read. An unavailable
+        // probe never invalidates an otherwise legitimate history capture.
+        if let Some(source) = before
+            && permit()
+        {
+            let after = self.rule_source(generation, None);
+            if let Ok(mut state) = self.rule_read.lock() {
+                state.finish(source, after);
+            }
         }
+        Ok(data)
     }
 
-    fn write(
-        &self,
-        expected: u64,
-        payload: &Payload,
-        _mode: WriteMode,
-        permit: &Permit,
-    ) -> Written {
-        self.publish_checked(Some(expected), payload, permit)
+    fn write(&self, expected: u64, payload: &Payload, mode: WriteMode, permit: &Permit) -> Written {
+        let rule = if mode == WriteMode::Rule {
+            let source = self
+                .rule_read
+                .lock()
+                .map_err(|_| Fault::Unavailable)
+                .and_then(|mut state| state.take(expected));
+            if payload.html.is_some() {
+                return Written::Rejected(Fault::Unsupported);
+            }
+            match source {
+                Ok(source) => Some(source),
+                Err(fault) => return Written::Rejected(fault),
+            }
+        } else {
+            None
+        };
+        self.publish_checked(Some(expected), payload, permit, rule)
     }
     fn inspect_empty_destination(&self, permit: &Permit) -> bool {
         self.confirms_empty_start(permit)
@@ -406,7 +588,7 @@ impl Clipboard for Board {
         if data.html.is_some() {
             return Written::Rejected(Fault::Unsupported);
         }
-        self.publish_checked(None, data, permit)
+        self.publish_checked(None, data, permit, None)
     }
 
     fn can_replace(&self) -> bool {
@@ -427,6 +609,64 @@ pub(super) fn seed(window: HWND, text: &str) -> u64 {
     assert!(block.publish(TEXT));
     assert!(lease.close());
     sequence().unwrap()
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_plain_text_family_can_be_rewritten() {
+        let [unicode, ansi, oem, locale] = PLAIN;
+        assert_eq!(plain_formats(&[unicode]), Some(1));
+        assert_eq!(plain_formats(&[ansi, locale, unicode, oem]), Some(15));
+        assert_eq!(plain_formats(&[ansi, locale, oem]), None);
+        assert_eq!(plain_formats(&[unicode, unicode]), None);
+        for extra in [0, 8, 15, 0x200, 0xc001] {
+            assert_eq!(plain_formats(&[unicode, extra]), None);
+        }
+    }
+
+    #[test]
+    fn a_changed_or_unverifiable_read_cannot_supply_a_write_grant() {
+        let first = RuleSource {
+            generation: 3,
+            epoch: 2,
+            owner: 5,
+            pid: 7,
+            tid: 11,
+            formats: 1,
+        };
+        for changed in [
+            None,
+            Some(RuleSource {
+                generation: 4,
+                ..first
+            }),
+            Some(RuleSource { epoch: 3, ..first }),
+            Some(RuleSource { owner: 6, ..first }),
+            Some(RuleSource { pid: 8, ..first }),
+            Some(RuleSource { tid: 12, ..first }),
+            Some(RuleSource {
+                formats: 15,
+                ..first
+            }),
+        ] {
+            let mut read = RuleRead::default();
+            assert!(read.begin(3));
+            read.finish(first, changed);
+            assert!(read.take(3).is_err());
+        }
+        let mut read = RuleRead::default();
+        assert!(read.begin(3));
+        read.finish(first, Some(first));
+        assert!(read.take(3).ok() == Some(first));
+        assert!(read.take(3).is_err());
+        assert!(!read.begin(3));
+        assert!(read.begin(4));
+        read.finish(first, Some(first));
+        assert!(read.take(3).is_err());
+    }
 }
 
 /// An opt-in integration test. Never run it on the user's desktop. Use a

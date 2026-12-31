@@ -2,12 +2,14 @@
 //! this worker. Only final, policy-filtered payloads and metadata go in.
 mod db;
 mod keys;
+use crate::rules::{book::Book, plan};
 use crate::{
     model::{History, Lease, now_ms},
     platform::{Fault, Key, Origin, Payload},
     session::Recording,
 };
 use db::Database;
+use std::sync::Arc;
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -32,6 +34,7 @@ pub(crate) struct State {
     pub history: History,
     pub settings: Settings,
     pub templates: crate::template::catalog::Catalog,
+    pub rules: Arc<Book>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,6 +98,7 @@ pub(crate) enum Edit {
     Capture {
         data: Payload,
         origin: Origin,
+        applied: Vec<crate::rules::Pin>,
         protected: bool,
         generation: u64,
         lease: Lease,
@@ -108,6 +112,11 @@ pub(crate) enum Edit {
         request: u64,
     },
     Template(crate::template::catalog::Change, Lease),
+    Rules {
+        base: u64,
+        next: Arc<Book>,
+        lease: Lease,
+    },
     Favorite(u64, bool),
     Group(u64, Option<String>),
     ChangeGroup(String, Option<String>),
@@ -123,6 +132,7 @@ pub(crate) enum Effect {
     SavedCopy { request: u64 },
     Changed,
     Template,
+    Rules,
     Control,
     Expired,
 }
@@ -141,6 +151,7 @@ impl Edit {
             Self::Capture {
                 data,
                 origin,
+                applied,
                 protected,
                 generation,
                 ..
@@ -148,7 +159,7 @@ impl Edit {
                 if state.settings.recording != Recording::On {
                     return Err(Error::Cancelled);
                 }
-                let id = h.insert(data, origin, protected)?;
+                let id = h.record(data, origin, protected, applied)?;
                 return Ok(Effect::Captured { generation, id });
             }
             Self::SaveCopy {
@@ -168,7 +179,24 @@ impl Edit {
                 h.insert(Payload::plain(data.text.clone()), Origin::Manual, protected)?;
                 return Ok(Effect::SavedCopy { request });
             }
+            Self::Rules { base, next, .. } => {
+                if state.rules.revision != base
+                    || next.revision != base.checked_add(1).ok_or(Error::Invalid)?
+                {
+                    return Err(Error::Refused(Fault::Expired));
+                }
+                plan::validate(&next, &state.templates)
+                    .map_err(|_| Error::Refused(Fault::Invalid))?;
+                state.rules = next;
+                return Ok(Effect::Rules);
+            }
             Self::Template(change, _) => {
+                if change
+                    .delete_id()
+                    .is_some_and(|id| state.rules.uses_template(id))
+                {
+                    return Err(Error::Refused(Fault::Denied));
+                }
                 state
                     .templates
                     .apply(change)
@@ -226,7 +254,12 @@ pub(crate) enum Command {
 pub(crate) enum Response {
     Inactive,
     Loaded(State, bool),
-    Committed(History, Effect, crate::template::catalog::Catalog),
+    Committed(
+        History,
+        Effect,
+        crate::template::catalog::Catalog,
+        Arc<Book>,
+    ),
     CopyRefused(u64, Error),
     Locked,
     NoChange,
@@ -410,9 +443,9 @@ impl Worker {
                     .as_mut()
                     .ok_or(self.last_error.unwrap_or(Error::Unavailable))?;
                 let (lease, expires) = match &change {
-                    Edit::Capture { lease, .. } | Edit::Template(_, lease) => {
-                        (Some(lease.clone()), None)
-                    }
+                    Edit::Capture { lease, .. }
+                    | Edit::Template(_, lease)
+                    | Edit::Rules { lease, .. } => (Some(lease.clone()), None),
                     Edit::SaveCopy { lease, expires, .. } => (Some(lease.clone()), *expires),
                     _ => (None, None),
                 };
@@ -430,10 +463,11 @@ impl Worker {
                 db.save(state, permit)?;
                 let history = db.state().history.clone();
                 let templates = db.state().templates.clone();
+                let rules = db.state().rules.clone();
                 if db.state().settings.recording == Recording::Off {
                     self.deactivate()?;
                 }
-                Ok(Response::Committed(history, effect, templates))
+                Ok(Response::Committed(history, effect, templates, rules))
             }
         }
     }

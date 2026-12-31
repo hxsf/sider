@@ -108,6 +108,7 @@ impl<H: Host> Session<H> {
             created_ms: original.map_or_else(now_ms, |v| v.created_ms),
             favorite: original.is_some_and(|v| v.favorite),
             group: None,
+            applied: vec![],
         };
         let transient = from.is_some() && self.transient_output();
         self.discard_preview();
@@ -129,9 +130,9 @@ impl<H: Host> Session<H> {
 
     pub fn transient_output(&self) -> bool {
         self.draft.transient
-            || self
-                .preview()
-                .is_some_and(|p| !p.bypass && p.steps.contains(&crate::transform::Action::Template))
+            || self.preview().is_some_and(|p| {
+                !p.bypass && (p.transient || p.steps.contains(&crate::transform::Action::Template))
+            })
     }
     pub fn can_save_copy(&self) -> bool {
         if self.trying_template() || self.transient_output() {
@@ -148,6 +149,7 @@ impl<H: Host> Session<H> {
             && self.primed()
             && self.preview().is_some_and(|p| {
                 p.ready()
+                    && !p.frozen
                     && Some(p.view) == self.selected.ready()
                     && self.draft.saved != Some(p.request)
                     && (self.is_draft() || !p.steps.is_empty() && !p.bypass)
@@ -173,6 +175,18 @@ impl<H: Host> Session<H> {
         let expires = (!entry.favorite).then(|| entry.created_ms.saturating_add(RETENTION_MS));
         let lease = self.monitored_lease()?;
         self.release_target();
+        if self.check_manual(
+            request,
+            data.clone(),
+            parent,
+            protected,
+            expires,
+            lease.clone(),
+        )? {
+            self.message = None;
+            self.wake();
+            return Ok(());
+        }
         self.enqueue(
             Command::Edit(Edit::SaveCopy {
                 data,

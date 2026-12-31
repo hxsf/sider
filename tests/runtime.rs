@@ -407,6 +407,7 @@ fn repeated_large_text_restores_and_matches_each_event_in_frozen_order() {
                 created_ms,
                 favorite: false,
                 group: None,
+                applied: vec![],
             })
         })
         .collect();

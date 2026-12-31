@@ -7,6 +7,8 @@ mod compose;
 mod fill;
 mod library;
 mod preferences;
+mod rule_editor;
+mod rules;
 mod templates;
 mod welcome;
 
@@ -124,6 +126,7 @@ pub struct Panel {
     compose: Option<compose::Compose>,
     fill: Option<fill::Fill>,
     templates: Option<templates::Manager>,
+    rules: Option<rules::Manager>,
     prefs: preferences::Draft,
     library: Option<library::Sheet>,
     clearing: library::Clear,
@@ -135,6 +138,8 @@ impl Panel {
             255
         } else if let Some(page) = &self.fill {
             page.tag()
+        } else if self.managing_rules(s) {
+            self.rules_tag()
         } else if self.managing_templates(s) {
             self.template_tag()
         } else if self.composing(s) {
@@ -167,6 +172,10 @@ impl Panel {
     fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         if self.fill.is_some() {
             self.cancel_fill(ui, s);
+            return;
+        }
+        if self.rules.is_some() {
+            self.back_rules(ui, s);
             return;
         }
         if self.templates.is_some() {
@@ -241,6 +250,10 @@ impl Panel {
             });
     }
     fn submit(s: &mut State, intent: Intent) {
+        if intent == Intent::Paste && s.paste_review_required() {
+            s.review_paste();
+            return;
+        }
         if let Some(key) = s.selected.ready()
             && let Err(error) = s.submit(intent, key)
         {
@@ -251,7 +264,8 @@ impl Panel {
         let displays = ui.monitors();
         let setup = s.screen == Screen::Start
             || self.is_first_example(s)
-            || (self.in_actions(s) && ui.window_size().0 >= 900.);
+            || ((self.in_actions(s) || self.managing_rules(s) || self.managing_templates(s))
+                && ui.window_size().0 >= 900.);
         if !self.screens.is_empty() {
             if displays != self.screens {
                 s.display_changed();
@@ -344,6 +358,15 @@ impl Panel {
             self.cancel_fill(ui, s);
             return;
         }
+        let rules = self.managing_rules(s);
+        if self.rules.is_some() && !rules {
+            s.discard_simulation();
+            self.rules = None;
+            ui.clear_focus();
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
         let templates = self.managing_templates(s);
         if self.templates.is_some() && !templates {
             self.templates = None;
@@ -411,8 +434,8 @@ impl Panel {
         // Drain a queued cancellation before any button activation or panel
         // shortcut. Open pickers have first claim on Escape.
         if !ime
-            && (!(filling || templates) || ui.key_pressed(Key::Escape))
-            && (screen != Screen::Settings || sheet.is_some() || templates)
+            && (!(filling || templates || rules) || ui.key_pressed(Key::Escape))
+            && (screen != Screen::Settings || sheet.is_some() || templates || rules)
             && (editor
                 || sheet.is_none()
                     && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
@@ -451,6 +474,12 @@ impl Panel {
                     ui.key(("fill", tag), |ui| self.draw_fill(ui, s, w, ime));
                     return;
                 }
+                if rules {
+                    ui.key(("rules", self.rules_tag()), |ui| {
+                        self.draw_rules(ui, s, w, ime)
+                    });
+                    return;
+                }
                 if templates {
                     ui.key(("templates", self.template_tag()), |ui| {
                         self.draw_templates(ui, s, w, ime)
@@ -484,6 +513,7 @@ impl Panel {
         if !ime
             && screen == Screen::Settings
             && !templates
+            && !rules
             && sheet.is_none()
             && s.screen == screen
             && s.visible
@@ -496,6 +526,7 @@ impl Panel {
             || first_example != self.is_first_example(s)
             || editor != self.composing(s)
             || filling != self.filling(s)
+            || rules != self.managing_rules(s)
             || templates != self.managing_templates(s)
             || actions != self.in_actions(s)
             || sheet != self.library.as_ref().map(library::Sheet::tag)

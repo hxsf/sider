@@ -221,7 +221,7 @@ impl Panel {
         }
         let Some(source) = s
             .preview()
-            .filter(|p| p.ready() && s.selected.ready() == Some(p.view))
+            .filter(|p| (p.ready() || p.missing.is_some()) && s.selected.ready() == Some(p.view))
             .map(|p| p.view)
         else {
             return;
@@ -367,7 +367,10 @@ impl Panel {
         if ui.take_isolated_paste() {
             page.paste_blocked = true;
         }
-        let ready = page.result(s).filter(|p| p.ready()).map(|p| p.request);
+        let ready = page
+            .result(s)
+            .filter(|p| p.ready() || s.next_rule_field())
+            .map(|p| p.request);
         let enabled = !changed && !ime && !s.busy() && ready.is_some();
         let mut cancel = false;
         let mut confirm = false;

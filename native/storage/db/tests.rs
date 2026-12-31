@@ -273,3 +273,56 @@ fn a_saved_template_reopens_but_cancelled_changes_and_invocation_values_do_not()
     db.finish().unwrap();
     tmp.check_files();
 }
+
+#[test]
+fn a_legacy_library_can_reopen_rules_and_ordered_processing_references() {
+    use crate::rules::{Pin, Spec, book::Change};
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let first = append(&mut db, "unchanged");
+    let mut next = db.state.clone();
+    let book = Arc::make_mut(&mut next.rules);
+    book.apply(
+        0,
+        Change::Draft {
+            id: None,
+            spec: Spec::default(),
+        },
+    )
+    .unwrap();
+    book.apply(1, Change::Publish(1)).unwrap();
+    db.save(next, || true).unwrap();
+    let mut next = db.state.clone();
+    let pin = Pin { id: 1, revision: 1 };
+    let processed = next
+        .history
+        .record(
+            Payload::plain("https://example.com/"),
+            Origin::Unknown,
+            false,
+            vec![pin],
+        )
+        .unwrap();
+    db.save(next, || true).unwrap();
+    db.finish().unwrap();
+    let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty);
+    assert!(db.state.history.get(first).unwrap().applied.is_empty());
+    assert_eq!(db.state.history.get(processed).unwrap().applied, [pin]);
+    assert_eq!(
+        db.state.rules.pinned(pin).unwrap().name,
+        Spec::default().name
+    );
+    let mut next = db.state.clone();
+    next.history.remove(processed);
+    db.save(next, || true).unwrap();
+    assert_eq!(
+        db.db
+            .query_row("SELECT count(*) FROM applied_rules", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.finish().unwrap();
+}

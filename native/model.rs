@@ -187,12 +187,17 @@ pub struct Entry {
     pub created_ms: u64,
     pub favorite: bool,
     pub group: Option<String>,
+    /// Ordered history transformations, with no sample or intermediate text.
+    pub applied: Vec<crate::rules::Pin>,
 }
 
 impl Entry {
     /// Only adjacent rows in the frozen display order may be grouped.
     pub fn same_run(&self, other: &Self) -> bool {
-        self.protected == other.protected && self.origin == other.origin && self.data == other.data
+        self.protected == other.protected
+            && self.origin == other.origin
+            && self.applied == other.applied
+            && self.data == other.data
     }
 
     fn expired(&self, now: u64) -> bool {
@@ -200,6 +205,9 @@ impl Entry {
     }
 
     fn validate_metadata(&self) -> Result<(), Fault> {
+        if self.applied.len() > 64 || self.applied.iter().any(|p| p.id == 0 || p.revision == 0) {
+            return Err(Fault::Invalid);
+        }
         if self.protected && self.data.html.is_some() {
             return Err(Fault::Sensitive);
         }
@@ -318,6 +326,15 @@ impl History {
     }
 
     pub fn insert(&mut self, data: Payload, origin: Origin, protected: bool) -> Result<u64, Fault> {
+        self.record(data, origin, protected, vec![])
+    }
+    pub(crate) fn record(
+        &mut self,
+        data: Payload,
+        origin: Origin,
+        protected: bool,
+        applied: Vec<crate::rules::Pin>,
+    ) -> Result<u64, Fault> {
         let id = self.serial.checked_add(1).ok_or(Fault::TooLarge)?;
         let mut row = Entry {
             id,
@@ -328,6 +345,7 @@ impl History {
             created_ms: now_ms(),
             favorite: false,
             group: None,
+            applied,
         };
         row.data.validate()?;
         row.validate_metadata()?;

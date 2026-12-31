@@ -1,0 +1,701 @@
+//! Editing changes only a local definition. Testing and publishing belong to
+//! the parent page. No sample, invocation or destination is part of a draft.
+use super::*;
+use cliploom::{
+    rules::{
+        Hook, Op, Pin, Route, Spec, Step,
+        conditions::{Field, KINDS, MAX_TESTS, MatchMode, Test},
+    },
+    transform::{Action, MAX_STEPS},
+};
+use std::collections::VecDeque;
+
+pub(super) enum EditEvent {
+    Stay,
+    Cancel,
+    Save(Option<u64>, Spec),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    Condition(usize),
+    Action(usize),
+}
+
+pub(super) struct Editor {
+    id: Option<u64>,
+    spec: Spec,
+    undo: VecDeque<Spec>,
+    typing: Option<usize>,
+    tag: u64,
+    reveal: Option<Reveal>,
+    error: Option<&'static str>,
+}
+
+impl Editor {
+    pub(super) fn new(id: Option<u64>, spec: Spec) -> Self {
+        let mut editor = Self {
+            id,
+            spec,
+            undo: VecDeque::new(),
+            typing: None,
+            tag: 0,
+            reveal: None,
+            error: None,
+        };
+        editor.change_hook();
+        editor
+    }
+
+    pub(super) fn tag(&self) -> u64 {
+        self.tag
+    }
+
+    // Removing a row can give another text field the same numeric position.
+    // Retire CPUI's focus and text history before building the new structure.
+    fn reset_fields(&mut self, ui: &mut Ui<'_>, reveal: Option<Reveal>) {
+        self.tag = (self.tag + 1) % 32;
+        self.reveal = reveal;
+        self.typing = None;
+        ui.clear_focus();
+        ui.request_repaint();
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> EditEvent {
+        if ime {
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
+        let before = self.spec.clone();
+        let typing = self.typing.take();
+        let reveal = self.reveal.take();
+        let undo = self.header(ui, s, w, ime);
+        if undo && let Some(old) = self.undo.pop_back() {
+            self.spec = old;
+            self.error = None;
+            self.reset_fields(ui, None);
+            return EditEvent::Stay;
+        }
+        let hook_changed = self.spec.hook != before.hook;
+        let reset_target =
+            hook_changed && before.conditions.has_target() && self.spec.hook != Hook::Flow;
+        // Keep two complete steps and their controls visible on a 324 pt panel.
+        let (padding, gap) = if ui.window_size().1 < 352. {
+            (8, 5)
+        } else {
+            (10, 8)
+        };
+        if hook_changed {
+            self.change_hook();
+            self.reset_fields(ui, None);
+        } else if w < 700. {
+            ui.scroll()
+                .fill()
+                .p(padding)
+                .gap(gap)
+                .rounded(12)
+                .bg(WHITE)
+                .children(|ui| {
+                    if self.spec.hook != Hook::Flow {
+                        self.conditions(ui, ime, reveal);
+                    }
+                    if self.spec.hook != Hook::Block {
+                        self.actions(ui, s, ime, reveal);
+                    }
+                });
+        } else {
+            ui.row().fill().gap(10).children(|ui| {
+                if self.spec.hook != Hook::Flow {
+                    let area = ui
+                        .scroll()
+                        .h_fill()
+                        .gap(gap)
+                        .p(padding)
+                        .rounded(12)
+                        .bg(WHITE);
+                    let area = if self.spec.hook == Hook::Block {
+                        area.w_fill()
+                    } else {
+                        area.w((w * 0.43).min(530.))
+                    };
+                    area.children(|ui| self.conditions(ui, ime, reveal));
+                }
+                if self.spec.hook != Hook::Block {
+                    ui.scroll()
+                        .fill()
+                        .p(padding)
+                        .gap(gap)
+                        .rounded(12)
+                        .bg(WHITE)
+                        .children(|ui| self.actions(ui, s, ime, reveal));
+                }
+            });
+        }
+        let changed = self.spec != before;
+        if changed {
+            // A run of typing in a single field is one form-level undo step.
+            // CPUI's native text undo still works inside the field.
+            if self.typing.is_none() || self.typing != typing {
+                if self.undo.len() == 16 {
+                    self.undo.pop_front();
+                }
+                self.undo.push_back(before);
+            }
+            self.error = reset_target.then_some("已清空目标应用条件，请重新填写或撤销修改");
+            ui.request_repaint();
+        } else {
+            self.typing = typing;
+        }
+        if ui.take_isolated_paste() {
+            self.error = Some("请直接输入，此处不读取系统剪贴板");
+        }
+        self.footer(ui, s, w, ime, changed)
+    }
+
+    fn header(&mut self, ui: &mut Ui<'_>, s: &State, w: f32, ime: bool) -> bool {
+        let published = self
+            .id
+            .and_then(|id| s.rules().record(id))
+            .and_then(|r| r.published());
+        let hooks = [Hook::Copy, Hook::Paste, Hook::Flow, Hook::Block]
+            .into_iter()
+            .filter(|&h| published.is_none_or(|v| (v.hook == Hook::Flow) == (h == Hook::Flow)))
+            .map(|h| (h, h.label()))
+            .collect::<Vec<_>>();
+        let mut undo = false;
+        ui.row()
+            .w_fill()
+            .h(34)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                ui.text(if self.id.is_some() {
+                    "编辑草稿"
+                } else {
+                    "新建草稿"
+                })
+                .font_semibold()
+                .text_size(17);
+                if w >= 560. {
+                    self.name(ui);
+                }
+                ui.select(&mut self.spec.hook, &hooks)
+                    .small()
+                    .w(144)
+                    .aria_label("规则类型")
+                    .disabled(ime || hooks.len() == 1);
+                ui.row()
+                    .w(if w >= 560. {
+                        cpui::Sizing::Fixed(14.)
+                    } else {
+                        cpui::Sizing::FILL
+                    })
+                    .h(30)
+                    .drag_window();
+                let b = ui
+                    .button("撤销修改")
+                    .small()
+                    .outline()
+                    .icon(I::Undo)
+                    .aria_label("撤销修改")
+                    .tooltip("撤销修改")
+                    .disabled(ime || self.undo.is_empty());
+                undo = if w >= 700. { b } else { b.icon_only() }.clicked();
+            });
+        if w < 560. {
+            self.name(ui);
+        }
+        undo
+    }
+
+    fn name(&mut self, ui: &mut Ui<'_>) {
+        if ui
+            .text_input(&mut self.spec.name)
+            .small()
+            .w_fill()
+            .aria_label("规则名称")
+            .placeholder("规则名称，最多 40 个字")
+            .max_length(41)
+            .changed()
+        {
+            self.typing = Some(0);
+        }
+    }
+
+    fn change_hook(&mut self) {
+        let spec = &mut self.spec;
+        if spec.hook != Hook::Copy {
+            for step in &mut spec.steps {
+                step.route = Route::History;
+            }
+        }
+        if spec.hook != Hook::Paste {
+            // Don't turn a target-specific rule into an unconditional one.
+            for t in &mut spec.conditions.tests {
+                if t.field == Field::Target {
+                    *t = empty_test();
+                }
+            }
+        }
+        match spec.hook {
+            Hook::Flow => {
+                spec.conditions = Default::default();
+                spec.stop = false;
+            }
+            Hook::Block => {
+                spec.steps.clear();
+                spec.stop = false;
+                if spec.conditions.tests.is_empty() {
+                    spec.conditions.tests.push(empty_test());
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn conditions(&mut self, ui: &mut Ui<'_>, ime: bool, reveal: Option<Reveal>) {
+        let group = &mut self.spec.conditions;
+        let count = group.tests.len();
+        let modes = [MatchMode::All, MatchMode::Any].map(|m| (m, m.label()));
+        let mut add = false;
+        let mut remove = None;
+        let mut reset = None;
+        ui.row()
+            .w_fill()
+            .h(32)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui.text("条件").font_semibold();
+                ui.select(&mut group.mode, &modes)
+                    .small()
+                    .w(115)
+                    .aria_label("条件组合")
+                    .disabled(ime);
+                ui.spacer();
+                add = ui
+                    .button("添加条件")
+                    .icon(I::Plus)
+                    .small()
+                    .outline()
+                    .disabled(ime || count >= MAX_TESTS)
+                    .clicked();
+            });
+        let fields = [
+            Field::Source,
+            Field::Target,
+            Field::Kind,
+            Field::Contains,
+            Field::Regex,
+        ]
+        .into_iter()
+        .filter(|&f| f != Field::Target || self.spec.hook == Hook::Paste)
+        .map(|f| (f, f.label()))
+        .collect::<Vec<_>>();
+        for (i, t) in group.tests.iter_mut().enumerate() {
+            ui.key(("condition", i), |ui| {
+                let label = format!("条件 {}", i + 1);
+                line(ui);
+                ui.row()
+                    .w_fill()
+                    .gap(6)
+                    .h(32)
+                    .items_center()
+                    .children(|ui| {
+                        hint(ui, i + 1);
+                        if ui
+                            .select(&mut t.field, &fields)
+                            .small()
+                            .w_fill()
+                            .disabled(ime)
+                            .aria_label(format!("{label} · 字段"))
+                            .changed()
+                        {
+                            t.value = if t.field == Field::Kind {
+                                "text".into()
+                            } else {
+                                String::new()
+                            };
+                            reset = Some(i);
+                        }
+                        ui.checkbox(&mut t.not, "取反")
+                            .aria_label(format!("{label} · 取反"))
+                            .disabled(ime);
+                        if tool(ui, I::Trash, &label, "移除", ime) {
+                            remove = Some(i);
+                        }
+                    });
+                let response = if t.field == Field::Kind {
+                    let mut value = t.value.as_str();
+                    let r = ui
+                        .select(&mut value, &KINDS)
+                        .small()
+                        .w_fill()
+                        .disabled(ime)
+                        .aria_label(format!("{label} · 内容类型"))
+                        .response();
+                    if r.changed() {
+                        t.value = value.to_owned();
+                    }
+                    r
+                } else {
+                    let r = ui
+                        .text_input(&mut t.value)
+                        .small()
+                        .w_fill()
+                        .placeholder(match t.field {
+                            Field::Regex => "输入正则表达式，最多 256 字节",
+                            Field::Source | Field::Target => "输入应用全名",
+                            _ => "输入要匹配的文字",
+                        })
+                        .max_length(4097)
+                        .aria_label(format!("{label} · 值"))
+                        .response();
+                    if r.changed() {
+                        self.typing = Some(i + 1);
+                    }
+                    r
+                };
+                if reveal == Some(Reveal::Condition(i)) {
+                    ui.scroll_into_view(&response);
+                }
+                if response.focused() || count == 1 {
+                    let help = if t.not && matches!(t.field, Field::Source | Field::Target) {
+                        "无法确认应用时，取反也不会命中。"
+                    } else {
+                        t.field.hint()
+                    };
+                    note(ui, help);
+                }
+            });
+        }
+        if count == 0 {
+            note(
+                ui,
+                if self.spec.hook == Hook::Block {
+                    "禁止保存至少需要一个条件"
+                } else if group.mode == MatchMode::All {
+                    "没有条件时匹配全部内容"
+                } else {
+                    "没有条件时不会命中"
+                },
+            );
+        }
+        if add {
+            group.tests.push(empty_test());
+            reset = Some(count);
+        } else if let Some(i) = remove {
+            group.tests.remove(i);
+            reset = Some(i.saturating_sub(1));
+        }
+        if let Some(i) = reset {
+            self.reset_fields(ui, Some(Reveal::Condition(i)));
+        }
+    }
+
+    fn actions(&mut self, ui: &mut Ui<'_>, s: &State, ime: bool, reveal: Option<Reveal>) {
+        let count = self.spec.steps.len();
+        let hook = self.spec.hook;
+        let full = count >= MAX_STEPS;
+        let mut edit = None;
+        ui.row()
+            .w_fill()
+            .h(32)
+            .gap(6)
+            .items_center()
+            .children(|ui| {
+                ui.text("顺序动作").font_semibold();
+                if hook != Hook::Flow {
+                    ui.checkbox(&mut self.spec.stop, "命中后停止")
+                        .aria_label("命中后停止")
+                        .tooltip("停止后续普通规则，当前规则内的动作仍依次执行")
+                        .disabled(ime);
+                }
+                ui.spacer();
+                if ui
+                    .button("添加动作")
+                    .small()
+                    .outline()
+                    .icon(I::Plus)
+                    .disabled(ime || full)
+                    .clicked()
+                {
+                    edit = Some(Edit::Add);
+                }
+            });
+        let routes = [Route::History, Route::System, Route::Both].map(|r| (r, r.label()));
+        let options = operations(s, self.id, &self.spec.steps);
+        for (i, step) in self.spec.steps.iter_mut().enumerate() {
+            ui.key(("operation", i), |ui| {
+                let label = format!("动作 {}", i + 1);
+                line(ui);
+                ui.row()
+                    .w_fill()
+                    .h(32)
+                    .items_center()
+                    .gap(6)
+                    .children(|ui| {
+                        hint(ui, i + 1);
+                        ui.select(&mut step.op, &options)
+                            .w_fill()
+                            .small()
+                            .aria_label(format!("{label} · 操作"))
+                            .disabled(ime);
+                        if hook == Hook::Copy {
+                            ui.select(&mut step.route, &routes)
+                                .w(106)
+                                .small()
+                                .aria_label(format!("{label} · 去向"))
+                                .disabled(ime);
+                        }
+                    });
+                ui.row()
+                    .w_fill()
+                    .h(32)
+                    .items_center()
+                    .gap(6)
+                    .children(|ui| {
+                        let toggle = ui
+                            .checkbox(&mut step.enabled, "启用")
+                            .aria_label(format!("{label} · 启用"))
+                            .disabled(ime)
+                            .response();
+                        if reveal == Some(Reveal::Action(i)) {
+                            ui.scroll_into_view(&toggle);
+                        }
+                        ui.spacer();
+                        if tool(ui, I::ArrowUp, &label, "上移", ime || i == 0) {
+                            edit = Some(Edit::Swap(i, i - 1));
+                        }
+                        if tool(ui, I::ArrowDown, &label, "下移", ime || i + 1 == count) {
+                            edit = Some(Edit::Swap(i, i + 1));
+                        }
+                        if tool(ui, I::Copy, &label, "复制", ime || full) {
+                            edit = Some(Edit::Copy(i));
+                        }
+                        if tool(ui, I::Trash, &label, "移除", ime) {
+                            edit = Some(Edit::Remove(i));
+                        }
+                    });
+            });
+        }
+        if count == 0 {
+            note(ui, "添加动作后，下一步会接收上一步的结果。");
+        }
+        if let Some(edit) = edit {
+            let i = edit.apply(&mut self.spec.steps);
+            self.reset_fields(ui, Some(Reveal::Action(i)));
+        }
+    }
+
+    fn footer(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &State,
+        w: f32,
+        ime: bool,
+        changed: bool,
+    ) -> EditEvent {
+        let mut save = false;
+        let mut cancel = false;
+        let text = self.error.unwrap_or(match self.spec.hook {
+            Hook::Copy if w < 550. => "联测后发布。仅 Windows 可另开剪贴板回写。",
+            Hook::Paste if w < 550. => "仅复制模式不套用粘贴规则。联测后发布。",
+            Hook::Flow if w < 550. => "流程只保留动作，按版本调用。联测后发布。",
+            Hook::Block if w < 550. => "只检查条件，命中时禁止保存。联测后发布。",
+            Hook::Copy => "草稿需联测发布。仅 Windows 保留本机历史时可另行开启剪贴板回写。",
+            Hook::Paste => "仅复制模式不套用粘贴规则。保存草稿后需联测发布。",
+            Hook::Flow => "流程只保留动作，调用时固定版本。保存草稿后需联测发布。",
+            Hook::Block => "只检查条件，命中时禁止保存。保存草稿后需联测发布。",
+        });
+        let status = |ui: &mut Ui<'_>| {
+            ui.text(text)
+                .w_fill()
+                .text_size(13)
+                .line_height(17)
+                .line_clamp(2)
+                .text_color(if self.error.is_some() { WARN } else { MUTED });
+        };
+        if w < 550. {
+            status(ui);
+        }
+        ui.row()
+            .w_fill()
+            .h(38)
+            .items_center()
+            .gap(8)
+            .children(|ui| {
+                if w < 550. {
+                    ui.spacer();
+                } else {
+                    status(ui);
+                }
+                cancel = ui.button("取消").small().outline().disabled(ime).clicked();
+                save = ui
+                    .button("保存草稿")
+                    .small()
+                    .primary()
+                    .disabled(ime || s.busy() || s.is_saving())
+                    .clicked();
+            });
+        if cancel {
+            return EditEvent::Cancel;
+        }
+        if save && !changed {
+            match self.draft() {
+                Ok(spec) => return EditEvent::Save(self.id, spec),
+                Err(error) => {
+                    self.error = Some(error);
+                    ui.request_repaint();
+                }
+            }
+        }
+        EditEvent::Stay
+    }
+
+    fn draft(&self) -> Result<Spec, &'static str> {
+        let mut spec = self.spec.clone();
+        if spec.name.trim().is_empty()
+            || spec.name.chars().count() > 40
+            || spec.name.chars().any(char::is_control)
+        {
+            return Err("规则名称须为 1 至 40 个字，不能含控制字符");
+        }
+        spec.name = spec.name.trim().to_owned();
+        if spec.hook == Hook::Block
+            && (spec.conditions.tests.is_empty()
+                || spec.conditions.tests.iter().any(|t| t.value.is_empty()))
+        {
+            return Err("禁止保存需要填写有效条件");
+        }
+        spec.conditions.validate_draft(spec.hook == Hook::Paste)?;
+        Ok(spec)
+    }
+}
+
+enum Edit {
+    Add,
+    Copy(usize),
+    Remove(usize),
+    Swap(usize, usize),
+}
+
+impl Edit {
+    fn apply(self, steps: &mut Vec<Step>) -> usize {
+        match self {
+            Self::Add => {
+                steps.push(Step::new(Op::Transform(Action::Trim)));
+                steps.len() - 1
+            }
+            Self::Copy(i) => {
+                steps.insert(i + 1, steps[i]);
+                i + 1
+            }
+            Self::Remove(i) => {
+                steps.remove(i);
+                i.saturating_sub(1)
+            }
+            Self::Swap(i, j) => {
+                steps.swap(i, j);
+                j
+            }
+        }
+    }
+}
+
+fn empty_test() -> Test {
+    Test {
+        field: Field::Contains,
+        value: String::new(),
+        not: false,
+    }
+}
+
+fn tool(ui: &mut Ui<'_>, icon: I, group: &str, label: &str, disabled: bool) -> bool {
+    ui.button(label)
+        .icon(icon)
+        .small()
+        .icon_only()
+        .ghost()
+        .tooltip(label)
+        .aria_label(format!("{group} · {label}"))
+        .disabled(disabled)
+        .clicked()
+}
+
+fn note(ui: &mut Ui<'_>, message: &str) {
+    ui.text(message)
+        .w_fill()
+        .text_color(MUTED)
+        .text_size(13)
+        .line_height(17);
+}
+
+fn operations(s: &State, id: Option<u64>, steps: &[Step]) -> Vec<(Op, String)> {
+    let mut options: Vec<_> = [
+        Action::CleanLink,
+        Action::Trim,
+        Action::TrimLines,
+        Action::RemoveEmpty,
+        Action::Deduplicate,
+        Action::JoinLines,
+        Action::Upper,
+        Action::Lower,
+        Action::PrettyJson,
+        Action::CompactJson,
+        Action::Markdown,
+    ]
+    .into_iter()
+    .map(|a| (Op::Transform(a), a.title().to_owned()))
+    .collect();
+    for d in s.template_choices() {
+        let pin = Pin {
+            id: d.id,
+            revision: d.revision,
+        };
+        let kind = if d.id == 0 { "内置" } else { "模板" };
+        options.push((
+            Op::Template(pin),
+            format!("{kind} · v{} · {}", pin.revision, d.name),
+        ));
+    }
+    for r in &s.rules().entries {
+        if Some(r.id) != id
+            && let (Some(active), Some(spec)) = (r.active, r.published())
+            && spec.hook == Hook::Flow
+        {
+            let pin = Pin {
+                id: r.id,
+                revision: active,
+            };
+            options.push((
+                Op::Workflow(pin),
+                format!("流程 #{} · v{active} · {}", r.id, spec.name),
+            ));
+        }
+    }
+    // A selection can refer to an older immutable revision. Give that exact
+    // pin a visible label even if it is no longer a default menu choice.
+    for step in steps {
+        if options.iter().any(|(op, _)| *op == step.op) {
+            continue;
+        }
+        let (kind, pin, name) = match step.op {
+            Op::Template(pin) => (
+                "模板",
+                pin,
+                s.templates()
+                    .get(pin.id, pin.revision)
+                    .map(|d| d.name.clone()),
+            ),
+            Op::Workflow(pin) => ("流程", pin, s.rules().pinned(pin).map(|d| d.name.clone())),
+            Op::Transform(_) => continue,
+        };
+        let label = name.map_or_else(
+            || format!("{kind} #{} · v{} 不可用", pin.id, pin.revision),
+            |name| format!("{kind} · v{} 已固定 · {name}", pin.revision),
+        );
+        options.push((step.op, label));
+    }
+    options
+}

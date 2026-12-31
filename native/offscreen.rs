@@ -800,4 +800,9 @@ mod compose;
 mod fill;
 mod library;
 mod review;
+mod rule_editor;
 mod templates;
+
+mod rules;
+
+mod automatic;

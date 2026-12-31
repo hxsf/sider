@@ -18,6 +18,7 @@ fn row(id: u64, created_ms: u64, favorite: bool) -> Arc<Entry> {
         created_ms,
         favorite,
         group: None,
+        applied: vec![],
     })
 }
 
