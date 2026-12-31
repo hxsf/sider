@@ -1,25 +1,27 @@
 # Cliploom M1 · 日用指南
 
-**B23 · 0.5.0-alpha.13 · Apple Silicon Mac 和 Windows ARM64**
+**B25 · 0.5.0-alpha.15 · Apple Silicon Mac 和 Windows ARM64**
 
 只在几个窗口间临时搬运内容，选「开启本次记录」。想在明天继续用今天的内容，选「在本机保留历史」。首次打开时记录关闭，两种方式都从准备好后的新复制开始。**图片记录默认关闭，文字默认复制为纯文本。**
 
-[B23 界面与验证](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
+[B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B23 macOS 底部面板，示例从五条临时记录中选择。](assets/mac-b23-shelf.png)
+![B25 macOS 底部面板，示例从八条临时记录中选择。](assets/mac-b25-shelf.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B23.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B23.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B25.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B25.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
 **收起和退出是两个操作。** 再按一次面板快捷键可以收起。要结束应用，可从菜单栏或托盘退出。宽面板有记录时也可点底部「… → 退出 Cliploom」，小窗口可点电源图标。Mac 菜单栏和 Windows 托盘也有「显示 / 收起」与「退出 Cliploom」。
 
 本页的设置路径按宽窗口写。小窗口若没有「全部设置」，点「偏好设置」后直接选择相应分类。
+
+Windows 系统使用深色应用时，无粘贴目标的宽面板也会跟随。搜索中有新增记录，先按 Tab 再按 Enter 刷新。保留搜索词，重新选卡后再复制。参见[键盘操作和实拍](shelf.md#u12u25-与-u37)。
 
 ## 录制与停用快捷键
 
