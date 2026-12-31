@@ -1,6 +1,15 @@
 # Cliploom 桌面剪贴板管理器
 
-**当前试用版**　[M1-C 本机历史 · B10](m1/README.md)支持跨重启检索、收藏分组和按范围清理。参看[实测与未验证项](m1/validation.md)和[构建说明](m1/build.md)。本轮交付 M1 的第一批功能，内容转换、模板和规则仍属于后续阶段。
+**日用试用版**　[Apple Silicon Mac B14 和 Windows ARM64 B13](m1/README.md)覆盖 M1 的 C、D 阶段首批功能。可选择本机历史、搜索与收藏分组，也可处理文字、编辑副本和套用模板。E 阶段的自动规则、工作流与模拟仍属后续计划。
+
+| 想做什么 | 从这里开始 |
+|---|---|
+| 找回之前复制的文字、收藏或整理历史 | [日用指南与保留范围](m1/README.md) |
+| 清理网址、排版 JSON、整理名单或修改一份副本 | [动作与编辑](m1/actions.md) |
+| 制作 Markdown 链接或自建带变量的模板 | [套用和自建模板](m1/templates.md) |
+| 核对实测包、跨版本恢复及已知问题 | [B11–B14 实测记录](m1/daily-validation.md) · [构建说明](m1/build.md) |
+
+**B10 本机历史**　保留[原试用步骤](m1/README.md#三分钟试用重开应用找回收藏)和[两台客机重开后的实测记录](m1/validation.md)。
 
 **以往版本**　[M0 ARM64 试用版](m0/preview.md)保留 Mac B8 和 Windows ARM64 B9 的[试用指南](m0/try.md)、[原型架构](m0/architecture.md)与[客机回归记录](m0/vm-run.md)。
 

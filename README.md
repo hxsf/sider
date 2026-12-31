@@ -1,34 +1,35 @@
 # Cliploom
 
-Cliploom 是一个用 Rust 和 CPUI 开发的原生剪贴板历史面板。连续复制几段文字后，可以搜回前面那段，预览并复制成纯文本。默认由你在目标窗口按系统粘贴键。
+Cliploom 是一个用 Rust 和 CPUI 开发的原生剪贴板历史面板。搜回之前复制的文字，清理链接、排版 JSON，或套用自己的模板。先看结果，再决定是否复制。默认由你在目标窗口按系统粘贴键。
 
-**M1-C · 0.5.0-alpha.1 · 构建 10** 现在可以选择只保留本次记录，或把历史保存在本机，重启应用后继续搜索、收藏和分组。
+**日用试用版 · 0.5.0-alpha.4**　Apple Silicon Mac 用 **B14**，Windows ARM64 用 **B13**。这批构建包含 M1 的本机历史、手动动作和模板，自动规则与工作流仍在计划中。
 
-[试用本机历史](docs/m1/README.md) · [B10 实测与文件核对](docs/m1/validation.md) · [构建说明](docs/m1/build.md) · [产品设计](docs/README.md)
+[日用指南](docs/m1/README.md) · [处理文字和编辑副本](docs/m1/actions.md) · [套用和自建模板](docs/m1/templates.md) · [实测与文件核对](docs/m1/daily-validation.md) · [产品设计](docs/README.md)
 
-![Cliploom 的历史面板，选中一张重复复制两次的卡片，顶部提示另有一条新记录](docs/m1/assets/wide-cards.png)
+![Mac B14 客机的动作与预览面板，左侧保留链接原文，右侧显示清理后生成的 Markdown 链接](docs/m1/assets/mac-template.png)
 
-图为 B10 用合成内容在 CPUI 中离屏绘制的面板。新复制的内容先显示条数，点刷新再加入当前列表。
+上图用一条合成网址演示「清理跟踪参数 → 套用模板」。标题填 `guide`，就能把链接整理成 Markdown。原记录保持不变。
 
 ## 第一次使用
 
 1. 首次打开默认不记录。可先点「试用示例」，用内置样本熟悉操作。
 2. 选「开启本次记录」或「在本机保留历史」。等显示「正在记录」，按 Esc 收起，再复制两段文字。
-3. Mac 按 **Control + Option + V**，Windows 按 **Ctrl + Alt + V**。选中较早的卡片，按空格预览或点「复制纯文本」。
-4. 普通复制核验成功且有入口可重开时，面板会自动收起。确认光标位置，按 **Command + V** 或 **Ctrl + V** 粘贴。
+3. Mac 按 **Control + Option + V**，Windows 按 **Ctrl + Alt + V** 呼出面板。选中较早的卡片，按空格预览。想直接使用就点「复制纯文本」，想整理就点「动作」。
+4. 处理后核对预览，点「复制结果」。普通复制核验成功且有入口可重开时，面板会自动收起。确认光标位置，按 **Command + V** 或 **Ctrl + V** 粘贴。
 
 |选择|保留范围|
 |---|---|
 |仅本次|最多 24 条，合计 8 MiB。退出后清空。|
 |在本机保留历史|普通项最多 30 天或 1,000 条，先到为准。收藏免普通淘汰，全部内容合计上限 64 MiB。|
 
-**切换到本机历史时，原有的临时记录不会迁入。** 想保留的文字请在切换完成后重新复制。更改保护设置会清空历史，包括收藏。清理前请核对范围。
+**切换到本机历史时，临时记录和临时模板不会迁入。** 想跨重启复用模板，请先开启本机历史再新建。套用时填写的值和派生结果只供本次使用。更改保护设置会清空历史，包括收藏。
 
-## B10 验证范围
+## 试用前须知
 
-macOS ARM64 和 Tiny11 ARM64 两台虚拟机都在退出并重开各自的 B10 应用后，从收藏中找回了 Alpha。再次复制后，脚本读到的剪贴板文字与样本一致。Windows 版本由 Mac 交叉构建，原生 MSVC 构建和独立 Windows 真机仍待验证。Linux X11 仅有临时记录实验路径，本轮未复测。
+- **Mac B14** 修复了从动作页复制后首次重开时底栏被 Dock 遮挡的问题。使用本地临时签名的新版打开旧库，钥匙串可能要求确认。取消后旧库不可用，本轮未验证重新授权后的恢复。请保留原库和原钥匙。
+- **Windows ARM64 B13** 在 Tiny11 客机上沿用旧库，并验证了链接清理和模板结果回读。系统刚启动时，若已核实剪贴板为空，请重新选中记录再点「替换剪贴板并复制」。该操作只在剪贴板仍为空时写入，不发粘贴按键。
 
-这是 M1 的第一批功能。B10 不含 D 阶段的内容转换和模板，也不含 E 阶段的规则、工作流和模拟。示例里的链接清理只演示固定样本。
+详见[两台 ARM64 客机的验证范围与已知限制](docs/m1/daily-validation.md)。Windows 版本由 Mac 交叉构建，原生 MSVC、独立 Windows 真机和 x64 仍待验证。Linux X11 的临时记录实验路径本轮未复测。
 
 ## 源码构建与自检
 
@@ -42,4 +43,4 @@ cargo test --locked --test history --test runtime --test library
 
 [0.3 程序设计](docs/0.3/README.md) · [0.2 产品与交互](docs/0.2/README.md) · [第三方声明](THIRD_PARTY_NOTICES.txt) · [CPUI 本地修改](vendor/cpui/CLIPLOOM.md)
 
-此前的 [M0 试用版（Mac B8、Windows ARM64 B9）](docs/m0/preview.md)、[原型架构](docs/m0/architecture.md)和[回归记录](docs/m0/vm-run.md)保留供对照。
+此前的 [B10 本机历史试用](docs/m1/README.md#三分钟试用重开应用找回收藏)与[验证记录](docs/m1/validation.md)、[M0 试用版（Mac B8、Windows ARM64 B9）](docs/m0/preview.md)、[原型架构](docs/m0/architecture.md)和[回归记录](docs/m0/vm-run.md)保留供对照。
