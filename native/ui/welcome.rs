@@ -169,7 +169,7 @@ impl Panel {
 
         if !narrow || !short {
             let note = if s.library_blocked() {
-                "请检查本机历史后重试。试用示例不会读写剪贴板。"
+                "可先试用示例或临时编辑。这两种方式都不读写系统剪贴板。"
             } else if let Some(note) = s.library_note() {
                 note
             } else if narrow {
@@ -238,20 +238,27 @@ impl Panel {
                             return;
                         }
                         let mask = s.mask_reset_required();
-                        let memory_label = if mask {
+                        let scratch = s.library_blocked();
+                        let memory_label = if scratch {
+                            "临时编辑"
+                        } else if mask {
                             "设置遮盖"
                         } else {
                             "开启本次记录"
                         };
                         let memory = ui
-                            .button(if compact_actions && !mask {
+                            .button(if compact_actions && !mask && !scratch {
                                 "仅本次"
                             } else {
                                 memory_label
                             })
                             .aria_label(memory_label)
-                            .tooltip("仅在内存中记录，退出即清空")
-                            .disabled(!s.has_platform() || s.is_saving() || s.library_blocked());
+                            .tooltip(if scratch {
+                                "只可键入，关闭即清空，不读写剪贴板或历史"
+                            } else {
+                                "仅在内存中记录，退出即清空"
+                            })
+                            .disabled(s.is_saving() || s.busy() || !s.has_platform() && !scratch);
                         let memory = if local && !mask {
                             memory.outline()
                         } else {
@@ -259,7 +266,11 @@ impl Panel {
                         };
                         if setup_clicked(memory, small, if compact_actions { 78 } else { 112 }, 144)
                         {
-                            s.set_recording(Recording::On);
+                            if scratch {
+                                self.open_scratch(ui, s);
+                            } else {
+                                s.set_recording(Recording::On);
+                            }
                             return;
                         }
                         if local && (!mask || s.library_blocked()) {

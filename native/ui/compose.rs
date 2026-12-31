@@ -4,10 +4,16 @@ use super::*;
 use cliploom::{platform::Fault, session::EDIT_LIMIT};
 use zeroize::Zeroize;
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Entry,
+    Edit,
+    Scratch,
+}
+
 pub(super) struct Compose {
     scope: u64,
-    edit: bool,
+    kind: Kind,
     text: String,
     error: Option<&'static str>,
 }
@@ -22,11 +28,38 @@ impl Panel {
     pub(super) fn composing(&self, s: &State) -> bool {
         s.visible
             && !s.quit
-            && s.editing_copy()
-            && self
-                .compose
-                .as_ref()
-                .is_some_and(|draft| draft.scope == s.scope)
+            && self.compose.as_ref().is_some_and(|draft| {
+                draft.scope == s.scope
+                    && if draft.kind == Kind::Scratch {
+                        s.screen == Screen::Start && s.library_blocked()
+                    } else {
+                        s.editing_copy()
+                    }
+            })
+    }
+
+    // If the library could not load, its policy is unknown. Keep the text
+    // entirely in this private editor. It cannot become a Session draft,
+    // clipboard operation or storage request, including after a retry.
+    pub(super) fn open_scratch(&mut self, ui: &mut Ui<'_>, s: &State) {
+        if self.compose.is_none()
+            && s.visible
+            && !s.quit
+            && s.screen == Screen::Start
+            && s.library_blocked()
+            && !s.is_saving()
+            && !s.busy()
+        {
+            self.compose = Some(Compose {
+                scope: s.scope,
+                kind: Kind::Scratch,
+                text: String::new(),
+                error: None,
+            });
+            self.editing = false;
+            ui.clear_focus();
+            ui.request_repaint();
+        }
     }
 
     pub(super) fn begin_compose(&mut self, ui: &mut Ui<'_>, s: &mut State, edit: bool) {
@@ -42,7 +75,7 @@ impl Panel {
                 ui.clear_focus();
                 self.compose = Some(Compose {
                     scope: s.scope,
-                    edit,
+                    kind: if edit { Kind::Edit } else { Kind::Entry },
                     text,
                     error: None,
                 });
@@ -80,7 +113,9 @@ impl Panel {
             .gap(10)
             .items_center()
             .children(|ui| {
-                ui.text(if draft.edit {
+                ui.text(if draft.kind == Kind::Scratch {
+                    "临时编辑"
+                } else if draft.kind == Kind::Edit {
                     "编辑副本"
                 } else {
                     "手动录入"
@@ -88,7 +123,16 @@ impl Panel {
                 .text_size(18)
                 .font_semibold();
                 if w >= 540. {
-                    chip(ui, "纯文本", TEAL, PALE);
+                    chip(
+                        ui,
+                        if draft.kind == Kind::Scratch {
+                            "仅内存"
+                        } else {
+                            "纯文本"
+                        },
+                        TEAL,
+                        PALE,
+                    );
                 }
                 ui.row().w_fill().h(32).drag_window();
                 let count = draft.text.chars().count();
@@ -123,12 +167,14 @@ impl Panel {
         }
 
         let too_large = draft.text.len() > EDIT_LIMIT;
-        let error = if too_large {
+        let error = if too_large && draft.kind != Kind::Scratch {
             Some("超过 64 KiB，请缩短后再预览")
         } else {
             draft.error
         };
-        let note = error.unwrap_or(if draft.edit {
+        let note = error.unwrap_or(if draft.kind == Kind::Scratch {
+            "只可键入。关闭后清空，不读写剪贴板或历史。"
+        } else if draft.kind == Kind::Edit {
             "原记录保持不变，预览不会复制或保存"
         } else {
             "仅在本次面板中编辑，预览不会复制或保存"
@@ -157,6 +203,10 @@ impl Panel {
                 } else {
                     status(ui);
                 }
+                if draft.kind == Kind::Scratch {
+                    cancel = ui.button("关闭并丢弃").outline().disabled(ime).clicked();
+                    return;
+                }
                 cancel = ui.button("取消").outline().disabled(ime).clicked();
                 preview = ui
                     .button("预览副本")
@@ -166,7 +216,9 @@ impl Panel {
             });
 
         if cancel {
-            s.cancel_edit();
+            if draft.kind != Kind::Scratch {
+                s.cancel_edit();
+            }
             self.cancel_compose(ui);
         } else if preview {
             match s.accept_edit(&draft.text) {

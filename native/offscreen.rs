@@ -853,8 +853,11 @@ fn repeated_reopen_and_search_at_history_limit() {
 mod actions;
 mod archive;
 mod compose;
+mod digits;
 mod fill;
 mod library;
+#[cfg(any(target_os = "macos", windows))]
+mod load;
 #[cfg(any(target_os = "macos", windows))]
 mod pictures;
 mod reuse;

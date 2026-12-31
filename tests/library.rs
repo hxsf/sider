@@ -349,6 +349,8 @@ fn a_late_load_preserves_the_screen_chosen_while_opening() {
 
 #[path = "library/actions.rs"]
 mod actions;
+#[path = "library/mask.rs"]
+mod mask;
 #[path = "library/once.rs"]
 mod once;
 

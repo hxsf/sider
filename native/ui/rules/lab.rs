@@ -300,7 +300,9 @@ impl Lab {
                             }
                             ui.spacer();
                             if let Some(r) = report {
-                                let (label, color) = if r.positive {
+                                let (label, color) = if r.positive && r.source_check.is_some() {
+                                    ("样本通过", TEAL)
+                                } else if r.positive {
                                     ("联测通过", TEAL)
                                 } else if r.missing.is_some() {
                                     ("待补填", WARN)
@@ -325,7 +327,7 @@ impl Lab {
                                     hint(ui, "正在试算…");
                                 } else {
                                     ui.text("核对命中顺序与每一步的结果").font_medium().w_fill();
-                                    ui.text("来源和目标留空表示未知。普通规则只在明确命中时执行。")
+                                    ui.text("来源和目标留空表示未知。填写的来源只在联测样本中视作已核实。")
                                         .w_fill()
                                         .text_color(MUTED);
                                     if self.hook == Hook::Block {
@@ -567,6 +569,25 @@ fn fields(ui: &mut Ui<'_>, need: &Missing, answers: &mut [Option<String>], busy:
 }
 
 fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool) {
+    if let Some(check) = &r.source_check {
+        ui.column().w_fill().gap(3).children(|ui| {
+            ui.text(format!("按样本 · {}", check.sample))
+                .font_medium()
+                .text_size(13)
+                .w_fill();
+            ui.text(format!("来源未核实时 · {}", check.unverified))
+                .font_medium()
+                .text_size(13)
+                .text_color(if check.caution { WARN } else { INK })
+                .w_fill();
+            ui.text(check.reason)
+                .text_size(13)
+                .line_height(18)
+                .text_color(MUTED)
+                .w_fill();
+        });
+        line(ui);
+    }
     ui.text(if current && r.positive {
         "已完成当前版本试算"
     } else {
@@ -576,6 +597,10 @@ fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool) {
     .w_fill()
     .text_color(if r.positive { TEAL } else { WARN });
     if outputs {
+        if r.source_check.as_ref().is_some_and(|c| c.hide_outputs) {
+            hint(ui, "有禁止保存的情况，已隐藏输出正文");
+            return;
+        }
         for (label, text) in [
             ("历史候选", &r.history),
             ("剪贴板候选", &r.system),

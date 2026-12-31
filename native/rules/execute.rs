@@ -11,6 +11,9 @@ use crate::{
 };
 use std::sync::Arc;
 
+mod source_check;
+use source_check::Trial;
+
 #[derive(Clone)]
 pub(crate) struct Environment {
     pub book: Arc<Book>,
@@ -88,6 +91,7 @@ impl Outcome {
             system: self.system.map(text),
             output: self.output.map(text),
             missing: self.missing,
+            source_check: None,
         }
     }
 }
@@ -184,7 +188,13 @@ impl Environment {
 
     // A block condition must be disproved, even when ordinary rules are paused.
     // Unknown source evidence cannot turn an exclusion into a permission.
-    fn exclusions(&self, input: &Input, proposal: Option<u64>, result: &mut Outcome) {
+    fn exclusions(
+        &self,
+        input: &Input,
+        proposal: Option<u64>,
+        result: &mut Outcome,
+        mut trial: Option<&mut Trial>,
+    ) {
         for record in self
             .book
             .entries
@@ -205,6 +215,9 @@ impl Environment {
                 verdict
             };
             if proposal.is_some() {
+                if let Some(t) = &mut trial {
+                    t.guard(spec, proposal == Some(record.id), verdict, after);
+                }
                 result.trace.push(format!(
                     "{} · 禁止保存 · {} / {}",
                     spec.name,
@@ -239,6 +252,17 @@ impl Environment {
         proposal: Option<u64>,
         live: impl Fn() -> bool,
     ) -> Option<Outcome> {
+        self.evaluate(hook, input, proposal, None, live)
+    }
+
+    fn evaluate(
+        &self,
+        hook: Hook,
+        input: &Input,
+        proposal: Option<u64>,
+        mut trial: Option<&mut Trial>,
+        live: impl Fn() -> bool,
+    ) -> Option<Outcome> {
         let mut job = Run {
             env: self,
             input,
@@ -252,7 +276,7 @@ impl Environment {
                 job.result.fail("当前不接受图片");
             } else {
                 job.result.history = Some(input.data.clone());
-                self.exclusions(input, proposal, &mut job.result);
+                self.exclusions(input, proposal, &mut job.result, trial);
                 if !live() {
                     return None;
                 }
@@ -308,6 +332,9 @@ impl Environment {
                     input.target.as_deref(),
                 );
                 if simulation {
+                    if let Some(t) = &mut trial {
+                        t.condition(spec, proposal == Some(record.id), match_state, target_only);
+                    }
                     job.result.trace.push(format!(
                         "{heading} · {}{}",
                         match_state.label(),
@@ -320,6 +347,11 @@ impl Environment {
                 }
                 if match_state != Truth::Yes {
                     continue;
+                }
+                if hook == Hook::Paste
+                    && let Some(t) = &mut trial
+                {
+                    job.slot = t.first_slot(record.id, job.slot, input.answers.len());
                 }
                 job.result.matched.push(spec.name.clone());
                 let steps = match plan::expand(spec, &self.book, &self.templates) {
@@ -397,7 +429,7 @@ impl Environment {
             if wants_system && system != input.data {
                 job.result.system = Some(system);
             }
-            self.exclusions(input, proposal, &mut job.result);
+            self.exclusions(input, proposal, &mut job.result, trial);
         } else {
             job.result.output = Some(system);
         }
@@ -436,7 +468,7 @@ impl Environment {
             Origin::Verified(sample.source.trim().to_owned())
         };
         let target = (!sample.target.trim().is_empty()).then(|| sample.target.trim().to_owned());
-        let input = Input {
+        let mut input = Input {
             data: protected,
             source,
             target,
@@ -446,8 +478,37 @@ impl Environment {
                 vec![]
             },
         };
-        self.run(spec.hook, &input, Some(selected.id), live)
-            .map(|r| r.report(request))
+        let mut trial = Trial::default();
+        let run = |input: &Input, trial: &mut Trial| {
+            self.evaluate(spec.hook, input, Some(selected.id), Some(trial), &live)
+        };
+        let mut result = run(&input, &mut trial)?;
+        let comparison = if !trial.uses_source {
+            None
+        } else if matches!(input.source, Origin::Unknown) {
+            Some(trial.compare(&result, &trial, &result))
+        } else {
+            if !live() {
+                return None;
+            }
+            input.source = Origin::Unknown;
+            let mut other = trial.replay();
+            let unverified = run(&input, &mut other)?;
+            Some(trial.compare(&result, &other, &unverified))
+        };
+        if !live() {
+            return None;
+        }
+        // If either case excludes this sample, no candidate body may reach
+        // the UI. Keep the reviewed result's qualification and fill state.
+        if comparison.as_ref().is_some_and(|c| c.hide_outputs) {
+            result.history = None;
+            result.system = None;
+            result.output = None;
+        }
+        let mut report = result.report(request);
+        report.source_check = comparison;
+        Some(report)
     }
 }
 

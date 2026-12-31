@@ -14,6 +14,7 @@ pub(super) struct Draft {
     excluded: String,
     mask: String,
     mask_enabled: bool,
+    revision: u64,
 }
 impl From<&Policy> for Draft {
     fn from(p: &Policy) -> Self {
@@ -133,9 +134,15 @@ fn status_row(ui: &mut Ui<'_>, label: &str, value: String) {
 }
 
 impl Panel {
-    pub(super) fn settings(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+    pub(super) fn settings(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         self.title(ui, s, "偏好设置");
-        if s.screen != Screen::Settings {
+        if s.screen != Screen::Settings || !s.visible {
+            return;
+        }
+        if s.checking_mask() {
+            ui.spacer();
+            ui.text("正在核对历史与收藏…").font_semibold();
+            ui.spacer();
             return;
         }
         let narrow = w < 710.;
@@ -225,12 +232,18 @@ impl Panel {
             .gap(12)
             .items_center()
             .children(|ui| {
+                let policy = (self.prefs.tab == 1)
+                    .then(|| self.prefs.policy(&s.policy))
+                    .flatten();
+                let keep = self.prefs.tab == 1
+                    && s.preserves_masked_history(policy.as_ref().unwrap_or(&s.policy));
                 let msg = s
                     .library_note()
                     .or(s.message)
                     .unwrap_or(match self.prefs.tab {
                         0 if s.is_saved() => "保留面板快捷键。发送按键需每次单独开启。",
                         0 => "快捷键设置仅本次有效，系统粘贴快捷键保持原样。",
+                        1 if keep => "核对通过后保留已遮盖的记录和收藏。记录仍会暂停。",
                         1 if s.is_saved() => "更改保护设置会清空本机历史，包括收藏。",
                         1 => "应用保护设置会清空现有历史，从下一次复制生效。",
                         2 => "当前页面每 2 秒复核发送权限。实际写入和发送前会再次检查。",
@@ -252,24 +265,32 @@ impl Panel {
                         MUTED
                     });
                 if self.prefs.tab == 1 {
-                    let policy = self.prefs.policy(&s.policy);
                     let can = policy
                         .as_ref()
                         .is_some_and(|p| p != &s.policy || s.mask_reset_required());
-                    if ui
-                        .button(if s.is_saved() && s.count() > 0 {
-                            "应用并清空（含收藏）"
-                        } else if s.mask_reset_required() && !self.prefs.mask_enabled {
-                            "确认停用遮盖"
-                        } else if s.count() > 0 {
-                            "应用并清空历史"
-                        } else {
-                            "应用保护"
-                        })
-                        .primary()
-                        .disabled(!can || s.library_blocked() || s.is_saving())
-                        .clicked()
-                        && let Some(p) = policy
+                    let label = if keep && self.prefs.mask_enabled {
+                        "核对并保留历史"
+                    } else if keep {
+                        "停用遮盖并保留历史"
+                    } else if s.is_saved() && s.count() > 0 {
+                        "应用并清空（含收藏）"
+                    } else if s.mask_reset_required() && !self.prefs.mask_enabled {
+                        "确认停用遮盖"
+                    } else if s.count() > 0 {
+                        "应用并清空历史"
+                    } else {
+                        "应用保护"
+                    };
+                    // A press on a non-destructive choice must not follow
+                    // a later change of scope onto the erase action.
+                    if ui.key(("apply-policy", label, self.prefs.revision), |ui| {
+                        ui.button(label)
+                            .primary()
+                            .disabled(
+                                !can || s.library_blocked() || s.is_saving() || s.busy() || ime,
+                            )
+                            .clicked()
+                    }) && let Some(p) = policy
                     {
                         s.set_policy(p);
                     }
@@ -445,7 +466,7 @@ impl Panel {
     fn privacy(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
         let p = &mut self.prefs;
         if s.mask_reset_required() {
-            ui.text("锁屏已清除遮盖词。请重新输入，或取消勾选并确认停用。")
+            ui.text("锁屏或退出后需重新输入遮盖词。也可取消勾选并确认停用。")
                 .w_fill()
                 .text_color(WARN)
                 .text_size(14);
@@ -457,15 +478,18 @@ impl Panel {
             Sizing::Fixed((w * 0.28).clamp(145., 300.))
         };
         self.editing = false;
+        let mut changed = false;
         ui.row().w_fill().items_center().gap(10).children(|ui| {
-            ui.checkbox(
-                &mut p.strict,
-                if w > 800. {
-                    "只采集来源已核实的内容"
-                } else {
-                    "严格模式 · 此平台将跳过所有记录"
-                },
-            );
+            changed |= ui
+                .checkbox(
+                    &mut p.strict,
+                    if w > 800. {
+                        "只采集来源已核实的内容"
+                    } else {
+                        "严格模式 · 此平台将跳过所有记录"
+                    },
+                )
+                .changed();
             if w > 800. {
                 hint(ui, "当前平台无法核实来源，严格模式会跳过所有记录。")
             }
@@ -482,6 +506,7 @@ impl Panel {
                     .w(width)
                     .placeholder("例如 KeePass, 1Password")
                     .response();
+                changed |= field.changed();
                 self.editing |= field.focused()
             },
         );
@@ -491,7 +516,7 @@ impl Panel {
             ui.row().gap(8).items_center()
         };
         mask.w_fill().children(|ui| {
-            ui.checkbox(&mut p.mask_enabled, "遮盖指定文字");
+            changed |= ui.checkbox(&mut p.mask_enabled, "遮盖指定文字").changed();
             if !stacked {
                 ui.spacer();
             }
@@ -508,8 +533,13 @@ impl Panel {
                     "按原样匹配并替换为 •••"
                 })
                 .response();
+            changed |= field.changed();
             self.editing |= field.focused()
         });
+        if changed {
+            p.revision = p.revision.wrapping_add(1);
+            s.message = None;
+        }
         line(ui);
         ui.row().w_fill().gap(10).items_center().children(|ui| {
             if s.is_saved() {

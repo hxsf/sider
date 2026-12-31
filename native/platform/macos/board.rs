@@ -123,6 +123,9 @@ fn origin() -> Origin {
     // The active application is a hint, never proof of the pasteboard owner.
     objc2_app_kit::NSWorkspace::sharedWorkspace()
         .frontmostApplication()
+        // An explicit read from the panel finds our own window in front.
+        // That says nothing about where the previously copied text came from.
+        .filter(|app| !focus::ours(app.processIdentifier()))
         .and_then(|app| app.bundleIdentifier().or_else(|| app.localizedName()))
         .map_or(Origin::Unknown, |name| Origin::Inferred(name.to_string()))
 }

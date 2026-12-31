@@ -128,6 +128,7 @@ fn history_only_meeting_cleanup_never_creates_a_system_candidate() {
     let report = env.simulate(7, pin, &sample(m4), || true).unwrap();
     assert!(report.positive && report.history.as_deref() == Some(m3));
     assert!(report.system.is_none() && report.output.is_none());
+    assert!(report.source_check.is_none());
 }
 
 #[test]
@@ -164,6 +165,104 @@ fn t28_a_negated_unknown_source_cannot_match_but_a_proven_target_can() {
     example.source = "Browser".into();
     let both = env.simulate(10, pin, &example, || true).unwrap();
     assert!(both.positive && !both.trace.iter().any(|t| t.contains("仅目标命中")));
+    let check = both.source_check.unwrap();
+    assert!(check.unverified.contains("仅目标命中") && !check.hide_outputs);
+}
+
+#[test]
+fn source_check_replays_all_guards_without_changing_the_reviewed_sample_or_live_event() {
+    let mut b = Book::default();
+    let pin = publish(
+        &mut b,
+        None,
+        rule(
+            "upper",
+            Hook::Copy,
+            vec![action(Action::Upper, Route::Both)],
+        ),
+    );
+    let mut guard = rule("guard", Hook::Block, vec![]);
+    guard.conditions.tests.push(test(Field::Source, "Private"));
+    let guard = publish(&mut b, None, guard);
+    let env = environment(b, Catalog::default());
+    let mut example = sample("distinctive-input");
+    example.source = "Editor".into();
+    let report = env.simulate(71, pin, &example, || true).unwrap();
+    let check = report.source_check.unwrap();
+    assert!(report.positive && report.request == 71);
+    assert!(check.unverified.contains("阻止保存") && check.reason.contains("一律"));
+    assert!(check.hide_outputs && report.history.is_none() && report.system.is_none());
+    assert!(
+        report
+            .trace
+            .iter()
+            .all(|s| !s.to_lowercase().contains("distinctive"))
+    );
+    let mut event = input(&example.text);
+    event.source = Origin::Verified(example.source.clone());
+    let original = env.run(Hook::Copy, &event, None, || true).unwrap();
+    assert!(!original.blocked && original.history.unwrap().text == "DISTINCTIVE-INPUT");
+    event.source = Origin::Inferred(example.source.clone());
+    assert!(env.run(Hook::Copy, &event, None, || true).unwrap().blocked);
+
+    let no_proof = env.simulate(72, guard, &example, || true).unwrap();
+    assert!(!no_proof.positive && no_proof.source_check.unwrap().hide_outputs);
+    example.source = "Private".into();
+    let proof = env.simulate(73, guard, &example, || true).unwrap();
+    assert!(proof.positive && proof.source_check.unwrap().sample.contains("命中禁止保存"));
+}
+
+#[test]
+fn a_source_stop_can_release_a_later_template_but_cannot_supply_its_answers_or_proof() {
+    let mut b = Book::default();
+    let step = Step::new(Op::Template(Pin { id: 0, revision: 3 }));
+    let flow = publish(&mut b, None, rule("reusable", Hook::Flow, vec![step]));
+    let mut early = rule("early", Hook::Paste, vec![Step::new(Op::Workflow(flow))]);
+    early.stop = true;
+    early.conditions.tests.push(test(Field::Source, "Editor"));
+    let first = publish(&mut b, None, early);
+    let later = publish(&mut b, None, rule("later", Hook::Paste, vec![step]));
+    let env = environment(b, Catalog::default());
+    let mut example = sample("sample");
+    example.source = "Editor".into();
+    example
+        .answers
+        .push(vec![Some("private answer".into()), None]);
+    let original = env.simulate(74, first, &example, || true).unwrap();
+    let check = original.source_check.unwrap();
+    assert!(original.positive && original.missing.is_none());
+    assert!(check.unverified.contains("待补填") && !check.reason.contains("private answer"));
+    let hidden = env.simulate(75, later, &example, || true).unwrap();
+    assert!(!hidden.positive && hidden.source_check.unwrap().sample.contains("未到达"));
+}
+
+#[test]
+fn an_earlier_source_step_can_change_the_result_without_changing_the_selected_rule_match() {
+    let mut b = Book::default();
+    let mut early = rule(
+        "early",
+        Hook::Copy,
+        vec![action(Action::Upper, Route::History)],
+    );
+    early.conditions.tests.push(test(Field::Source, "Editor"));
+    publish(&mut b, None, early);
+    let later = publish(
+        &mut b,
+        None,
+        rule(
+            "later",
+            Hook::Copy,
+            vec![action(Action::Trim, Route::History)],
+        ),
+    );
+    let env = environment(b, Catalog::default());
+    let mut example = sample(" mixed ");
+    example.source = "Editor".into();
+    let result = env.simulate(76, later, &example, || true).unwrap();
+    assert!(result.positive && result.history.as_deref() == Some("MIXED"));
+    let check = result.source_check.unwrap();
+    assert_eq!(check.sample, check.unverified);
+    assert!(check.caution && check.reason.contains("历史候选不同"));
 }
 
 #[test]

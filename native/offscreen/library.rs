@@ -136,6 +136,134 @@ fn clear_page(f: &mut Fixture) {
     assert_eq!(f.state().screen, Screen::Clear);
 }
 
+fn paused_masked_library() -> Fixture {
+    let mut f = Fixture::new_library(1120., 380.);
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .set_policy(cliploom::model::Policy {
+            mask: Some("synthetic-token".into()),
+            ..Default::default()
+        });
+    f.frame();
+    enable(&mut f);
+    f.toggle();
+    f.publish("item synthetic-token");
+    f.toggle();
+    f.wait(|s| !s.is_saving() && s.matching().len() == 1);
+    group_first(&mut f, 1120.);
+    f.click("暂停记录");
+    f.wait(|s| s.recording == Recording::Paused && !s.is_saving());
+    f.click("偏好设置");
+    f.click("隐私与历史");
+    f
+}
+
+fn masked_favorite(f: &Fixture) {
+    let row = f.state().row(1).unwrap();
+    assert!(row.favorite && row.protected && row.group.as_deref() == Some("项目资料"));
+    assert!(row.data.text == "item •••" && row.data.html.is_none());
+    assert!(f.state().is_saved() && f.state().recording == Recording::Paused);
+    assert_eq!(f.state().stats(), (1, 0, 0));
+}
+
+#[test]
+fn paused_mask_replacement_needs_the_reviewed_input_and_keeps_the_favorite() {
+    let mut f = paused_masked_library();
+    f.press(f.control(Role::PasswordInput, "要遮盖的文字"));
+    f.release();
+    f.ctx.input.text.push_str("next");
+    f.frame();
+    let old = f.button("核对并保留历史");
+    f.ctx.input.text.push_str("-mask");
+    assert!(f.action(old, Action::Click));
+    f.frame();
+    assert!(
+        !f.state().checking_mask(),
+        "a stale press started the check"
+    );
+    assert_eq!(f.state().screen, Screen::Settings);
+    let inactive = |f: &Fixture| {
+        f.ctx.accessibility().nodes.iter().any(|(_, n)| {
+            n.role() == Role::Button && n.label() == Some("核对并保留历史") && n.is_disabled()
+        })
+    };
+    f.ctx.input.preedit.push_str("候选");
+    f.frame();
+    assert!(inactive(&f));
+    f.ctx.input.preedit.clear();
+    f.ctx.input.text.push('词');
+    f.key(InputKey::Enter);
+    assert!(!f.state().checking_mask(), "composition submitted a mask");
+    assert_eq!(f.state().screen, Screen::Settings);
+    f.frame();
+    f.click("核对并保留历史");
+    f.wait(|s| !s.checking_mask() && !s.is_saving());
+    assert!(f.state().policy.mask.as_deref() == Some("next-mask词"));
+    assert!(f.state().screen == Screen::Cards && !f.exposed("next-mask"));
+    assert!(!f.action(old, Action::Click));
+    masked_favorite(&f);
+
+    // Deliver lock before the next pump, even if the short check finished.
+    // The in-memory store closes on lock and cannot model a disk reopen.
+    f.click("偏好设置");
+    f.click("隐私与历史");
+    f.press(f.control(Role::PasswordInput, "要遮盖的文字"));
+    f.release();
+    f.ctx.input.text.push_str("pending");
+    f.frame();
+    f.frame();
+    let pending = f.button("核对并保留历史");
+    f.click("核对并保留历史");
+    assert!(f.state().checking_mask());
+    (f.signal)(NativeEvent::Lock);
+    f.frame();
+    assert!(!f.state().visible && !f.state().checking_mask() && f.state().policy.mask.is_none());
+    assert!(!f.action(pending, Action::Click));
+}
+
+#[test]
+fn paused_mask_opt_out_can_be_cancelled_and_never_reveals_previous_text() {
+    let mut f = paused_masked_library();
+    f.press(f.control(Role::CheckBox, "遮盖指定文字"));
+    f.release();
+    let old = f.button("停用遮盖并保留历史");
+    f.press(old);
+    f.ctx.input.push_shortcut(Shortcut::new(InputKey::Escape));
+    f.release();
+    assert!(
+        f.state().policy.mask.is_some(),
+        "Escape did not cancel opt-out"
+    );
+    assert_eq!(f.state().screen, Screen::Cards);
+    f.frame();
+    masked_favorite(&f);
+    f.click("偏好设置");
+    f.click("隐私与历史");
+    assert!(!f.action(old, Action::Click));
+    f.press(f.control(Role::CheckBox, "遮盖指定文字"));
+    f.release();
+    let keep = f.button("停用遮盖并保留历史");
+    let strict = f.control(Role::CheckBox, "只采集来源已核实的内容");
+    f.press(keep);
+    assert!(f.action(strict, Action::Click));
+    f.frame();
+    f.button("应用并清空（含收藏）");
+    f.release();
+    assert!(f.state().policy.mask.is_some());
+    f.button("应用并清空（含收藏）");
+    assert!(!f.action(keep, Action::Click));
+    masked_favorite(&f);
+    f.press(strict);
+    f.release();
+    f.click("停用遮盖并保留历史");
+    f.wait(|s| s.screen == Screen::Cards && !s.is_saving());
+    assert!(f.state().policy.mask.is_none());
+    assert!(f.exposed("item •••") && !f.exposed("synthetic-token"));
+    masked_favorite(&f);
+}
+
 #[test]
 fn favorites_and_groups_follow_the_event_across_filters() {
     for (w, h) in [(1280., 324.), (768., 324.), (360., 360.)] {

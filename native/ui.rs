@@ -124,6 +124,7 @@ pub struct Panel {
     preedit: bool,
     field: Option<(u64, usize, usize)>,
     first: usize,
+    digits: cards::Digits,
     pictures: pictures::Visible,
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
@@ -473,6 +474,12 @@ impl Panel {
         // Read the exact chord before the activation guard removes modified
         // Enter. A mixed batch must never turn a bypass into a submission.
         let bypass = !editor && !filling && actions && self.bypass_shortcut(ui, s);
+        let cards = matches!(screen, Screen::Cards | Screen::Demo)
+            && !archive
+            && !editor
+            && sheet.is_none()
+            && !first_example;
+        self.digits.observe(ui, cards);
         if self.template_tag() != 41 {
             activation::guard(ui);
         }
@@ -484,7 +491,11 @@ impl Panel {
         // shortcut. Open pickers have first claim on Escape.
         if !ime
             && (!(filling || templates || rules) || ui.key_pressed(Key::Escape))
-            && (screen != Screen::Settings || sheet.is_some() || templates || rules)
+            && (screen != Screen::Settings
+                || self.prefs.tab == 1
+                || sheet.is_some()
+                || templates
+                || rules)
             && (editor
                 || sheet.is_none()
                     && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
@@ -558,7 +569,7 @@ impl Panel {
                         ui.key("actions", |ui| self.action_preview(ui, s, w, ime, bypass))
                     }
                     Screen::Preview => self.preview(ui, s, w, ime),
-                    Screen::Settings => self.settings(ui, s, w),
+                    Screen::Settings => self.settings(ui, s, w, ime),
                     Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
                     Screen::Clear => self.clear_history(ui, s),
                 });

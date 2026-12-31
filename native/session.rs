@@ -5,6 +5,7 @@ mod compose;
 pub use compose::EDIT_LIMIT;
 mod library;
 mod live;
+mod mask;
 mod once;
 mod pictures;
 mod rules;
@@ -97,6 +98,7 @@ pub struct Session<H: Host> {
     pub send_enabled: bool,
     pub policy: Policy,
     mask_reset_required: bool,
+    mask_check: Option<mask::Pending>,
     pub message: Option<&'static str>,
     pub last_receipt: Option<Receipt>,
     pub sent_count: u64,
@@ -181,6 +183,7 @@ impl<H: Host> Session<H> {
             send_enabled: false,
             policy: Policy::default(),
             mask_reset_required: false,
+            mask_check: None,
             message: None,
             last_receipt: None,
             sent_count: 0,
@@ -398,7 +401,7 @@ impl<H: Host> Session<H> {
         self.panel_key.is_some() || self.tray()
     }
     pub fn busy(&self) -> bool {
-        self.operation.is_some() || self.once.is_some()
+        self.operation.is_some() || self.once.is_some() || self.checking_mask()
     }
     pub fn stalled(&self) -> bool {
         self.operation
@@ -555,6 +558,7 @@ impl<H: Host> Session<H> {
     }
     fn reset_view(&mut self) {
         self.cancel_once();
+        self.cancel_mask_check();
         self.archive = false;
         self.images.clear();
         self.discard_simulation();
@@ -709,6 +713,7 @@ impl<H: Host> Session<H> {
     }
     fn invalidate(&mut self) {
         self.cancel_once();
+        self.cancel_mask_check();
         self.images.clear();
         self.stop_active_rules();
         self.automation.last = None;
@@ -829,6 +834,10 @@ impl<H: Host> Session<H> {
     }
     pub fn set_policy(&mut self, policy: Policy) {
         if self.quit || self.locked || self.storage_busy() {
+            return;
+        }
+        if self.preserves_masked_history(&policy) {
+            self.review_mask(policy.mask);
             return;
         }
         if self.policy != policy || self.mask_reset_required {
@@ -1091,6 +1100,9 @@ impl<H: Host> Session<H> {
         )
     }
     pub fn apply_filter(&mut self) {
+        if self.checking_mask() {
+            return;
+        }
         self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
@@ -1699,6 +1711,7 @@ impl<H: Host> Session<H> {
             Message::Wrote(id, status) if self.handles_rewrite(id) => self.rewrite_finished(status),
             Message::Preview(reply) => self.receive_preview(*reply),
             Message::Simulation(report) => self.receive_simulation(report),
+            Message::MaskChecked(token, ok) => self.finish_mask_check(token, ok),
             Message::Results(token, ids) if self.filter == Some(token) => {
                 self.matches = ids.into_iter().filter(|i| self.ids.contains(i)).collect();
                 self.filter = None;
@@ -1772,6 +1785,7 @@ impl<H: Host> Session<H> {
                 if !self.locked
                     && (!self.busy()
                         || self.once.is_some()
+                        || self.checking_mask()
                         || self.stalled()
                         || self.waiting_for_panel_release()) =>
             {

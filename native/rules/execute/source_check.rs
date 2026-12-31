@@ -1,0 +1,135 @@
+//! Observe the rules actually reached in a dry run, including exclusions on
+//! the transformed history candidate. Never use the comparison as a proof.
+use super::{Outcome, Truth};
+use crate::rules::{SourceCheck, Spec, conditions::Field};
+
+#[derive(Default)]
+pub(super) struct Trial {
+    pub(super) uses_source: bool,
+    selected: Option<Truth>,
+    target_only: bool,
+    denied: bool,
+    source_only_guard: bool,
+    slots: Vec<(u64, usize)>,
+    replay: bool,
+}
+
+impl Trial {
+    pub(super) fn replay(&mut self) -> Self {
+        Self {
+            replay: true,
+            slots: std::mem::take(&mut self.slots),
+            ..Self::default()
+        }
+    }
+
+    // A different earlier match can skip a template or release a stop. Each
+    // pinned rule expands in a fixed order, so its own first slot anchors all
+    // its template answers. Newly reached rules get no other rule's answers.
+    pub(super) fn first_slot(&mut self, id: u64, slot: usize, unanswered: usize) -> usize {
+        if self.replay {
+            self.slots
+                .iter()
+                .find(|(original, _)| *original == id)
+                .map_or(unanswered, |(_, start)| *start)
+        } else {
+            self.slots.push((id, slot));
+            slot
+        }
+    }
+
+    pub(super) fn condition(
+        &mut self,
+        spec: &Spec,
+        selected: bool,
+        state: Truth,
+        target_only: bool,
+    ) {
+        self.uses_source |= spec
+            .conditions
+            .tests
+            .iter()
+            .any(|t| t.field == Field::Source);
+        if selected {
+            self.selected = Some(state);
+            self.target_only = target_only;
+        }
+    }
+
+    pub(super) fn guard(&mut self, spec: &Spec, selected: bool, before: Truth, after: Truth) {
+        let tests = &spec.conditions.tests;
+        if selected && before == Truth::No && after == Truth::No {
+            self.selected = Some(Truth::No);
+        }
+        self.uses_source |= tests.iter().any(|t| t.field == Field::Source);
+        self.denied |= before == Truth::Yes || after == Truth::Yes;
+        self.source_only_guard |=
+            !tests.is_empty() && tests.iter().all(|t| t.field == Field::Source);
+    }
+
+    fn label(&self, result: &Outcome) -> &'static str {
+        if result.blocked {
+            if self.denied {
+                "命中禁止保存"
+            } else {
+                "禁存条件无法判定，阻止保存"
+            }
+        } else if result.missing.is_some() {
+            "模板待补填"
+        } else if result.error.is_some() {
+            "处理失败，无输出"
+        } else if result.positive && self.target_only {
+            "仅目标命中，已执行"
+        } else if result.positive {
+            "所选规则已执行"
+        } else {
+            match self.selected {
+                None => "所选规则未到达",
+                Some(Truth::Unknown) => "无法判定，跳过所选规则",
+                Some(Truth::No) => "所选规则未命中",
+                Some(Truth::Yes) => "所选规则有步骤跳过",
+            }
+        }
+    }
+
+    pub(super) fn compare(&self, a: &Outcome, other: &Self, b: &Outcome) -> SourceCheck {
+        let sample = self.label(a);
+        let unverified = other.label(b);
+        let hide_outputs = a.blocked || b.blocked;
+        let history = a.history != b.history;
+        let system = a.system != b.system;
+        let different = history || system || a.output != b.output;
+        let reason = if b.blocked && other.source_only_guard {
+            "有禁存规则只看来源。来源未核实的复制一律不保存、不回写。"
+        } else if b.blocked && !other.denied {
+            "无法排除禁存条件时，不保存也不回写。"
+        } else if hide_outputs {
+            "至少一种情况触发禁止保存，已隐藏输出。"
+        } else if b.missing.is_some() && a.missing.is_none() {
+            "命中顺序改变，新到达的模板需要单独补填。"
+        } else if other.selected == Some(Truth::Unknown) {
+            "推测来源按未知处理，取反仍是未知。普通规则只在明确命中时执行。"
+        } else if history && system {
+            "命中的规则有变化，历史和剪贴板候选都不同。清空模拟来源可查看详情。"
+        } else if history {
+            "命中的规则有变化，历史候选不同。清空模拟来源可查看详情。"
+        } else if system {
+            "命中的规则有变化，剪贴板候选不同。清空模拟来源可查看详情。"
+        } else if different {
+            "来源未核实会改变处理结果。清空模拟来源可查看详情。"
+        } else if other.target_only && b.positive {
+            "来源未知，但目标已满足「任一」条件。"
+        } else if a.matched != b.matched {
+            "命中的规则有变化。清空模拟来源可查看详情。"
+        } else {
+            "推测来源按未知处理。本样本的执行结果不变。"
+        };
+        SourceCheck {
+            sample,
+            unverified,
+            reason,
+            caution: hide_outputs || different || sample != unverified || a.matched != b.matched,
+            hide_outputs,
+        }
+    }
+}

@@ -75,6 +75,7 @@ pub enum Message {
     Processed(Box<crate::rules::Processed>),
     Wrote(u64, Verified),
     Results(u64, Vec<u64>),
+    MaskChecked(u64, bool),
     Preview(Box<crate::transform::Preview>),
     Simulation(Box<crate::rules::Report>),
     Slow,
@@ -269,6 +270,7 @@ struct IoOrder {
 enum Compute {
     Simulate(u64, Box<crate::rules::Simulation>),
     Search(Query),
+    CheckMask(Query),
     Transform(u64, Box<crate::transform::Work>),
 }
 struct Query {
@@ -437,6 +439,26 @@ impl Workers {
                         let job = pending.lock().unwrap().take();
                         let q = match job {
                             Some(Compute::Search(q)) => q,
+                            Some(Compute::CheckMask(q)) => {
+                                // The stored, already protected payloads must be
+                                // unchanged by the replacement mask. Check a
+                                // shared payload only once, without re-encoding it.
+                                let mut checked = std::collections::HashSet::new();
+                                let ok = q.rows.iter().all(|r| {
+                                    latest.load(Ordering::Acquire) == q.token
+                                        && r.protected
+                                        && r.data.html.is_none()
+                                        && r.data.image.is_none()
+                                        && (!checked.insert(Arc::as_ptr(&r.data))
+                                            || !r.data.text.contains(&q.text))
+                                });
+                                let token = q.token;
+                                drop(q);
+                                if latest.load(Ordering::Acquire) == token {
+                                    out.post(Message::MaskChecked(token, ok));
+                                }
+                                continue;
+                            }
                             Some(Compute::Simulate(token, query)) => {
                                 if let Some(report) = query.env.simulate(
                                     query.request,
@@ -596,8 +618,14 @@ impl Workers {
             .map_err(|_| Fault::Busy)
     }
     pub fn search(&self, text: String, rows: Vec<Arc<Entry>>) -> u64 {
+        self.query(text, rows, Compute::Search)
+    }
+    pub(crate) fn check_mask(&self, text: String, rows: Vec<Arc<Entry>>) -> u64 {
+        self.query(text, rows, Compute::CheckMask)
+    }
+    fn query(&self, text: String, rows: Vec<Arc<Entry>>, job: fn(Query) -> Compute) -> u64 {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
-        *self.search.lock().unwrap() = Some(Compute::Search(Query { token, text, rows }));
+        *self.search.lock().unwrap() = Some(job(Query { token, text, rows }));
         let _ = self.query_wake.try_send(());
         token
     }

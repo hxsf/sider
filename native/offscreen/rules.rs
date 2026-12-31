@@ -175,6 +175,52 @@ fn stop_and_unknown_source_are_visible_and_move_requires_a_fresh_run() {
 }
 
 #[test]
+fn source_comparison_is_visible_on_both_tabs_and_only_the_sample_can_publish() {
+    for (w, h) in [(360., 324.), (360., 360.), (768., 324.), (1000., 460.)] {
+        let mut f = manager(w, h, false);
+        draft(
+            &mut f,
+            Spec {
+                name: "限定来源".into(),
+                conditions: Conditions {
+                    mode: MatchMode::All,
+                    tests: vec![Test {
+                        field: Field::Source,
+                        value: "Editor".into(),
+                        not: false,
+                    }],
+                },
+                ..Spec::default()
+            },
+        );
+        f.click("联测发布 · 限定来源");
+        input(&mut f, "模拟来源", "Editor");
+        simulation(&mut f);
+        assert!(f.exposed("按样本 · 所选规则已执行"));
+        assert!(f.exposed("来源未核实时 · 无法判定，跳过所选规则"));
+        assert!(f.exposed("推测来源按未知处理") && f.exposed("样本通过"));
+        for text in ["按样本 ·", "来源未核实时 ·", "推测来源按未知处理"] {
+            assert!(
+                f.ctx.accessibility().nodes.iter().any(|(_, n)| {
+                    [n.label(), n.value()]
+                        .into_iter()
+                        .flatten()
+                        .any(|v| v.contains(text))
+                        && n.bounds().is_some_and(|b| {
+                            b.x0 >= 0. && b.x1 <= w as f64 && b.y0 >= 0. && b.y1 <= h as f64 - 36.
+                        })
+                }),
+                "comparison text outside {w}×{h}"
+            );
+        }
+        f.click("输出对照");
+        assert!(f.exposed("来源未核实时") && f.exposed("历史候选"));
+        applied(&mut f, "发布并启用");
+        untouched(&f);
+    }
+}
+
+#[test]
 fn revisions_persist_only_after_review_and_rollback_leaves_a_disabled_rule_off() {
     let mut f = manager(1000., 460., true);
     draft(&mut f, Spec::default());
@@ -428,6 +474,9 @@ fn a_block_stays_active_while_paused_and_disabling_it_needs_confirmation() {
             .simulation()
             .is_some_and(|r| r.positive && r.history.is_none() && r.system.is_none())
     );
+    assert!(f.exposed("按样本 · 命中禁止保存") && f.exposed("一律不保存、不回写"));
+    f.click("输出对照");
+    assert!(f.exposed("已隐藏输出正文") && !f.exposed("历史候选"));
     applied(&mut f, "发布并启用");
     assert!(f.state().rules().paused && f.state().rules().entries[0].enabled);
     assert!(f.exposed("保护中"));

@@ -1,8 +1,104 @@
 use super::library::Page;
 use super::*;
 use cliploom::{model::Entry, platform::Origin};
-use cpui::CursorIcon;
+use cpui::{CursorIcon, KeyCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// A number is local to the displayed page, never the index of a live query.
+// Neither native release probe attests the number key, so a number can only
+// select. A clipboard ticket requires a separate explicit gesture.
+#[derive(Default)]
+pub(super) struct Digits {
+    shown: Option<(u64, usize, [u64; 7])>,
+    held: u8,
+    press: Option<usize>,
+    mixed: bool,
+}
+
+impl Digits {
+    pub(super) fn observe(&mut self, ui: &mut Ui<'_>, cards: bool) {
+        let input = ui.input();
+        let mut seen = 0;
+        for shortcut in &input.shortcuts {
+            if let KeyCode::Char(c @ '1'..='7') = shortcut.key
+                && (shortcut.mods.cmd || shortcut.mods.ctrl)
+            {
+                seen |= 1u8 << (c as u8 - b'1');
+            }
+        }
+        let eligible = cards && ui.window_focused() && !input.cancel;
+        if !eligible {
+            self.shown = None;
+        }
+        self.press = match input.shortcuts.as_slice() {
+            [key]
+                if eligible
+                    && seen != 0
+                    && self.held & seen == 0
+                    && input.keys.is_empty()
+                    && input.text.is_empty()
+                    && input.preedit.is_empty()
+                    && !input.pressed
+                    && !input.released
+                    && !input.down
+                    && !input.secondary
+                    && *key == Shortcut::command(key.key) =>
+            {
+                Some(seen.trailing_zeros() as usize)
+            }
+            _ => None,
+        };
+        // CPUI only exposes key-downs here. A held chord must not select a
+        // different event after a refresh, focus change, or page movement.
+        self.held = if input.command { self.held | seen } else { 0 };
+        if !cards {
+            self.mixed = false;
+            return;
+        }
+        if input
+            .shortcuts
+            .iter()
+            .any(|k| matches!(k.key, KeyCode::Named(Key::Enter | Key::Space)))
+        {
+            self.mixed = seen != 0;
+        }
+        if seen != 0 || self.mixed {
+            // Tab can defer an activation to a later layout pass without
+            // its shortcut. A new physical activation has its own shortcut.
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        ui: &Ui<'_>,
+        s: &State,
+        first: usize,
+        columns: usize,
+        active: bool,
+    ) -> Option<u64> {
+        let old = self.shown.take();
+        let slot = self.press.take();
+        if !active || s.searching() || s.busy() || s.library_blocked() && !s.demo {
+            return None;
+        }
+        let page = &s.matching()[first..(first + columns).min(s.matching().len())];
+        let mut ids = [0; 7];
+        ids[..page.len()].copy_from_slice(page);
+        self.shown = Some((s.scope, first, ids));
+        let slot = slot?;
+        let key = digit(slot);
+        if old != self.shown || !ui.shortcut_pressed(key) {
+            return None;
+        }
+        page.get(slot).copied()
+    }
+}
+
+fn digit(slot: usize) -> Shortcut {
+    Shortcut::command(char::from(b'1' + slot as u8))
+}
 
 impl Panel {
     pub(super) fn deck(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
@@ -292,7 +388,7 @@ impl Panel {
             .min(((usable + 12.) / 196.).floor().max(1.)) as usize;
         let cw = ((usable + 12.) / columns as f32 - 12.).floor();
         let count = s.matching().len();
-        let status = s
+        let mut status = s
             .selected
             .entry()
             .and_then(|active| s.matching().iter().position(|id| *id == active));
@@ -305,6 +401,20 @@ impl Panel {
             }
         }
         self.first = self.first.min(count.saturating_sub(columns));
+        if let Some(id) = self.digits.resolve(
+            ui,
+            s,
+            self.first,
+            columns,
+            !in_search && !filtered && ui.window_focused(),
+        ) {
+            if s.selected.entry() != Some(id) {
+                s.select(id);
+                status = s.matching().iter().position(|event| *event == id);
+            }
+            ui.clear_focus();
+            self.editing = false;
+        }
         if count == 0 {
             self.empty(ui, s, n)
         } else {
@@ -331,6 +441,7 @@ impl Panel {
                                 on,
                                 i + 1,
                                 CardInfo {
+                                    slot: i - self.first,
                                     demo: s.demo,
                                     star,
                                     repeat,
@@ -1450,6 +1561,7 @@ pub(super) fn source(row: &Entry) -> String {
     }
 }
 struct CardInfo {
+    slot: usize,
     demo: bool,
     star: Option<bool>,
     repeat: usize,
@@ -1469,6 +1581,7 @@ fn card(
     info: CardInfo,
 ) -> CardHit {
     let CardInfo {
+        slot,
         demo,
         star,
         repeat,
@@ -1632,6 +1745,8 @@ fn card(
                         format!("{label} · {}", display_name(name, 16))
                     } else if let Some(image) = &row.data.image {
                         format!("{label} · {}×{}", image.width, image.height)
+                    } else if row.data.html.is_some() && !demo && width < 224. {
+                        "富文本".to_string()
                     } else if row.data.html.is_some() && !demo {
                         format!("{label} · 富文本")
                     } else {
@@ -1646,7 +1761,7 @@ fn card(
                     }
                     if demo {
                         hint(ui, "示例")
-                    } else {
+                    } else if repeat == 1 || width >= 235. {
                         hint(ui, age(row))
                     }
                     ui.row()
@@ -1655,7 +1770,14 @@ fn card(
                         .py(2)
                         .bg(if on { PALE } else { WASH })
                         .children(|ui| {
-                            ui.text(format!("{index:02}"))
+                            let shortcut = digit(slot);
+                            ui.text(format!("{shortcut} 选中"))
+                                .aria_label(format!(
+                                    "本屏第 {} 张{}",
+                                    slot + 1,
+                                    if on { "，已选中" } else { "" }
+                                ))
+                                .aria_description(format!("{shortcut} 只选中，不复制或粘贴"))
                                 .text_size(12)
                                 .text_color(if on { TEAL } else { MUTED })
                                 .font_medium();

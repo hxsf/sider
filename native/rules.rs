@@ -116,6 +116,16 @@ pub struct Missing {
     pub pin: Pin,
 }
 
+/// An advisory comparison only. Neither samples nor transformed values belong
+/// here, and only the original simulation may qualify a rule for publication.
+pub struct SourceCheck {
+    pub sample: &'static str,
+    pub unverified: &'static str,
+    pub reason: &'static str,
+    pub caution: bool,
+    pub hide_outputs: bool,
+}
+
 pub struct Report {
     pub request: u64,
     pub positive: bool,
@@ -125,6 +135,7 @@ pub struct Report {
     pub system: Option<String>,
     pub output: Option<String>,
     pub missing: Option<Missing>,
+    pub source_check: Option<SourceCheck>,
 }
 
 pub(crate) struct Simulation {
