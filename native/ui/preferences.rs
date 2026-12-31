@@ -1,9 +1,10 @@
+pub(super) mod hotkeys;
 use super::library::{Clear, Page};
 use super::*;
 use cliploom::{model::Policy, platform::Binding};
 use cpui::Sizing;
 
-// Below this width the shortcut picker leaves too little room for its
+// Below this width the shortcut control leaves too little room for its
 // caption. Keep the same control order while moving values below labels.
 const STACK_BELOW: f32 = 540.;
 
@@ -62,48 +63,105 @@ impl Draft {
     }
 }
 
-pub(super) fn bind(ui: &mut Ui<'_>, s: &mut State, which: Binding, enabled: bool) {
-    let mut key = match which {
-        Binding::Panel => s.panel_key,
-        Binding::Direct => s.direct_key,
-    };
-    let options = [
-        None,
-        Some(Hotkey::V),
-        Some(Hotkey::B),
-        Some(Hotkey::K),
-        Some(Hotkey::J),
-        Some(Hotkey::H),
-        Some(Hotkey::Y),
-    ]
-    .map(|k| (k, chord(k)));
-    let label = if which == Binding::Panel {
-        "面板快捷键"
-    } else {
-        "直接增强快捷键"
-    };
-    let width = if ui.window_size().0 < STACK_BELOW {
-        Sizing::FILL
-    } else {
-        Sizing::Fixed(205.)
-    };
-    if ui
-        .select(&mut key, &options)
-        .aria_label(label)
-        .w(width)
-        .small()
-        .disabled(!enabled)
-        .changed()
-    {
-        if which == Binding::Panel && key.is_none() && !s.tray() {
-            s.message = Some("当前桌面没有托盘入口，请保留面板快捷键");
+impl Panel {
+    pub(super) fn binding_control(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        which: Binding,
+        enabled: bool,
+        welcome: bool,
+    ) {
+        let (key, label) = match which {
+            Binding::Panel => (s.panel_key, "录制面板快捷键"),
+            Binding::Direct => (s.direct_key, "录制直接增强快捷键"),
+        };
+        let w = ui.window_size().0;
+        let condensed = w < 640. || welcome && ui.window_size().1 < 420.;
+        let title = if condensed {
+            format!("{}    录制", chord(key))
         } else {
-            s.message = Some(match s.set_binding(which, key) {
-                Ok(()) => "本次快捷键已更新",
-                Err(e) => e.message(),
-            })
+            "录制快捷键".to_owned()
+        };
+        let small = condensed || ui.window_size().1 < 360.;
+
+        let mut control = |ui: &mut Ui<'_>| {
+            let b = ui
+                .button(&title)
+                .aria_label(label)
+                .tooltip(format!("{} · 当前{}", label, chord(key)))
+                .icon(I::Keyboard)
+                .outline()
+                .disabled(!enabled || s.busy() || s.is_saving());
+            let b = if small { b.small() } else { b };
+            if (if welcome && !condensed { b.w_fill() } else { b }).clicked() {
+                self.open_recorder(ui, s, which);
+            }
+        };
+        if welcome || condensed {
+            control(ui);
+        } else {
+            ui.row().items_center().gap(14).children(|ui| {
+                binding_caps(ui, key, false);
+                control(ui);
+            });
         }
     }
+}
+
+pub(super) fn binding_caps(ui: &mut Ui<'_>, key: Option<Hotkey>, large: bool) {
+    let Some(key) = key else {
+        ui.text("未绑定")
+            .text_size(if large { 20 } else { 14 })
+            .text_color(MUTED);
+        return;
+    };
+    let parts = key.display_parts();
+    let wide = large && parts.len() <= 3;
+    ui.row()
+        .items_center()
+        .gap(if wide { 8 } else { 4 })
+        .children(|ui| {
+            for part in parts {
+                ui.row()
+                    .h(if wide {
+                        56
+                    } else if large {
+                        40
+                    } else {
+                        30
+                    })
+                    .min_w(if wide {
+                        56
+                    } else if large {
+                        36
+                    } else {
+                        30
+                    })
+                    .px(if wide { 10 } else { 6 })
+                    .bg(WHITE)
+                    .border(1, Color::hex(0xc9dcd5))
+                    .rounded(if wide { 12 } else { 7 })
+                    .shadow(
+                        if wide { 5 } else { 2 },
+                        if large { 3 } else { 1 },
+                        PINE.alpha(0.12),
+                    )
+                    .center()
+                    .children(|ui| {
+                        ui.text(part)
+                            .text_size(if wide {
+                                24
+                            } else if large {
+                                17
+                            } else {
+                                14
+                            })
+                            .font_semibold()
+                            .text_color(PINE);
+                    });
+            }
+        });
 }
 
 fn pref_row(ui: &mut Ui<'_>, label: &str, text: &str, control: impl FnOnce(&mut Ui<'_>)) {
@@ -135,6 +193,10 @@ fn status_row(ui: &mut Ui<'_>, label: &str, value: String) {
 
 impl Panel {
     pub(super) fn settings(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        if hotkeys::full(w, ui.window_size().1, self.prefs.tab) {
+            self.shortcut_settings(ui, s, w);
+            return;
+        }
         self.title(ui, s, "偏好设置");
         if s.screen != Screen::Settings || !s.visible {
             return;
@@ -237,12 +299,14 @@ impl Panel {
                     .flatten();
                 let keep = self.prefs.tab == 1
                     && s.preserves_masked_history(policy.as_ref().unwrap_or(&s.policy));
-                let msg = s
-                    .library_note()
+                let msg = (self.prefs.tab == 0)
+                    .then(|| s.panel_shortcut_note())
+                    .flatten()
+                    .or_else(|| s.library_note())
                     .or(s.message)
                     .unwrap_or(match self.prefs.tab {
                         0 if s.is_saved() => "保留面板快捷键。发送按键需每次单独开启。",
-                        0 => "快捷键设置仅本次有效，系统粘贴快捷键保持原样。",
+                        0 => "记住面板快捷键，直接增强仅本次有效。",
                         1 if keep => "核对通过后保留已遮盖的记录和收藏。记录仍会暂停。",
                         1 if s.is_saved() => "更改保护设置会清空本机历史，包括收藏。",
                         1 => "应用保护设置会清空现有历史，从下一次复制生效。",
@@ -424,8 +488,8 @@ impl Panel {
         pref_row(
             ui,
             "呼出或收起面板",
-            "选择一组独立按键。冲突时保留原设置。",
-            |ui| bind(ui, s, Binding::Panel, s.has_platform()),
+            "录制后在本机保留，冲突时保留原设置。",
+            |ui| self.binding_control(ui, s, Binding::Panel, s.has_platform(), false),
         );
         line(ui);
         let mut send = s.send_enabled;
@@ -454,11 +518,12 @@ impl Panel {
             "直接增强",
             "去除首尾空白后粘贴纯文本。原样格式无法核实时停止。",
             |ui| {
-                bind(
+                self.binding_control(
                     ui,
                     s,
                     Binding::Direct,
                     capable && active && s.send_enabled && s.can_send(),
+                    false,
                 )
             },
         );

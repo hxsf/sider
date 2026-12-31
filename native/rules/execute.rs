@@ -36,6 +36,7 @@ pub(crate) struct Outcome {
     pub output: Option<Arc<Payload>>,
     pub trace: Vec<String>,
     pub matched: Vec<String>,
+    pub matched_pins: Vec<Pin>,
     pub applied: Vec<Pin>,
     pub missing: Option<Missing>,
     pub error: Option<String>,
@@ -52,6 +53,7 @@ impl Outcome {
             output: None,
             trace: vec![],
             matched: vec![],
+            matched_pins: vec![],
             applied: vec![],
             missing: None,
             error: None,
@@ -374,6 +376,10 @@ impl Environment {
                     job.slot = t.first_slot(record.id, job.slot, input.answers.len());
                 }
                 job.result.matched.push(spec.name.clone());
+                job.result.matched_pins.push(Pin {
+                    id: record.id,
+                    revision: record.active?,
+                });
                 let steps = match plan::expand(spec, &self.book, &self.templates) {
                     Ok(items) => items,
                     Err(e) => {

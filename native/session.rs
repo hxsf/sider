@@ -9,6 +9,7 @@ mod mask;
 mod once;
 mod pictures;
 mod rules;
+mod shortcuts;
 mod templates;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
 use library::Local;
@@ -94,6 +95,7 @@ pub struct Session<H: Host> {
     pub quit: bool,
     pub recording: Recording,
     pub panel_key: Option<Key>,
+    key_capture: Option<shortcuts::Capture>,
     pub direct_key: Option<Key>,
     pub send_enabled: bool,
     pub policy: Policy,
@@ -179,6 +181,7 @@ impl<H: Host> Session<H> {
             quit: false,
             recording: Recording::Off,
             panel_key: None,
+            key_capture: None,
             direct_key: None,
             send_enabled: false,
             policy: Policy::default(),
@@ -233,13 +236,12 @@ impl<H: Host> Session<H> {
             h.set_capture(None);
             h.set_send_enabled(false)
         }
-        app.panel_key = app
-            .host
-            .as_mut()
-            .and_then(|h| h.bind(Binding::Panel, Some(Key::V)).ok())
-            .map(|_| Key::V);
         if let Some(dir) = profile {
+            // A saved choice can explicitly disable the panel key. Do not
+            // intercept a default chord while discovery is still pending.
             app.connect_storage(Some(dir), wake);
+        } else {
+            app.bind_default_panel();
         }
         Ok(app)
     }
@@ -528,6 +530,22 @@ impl<H: Host> Session<H> {
         if self.quit || self.locked {
             return Err(Fault::Denied);
         }
+        if binding == Binding::Panel && self.library_loading() {
+            return Err(Fault::Busy);
+        }
+        if self.key_capture.is_some() && self.recording_key() != Some(binding) {
+            return Err(Fault::Expired);
+        }
+        let other = match binding {
+            Binding::Panel => self.direct_key,
+            Binding::Direct => self.panel_key,
+        };
+        if key.is_some() && other == key {
+            return Err(Fault::Conflict);
+        }
+        if binding == Binding::Panel && key.is_none() && !self.tray() {
+            return Err(Fault::Denied);
+        }
         if binding == Binding::Direct
             && key.is_some()
             && (!self.send_enabled || self.recording != Recording::On || !self.can_send())
@@ -557,6 +575,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.end_recording_key();
         self.cancel_once();
         self.cancel_mask_check();
         self.archive = false;
@@ -712,6 +731,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.end_recording_key();
         self.cancel_once();
         self.cancel_mask_check();
         self.images.clear();
@@ -1407,6 +1427,7 @@ impl<H: Host> Session<H> {
             && !self.quit
             && let Some(plan) = op.reusable
         {
+            self.automation.last_entry = op.source.filter(|id| *id != 0);
             self.automation.last = plan;
         }
         // A complete dispatch and an uncertain dispatch are distinct. Neither
@@ -1752,6 +1773,9 @@ impl<H: Host> Session<H> {
         // write itself still prevents the panel from being opened again.
         if matches!(ev, NativeEvent::Panel(_) | NativeEvent::Show) {
             self.cancel_copy_dismissal();
+        }
+        if self.capture_key_event(&ev) {
+            return;
         }
         match ev {
             NativeEvent::Quit => self.stop(),

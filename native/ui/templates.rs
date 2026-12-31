@@ -8,6 +8,9 @@ use cliploom::template::{
 use std::sync::Arc;
 use zeroize::Zeroize;
 
+mod desktop;
+const SAMPLE: &str = "https://example.com/guide?id=42#install";
+
 pub(super) struct Manager {
     scope: u64,
     local: bool,
@@ -30,6 +33,7 @@ struct Draft {
     body: String,
     guide: bool,
     trial: Option<Box<Trial>>,
+    editor: desktop::Editor,
 }
 
 impl Drop for Draft {
@@ -144,6 +148,16 @@ impl Manager {
             Page::Index => return self.index(ui, s, w, busy),
             Page::Edit(d) if d.trial.is_some() || d.guide => {
                 return d.inspect(ui, w, ime, &mut self.error);
+            }
+            Page::Edit(d) if desktop::in_management(ui, w) => {
+                match d.edit_desktop(ui, s, w, ime, &mut self.error) {
+                    desktop::Action::Back => {
+                        back = true;
+                        None
+                    }
+                    desktop::Action::Save => Some(d.change()),
+                    desktop::Action::Stay => None,
+                }
             }
             Page::Edit(d) => {
                 let mut change = None;
@@ -409,6 +423,7 @@ fn row(
                     body: d.body.clone(),
                     guide: false,
                     trial: None,
+                    editor: desktop::Editor::default(),
                 }));
             }
             let label = if preset {
@@ -430,6 +445,7 @@ fn row(
                     body: d.body.clone(),
                     guide: false,
                     trial: None,
+                    editor: desktop::Editor::default(),
                 }));
             }
             if !preset
@@ -517,6 +533,9 @@ impl Draft {
     ) -> bool {
         let mut back = false;
         if let Some(trial) = &mut self.trial {
+            if w >= 860. && ui.window_size().1 >= 450. {
+                return trial.desktop(ui, w, &self.name, ime, error);
+            }
             heading(ui, "试填预览", "只用示例");
             trial.draw(ui, w, error);
         } else {
@@ -633,11 +652,7 @@ impl Trial {
             .iter()
             .map(|f| Some(f.default.clone().unwrap_or_default()))
             .collect();
-        let input = if pattern.needs_input() {
-            "https://example.com/guide"
-        } else {
-            ""
-        };
+        let input = if pattern.needs_input() { SAMPLE } else { "" };
         let result = pattern.render(input, date, &values);
         Self {
             pattern,
@@ -646,6 +661,18 @@ impl Trial {
             values,
             result,
         }
+    }
+
+    fn recompute(&mut self, error: &mut Option<&'static str>) {
+        *error = None;
+        if let Ok(old) = &mut self.result {
+            old.zeroize();
+        }
+        self.result = if self.input.len() > 4096 {
+            Err("试填的示例内容最多 4 KiB")
+        } else {
+            self.pattern.render(&self.input, &self.date, &self.values)
+        };
     }
 
     fn draw(&mut self, ui: &mut Ui<'_>, w: f32, error: &mut Option<&'static str>) {
@@ -703,15 +730,7 @@ impl Trial {
                         hint(ui, "这个模板无需填写字段");
                     }
                     if changed {
-                        *error = None;
-                        if let Ok(old) = &mut self.result {
-                            old.zeroize();
-                        }
-                        self.result = if self.input.len() > 4096 {
-                            Err("试填的示例内容最多 4 KiB")
-                        } else {
-                            self.pattern.render(&self.input, &self.date, &self.values)
-                        };
+                        self.recompute(error);
                     }
                     if ui.take_isolated_paste() {
                         *error = Some("请直接输入，此处不读取系统剪贴板");

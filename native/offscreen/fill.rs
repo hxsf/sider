@@ -275,3 +275,89 @@ fn an_oversize_edit_retires_the_previous_template_result_in_the_session() {
                 .is_some_and(|v| v.starts_with("[corrected]"))
     });
 }
+
+const TITLE: &str = "设备安装指南";
+const APPLIED: &str = "[设备安装指南](https://example.com/guide?id=42#install)";
+
+fn with_target(width: f32, height: f32, automatic: bool) -> Fixture {
+    let mut f = super::actions::targeted(width, height, SOURCE, automatic);
+    if !automatic {
+        f.click("清理跟踪参数");
+    }
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    f.click("套用模板");
+    assert!(blocked(&f));
+    type_value(&mut f, "标题", TITLE);
+    f.wait(|s| s.output_text() == Some(APPLIED));
+    f.frame();
+    f
+}
+
+#[test]
+fn only_explicit_copy_outputs_the_reviewed_template_even_when_a_target_is_available() {
+    for (w, h) in [(1044., 556.), (768., 324.), (360., 300.)] {
+        let mut f = with_target(w, h, false);
+        f.key(InputKey::Enter);
+        assert!(f.state().trying_template() && !f.state().busy());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        f.click("复制到剪贴板");
+        f.wait(|s| !s.visible && !s.busy());
+        assert_eq!(f.state().stats(), (1, 1, 0));
+        assert_eq!(f.state().verified_writes(), 1);
+        assert_eq!(f.state().sent_count, 0);
+        assert_eq!(f.state().count(), 1);
+        let board = f.board.0.lock().unwrap();
+        assert_eq!(board.data.text, APPLIED);
+        assert!(board.data.html.is_none());
+    }
+}
+
+#[test]
+fn template_paste_requires_a_fresh_button_and_can_be_cancelled_before_release() {
+    for (w, h) in [(1044., 556.), (768., 324.), (360., 360.)] {
+        let mut f = with_target(w, h, true);
+        let paste = f.button("粘贴至 Obsidian");
+        let copy = f.button("复制到剪贴板");
+        f.ctx.input.text.push('新');
+        assert!(f.action(paste, Action::Click));
+        f.frame();
+        f.wait(|s| {
+            s.output_text()
+                .is_some_and(|text| text.starts_with("[设备安装指南新]"))
+        });
+        assert!(f.state().trying_template() && !f.state().busy());
+        assert!(!f.action(copy, Action::Click) && !f.action(paste, Action::Click));
+        f.board.0.lock().unwrap().held = true;
+        f.click("粘贴至 Obsidian");
+        assert!(!f.state().trying_template() && f.state().busy());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        f.key(InputKey::Escape);
+        assert!(!f.state().busy() && !f.state().target_available());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().sent_count, 0);
+        assert_eq!(f.board.0.lock().unwrap().data.text, SOURCE);
+    }
+}
+
+#[test]
+#[ignore = "export U03/U29 windows to a fresh CLIPLOOM_TEMPLATE_ARTBOOK_REVIEW directory"]
+fn export_fill_artbook() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("CLIPLOOM_TEMPLATE_ARTBOOK_REVIEW").expect("set a fresh directory"),
+    );
+    std::fs::create_dir(&dir).unwrap();
+    for (label, w, h, automatic) in [
+        ("u03", 1044., 556., false),
+        ("u29", 1044., 556., true),
+        ("medium", 768., 324., false),
+        ("narrow", 360., 300., false),
+    ] {
+        let mut f = with_target(w, h, automatic);
+        super::review::save(&mut f, &dir, label);
+        assert!(f.state().trying_template() && !f.state().busy());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        f.click("应用模板");
+        assert!(!f.state().trying_template() && !f.state().busy());
+        assert_eq!(f.state().output_text(), Some(APPLIED));
+    }
+}

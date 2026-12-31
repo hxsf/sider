@@ -15,6 +15,7 @@ enum Mode {
 #[derive(Default)]
 pub(super) struct Local {
     pub(super) worker: Option<Library>,
+    pub(super) panel: shortcuts::PanelPreference,
     mode: Mode,
     floor: u64,
     // Only the last outstanding policy transition may rearm the watcher.
@@ -50,6 +51,22 @@ impl<H: Host> Session<H> {
     pub fn start_library_fixture(wake: cpui::Waker) -> std::io::Result<Self> {
         let mut session = Self::start(wake.clone(), None)?;
         session.connect_storage(None, wake);
+        Ok(session)
+    }
+    /// Replay a saved startup choice through the in-memory worker. No system
+    /// profile, file or keychain is available to this fixture.
+    #[doc(hidden)]
+    pub fn start_panel_fixture(wake: cpui::Waker, choice: Option<Key>) -> std::io::Result<Self> {
+        let mut session = Self::start_library_fixture(wake)?;
+        // The profile-less harness starts with an immediate binding. Model
+        // the deferred launch state before accepting any discovery result.
+        if let Some(h) = session.host.as_mut()
+            && h.bind(Binding::Panel, None).is_ok()
+        {
+            session.panel_key = None;
+        }
+        session.enqueue(Command::SavePanel(choice), false);
+        session.enqueue(Command::Discover, true);
         Ok(session)
     }
     pub fn temporary_rules_ended(&self) -> bool {
@@ -118,6 +135,7 @@ impl<H: Host> Session<H> {
                 "正在打开本机历史…"
             }),
             Mode::Failed(e) => Some(e.message()),
+            _ if self.saving_panel_shortcut() => Some("正在保存面板快捷键…"),
             Mode::Saved if self.is_saving() => Some(if self.recording == Recording::Paused {
                 "正在暂停并保存…"
             } else {
@@ -168,7 +186,7 @@ impl<H: Host> Session<H> {
         Settings {
             images: self.policy.images,
             recording: self.recording,
-            panel_key: self.panel_key,
+            panel_key: self.preferred_panel_key(),
             strict: self.policy.strict,
             excluded: self.policy.excluded.clone(),
             mask: self.policy.mask.is_some() || self.mask_reset_required,
@@ -250,6 +268,9 @@ impl<H: Host> Session<H> {
     }
     fn fail_library(&mut self, error: Error) {
         self.local.mode = Mode::Failed(error);
+        if !self.tray() && !self.locked && !self.quit {
+            self.bind_default_panel();
+        }
         self.local.activating = false;
         self.templates = Default::default();
         self.automation = Default::default();
@@ -275,11 +296,6 @@ impl<H: Host> Session<H> {
         self.message = Some(error.message());
         self.wake();
     }
-    pub(super) fn persist_shortcut(&mut self) {
-        if self.is_saved() {
-            self.enqueue(Command::Edit(Edit::Shortcut(self.panel_key)), false);
-        }
-    }
     pub(super) fn persist_controls(&mut self, clear: bool) {
         if !self.is_saved() {
             return;
@@ -292,6 +308,7 @@ impl<H: Host> Session<H> {
             self.automation = Default::default();
             self.local.mode = Mode::Temporary;
             self.reset_filter();
+            self.save_startup_shortcut();
         }
     }
     pub(super) fn clear_capture_marker(&mut self) {
@@ -367,10 +384,14 @@ impl<H: Host> Session<H> {
         if self.local.template_change == Some(reply.number) {
             self.local.template_change = None;
         }
-        if self.quit || self.locked || reply.number < self.local.floor {
+        if self.quit
+            || (self.locked || reply.number < self.local.floor)
+                && !matches!(reply.result, Ok(Response::PanelSaved(_)))
+        {
             return;
         }
         match reply.result {
+            Ok(Response::PanelSaved(ok)) => self.panel_saved(reply.number, ok),
             Ok(Response::Locked | Response::NoChange) | Err(Error::Cancelled) => (),
             Ok(Response::CopyRefused(request, error)) => {
                 if self.preview().is_some_and(|p| p.request == request) && !self.busy() {
@@ -386,11 +407,18 @@ impl<H: Host> Session<H> {
                 self.message = Some(Error::Refused(f).message());
             }
             Err(err) => self.fail_library(err),
-            Ok(Response::Inactive) => {
+            Ok(Response::Inactive {
+                panel_key,
+                unreadable,
+            }) => {
                 self.local.control = None;
                 self.local.mode = Mode::Temporary;
                 self.local.enabling = None;
                 self.recording = Recording::Off;
+                self.restore_panel_shortcut(panel_key, unreadable);
+                if let Some(note) = self.panel_shortcut_note() {
+                    self.message = Some(note);
+                }
                 self.wake();
             }
             Ok(Response::Loaded(
@@ -431,17 +459,7 @@ impl<H: Host> Session<H> {
                 if let Some(host) = self.host.as_mut() {
                     host.set_send_enabled(false)
                 }
-                let mut conflict = false;
-                if settings.panel_key != self.panel_key
-                    && (settings.panel_key.is_some() || self.tray())
-                    && let Some(h) = self.host.as_mut()
-                {
-                    if h.bind(Binding::Panel, settings.panel_key).is_ok() {
-                        self.panel_key = settings.panel_key;
-                    } else {
-                        conflict = true
-                    }
-                }
+                self.restore_panel_shortcut(settings.panel_key, false);
                 self.resume_monitor();
                 if self.visible
                     && !self.demo
@@ -453,10 +471,8 @@ impl<H: Host> Session<H> {
                     Some("上次没有正常退出，记录已暂停，请确认后继续")
                 } else if self.mask_reset_required {
                     Some("请重新设置遮盖词，再继续记录")
-                } else if conflict {
-                    Some("原面板键已被占用，请在设置中重新绑定")
                 } else {
-                    None
+                    self.panel_shortcut_note()
                 };
                 self.wake();
             }

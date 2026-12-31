@@ -15,6 +15,9 @@ fn manager(w: f32, h: f32, saved: bool) -> Fixture {
     });
     f.wait(|s| s.is_saved() == saved && s.primed() && !s.is_saving());
     f.click("偏好设置");
+    if f.exposed("全部设置") {
+        f.click("全部设置");
+    }
     f.click("管理模板");
     f.button("新建模板");
     f
@@ -261,4 +264,161 @@ fn enabling_storage_before_recording_requires_confirming_loss_of_temporary_templ
     f.wait(|s| s.is_saved() && s.primed());
     assert!(f.state().templates().current().is_empty());
     assert_eq!(f.state().stats(), (0, 0, 0));
+}
+
+const BEFORE: &str = "[{{标题|md}}]({{内容|url}})";
+const AFTER: &str = "[{{链接标题|md}}]({{内容|url}})";
+
+fn version_draft(w: f32, h: f32) -> Fixture {
+    use cliploom::rules::{Hook, Op, Pin, Sample, Spec, Step, book::Change};
+    let mut f = manager(w, h, true);
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .change_template(cliploom::template::catalog::Change::Create {
+            name: "Markdown 链接".into(),
+            body: BEFORE.into(),
+        })
+        .unwrap();
+    f.wait(|s| !s.is_saving() && s.templates().current().len() == 1);
+    let tpl = f.state().templates().current()[0].id;
+    let spec = Spec {
+        name: "引用链接".into(),
+        hook: Hook::Paste,
+        steps: vec![Step::new(Op::Template(Pin {
+            id: tpl,
+            revision: 1,
+        }))],
+        ..Spec::default()
+    };
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .change_rule(Change::Draft { id: None, spec })
+        .unwrap();
+    f.wait(|s| !s.is_saving() && !s.rules().entries.is_empty());
+    let id = f.state().rules().entries[0].id;
+    let request = f
+        .shell
+        .session
+        .as_mut()
+        .unwrap()
+        .simulate_rule(
+            Change::Publish(id),
+            &Sample {
+                text: "https://example.com/sample".into(),
+                answers: vec![vec![Some("试填示例".into())]],
+                ..Sample::default()
+            },
+        )
+        .unwrap();
+    f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .publish_rule(request)
+        .unwrap();
+    f.wait(|s| !s.is_saving() && s.rules().entries[0].enabled);
+    f.click("修改模板 · Markdown 链接");
+    f.click("编辑正文");
+    type_in(&mut f, Role::MultilineTextInput, "模板正文", AFTER);
+    f.click("显示变量");
+    f.frame();
+    f
+}
+
+fn resize(f: &mut Fixture, w: f32, h: f32) {
+    f.surface = Offscreen::new(w, h, 1.).unwrap().with_buffers(3);
+    f.ctx.input.pointer = None;
+    f.frame();
+}
+
+#[test]
+fn editing_and_trying_a_referenced_template_keeps_the_old_rule_and_discards_answers() {
+    for (w, h, trial_w, trial_h) in [(1244., 627., 1044., 556.), (1100., 540., 860., 450.)] {
+        let mut f = version_draft(w, h);
+        assert!(f.exposed("已有 1 条规则使用 v1"));
+        assert!(f.exposed("上一步内容") && f.exposed("链接标题"));
+        let save = f.button("保存模板");
+        f.click("试填");
+        resize(&mut f, trial_w, trial_h);
+        assert!(!f.action(save, Action::Click) && f.exposed("请填写全部必填字段"));
+        type_in(&mut f, Role::TextInput, "链接标题 · 必填", "只在试填");
+        assert!(f.exposed("[只在试填](https://example.com/guide?id=42#install)"));
+        f.click("结束试填");
+        resize(&mut f, w, h);
+        assert!(!f.exposed("只在试填"));
+        f.click("保存模板");
+        f.wait(|s| !s.is_saving() && s.templates().current()[0].revision == 2);
+        let current = f.state().templates().current()[0].clone();
+        assert!(current.body == AFTER);
+        assert!(f.state().templates().get(current.id, 1).unwrap().body == BEFORE);
+        let op = f.state().rules().entries[0].published().unwrap().steps[0].op;
+        assert!(
+            matches!(op,cliploom::rules::Op::Template(pin) if pin.id==current.id && pin.revision==1)
+        );
+        untouched(&f);
+    }
+}
+
+#[test]
+#[ignore = "exports isolated U18 and U22 examples to a fresh CLIPLOOM_TEMPLATE_PAGES directory"]
+fn export_desktop_template_pages() {
+    let root = std::path::PathBuf::from(std::env::var_os("CLIPLOOM_TEMPLATE_PAGES").unwrap());
+    std::fs::create_dir(&root).unwrap();
+    for (tag, w, h, trial_w, trial_h) in [
+        ("", 1244., 627., 1044., 556.),
+        ("-small", 1100., 540., 860., 450.),
+    ] {
+        let mut f = version_draft(w, h);
+        super::review::save(&mut f, &root, &format!("u18{tag}"));
+        f.click("试填");
+        resize(&mut f, trial_w, trial_h);
+        type_in(&mut f, Role::TextInput, "链接标题 · 必填", "试填示例");
+        super::review::save(&mut f, &root, &format!("u22{tag}"));
+        untouched(&f);
+    }
+}
+
+#[test]
+fn insert_select_and_change_a_shared_variable_without_retyping_syntax() {
+    let mut f = manager(1244., 627., false);
+    f.click("新建模板");
+    type_in(&mut f, Role::TextInput, "模板名称", "请柬");
+    f.click("插入变量");
+    let insert = f.control(Role::MenuItem, "运行时填写");
+    f.press(insert);
+    f.release();
+    f.frame();
+    assert!(f.exposed("{{新字段}}"));
+    f.click("显示变量");
+    f.click("编辑变量 · 新字段");
+    f.frame();
+    f.ctx.input.text.push_str("姓名");
+    f.frame();
+    assert!(f.exposed("{{姓名}}"));
+    type_in(
+        &mut f,
+        Role::MultilineTextInput,
+        "模板正文",
+        "{{姓名}} / {{姓名}}",
+    );
+    f.click("显示变量");
+    let picker = f.control(Role::ComboBox, "取值方式 · 姓名");
+    assert!(f.action(picker, Action::Focus));
+    f.frame();
+    f.key(InputKey::Down);
+    f.frame();
+    f.click("编辑正文");
+    assert!(f.exposed("{{姓名?}} / {{姓名?}}"));
+    f.click("试填");
+    type_in(&mut f, Role::TextInput, "姓名 · 选填", "临时甲");
+    assert!(f.exposed("临时甲 / 临时甲"));
+    f.click("结束试填");
+    f.click("保存模板");
+    assert!(f.state().templates().current()[0].body == "{{姓名?}} / {{姓名?}}");
+    untouched(&f);
 }

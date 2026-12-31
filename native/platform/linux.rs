@@ -2,7 +2,7 @@
 //! The event thread owns the selection and hotkeys. It never waits for another
 //! application to convert data. Only an authorised worker can request UTF8_STRING.
 use super::{Host, *};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -30,9 +30,36 @@ x11rb::atom_manager! {
 
 type Job = Box<dyn FnOnce(&mut Server, Timestamp) + Send>;
 type Cache = Option<(Stamp, Result<Meta, Fault>)>;
+#[derive(Default)]
+struct Hotkeys {
+    capture: AtomicBool,
+    held: AtomicBool,
+}
+
+fn masks(key: Key) -> [ModMask; 4] {
+    let mut base = ModMask::default();
+    for (bit, native) in [
+        (Key::CTRL, ModMask::CONTROL),
+        (Key::ALT, ModMask::M1),
+        (Key::SHIFT, ModMask::SHIFT),
+        (Key::CMD, ModMask::M4),
+    ] {
+        if key.modifiers() & bit != 0 {
+            base |= native;
+        }
+    }
+    [
+        base,
+        base | ModMask::LOCK,
+        base | ModMask::M2,
+        base | ModMask::LOCK | ModMask::M2,
+    ]
+}
+
 pub struct Desktop {
     client: Arc<Client>,
     generation: Arc<AtomicU64>,
+    hotkeys: Arc<Hotkeys>,
     thread: Option<JoinHandle<()>>,
 }
 struct Client {
@@ -57,8 +84,8 @@ struct Server {
     generation: Arc<AtomicU64>,
     stamp: Stamp,
     data: Option<String>,
-    key: Option<Keycode>,
-    held: bool,
+    key: Option<(Keycode, Key)>,
+    hotkeys: Arc<Hotkeys>,
     stop: bool,
 }
 
@@ -121,6 +148,7 @@ impl Host for Desktop {
             .map_err(unavailable)?
             .owner;
         let generation = Arc::new(AtomicU64::new(1));
+        let hotkeys = Arc::new(Hotkeys::default());
         let server = Server {
             x,
             generation: generation.clone(),
@@ -135,7 +163,7 @@ impl Host for Desktop {
             },
             data: None,
             key: None,
-            held: false,
+            hotkeys: hotkeys.clone(),
             stop: false,
         };
         let (jobs, rx) = mpsc::sync_channel(8);
@@ -154,6 +182,7 @@ impl Host for Desktop {
         Ok(Self {
             client,
             generation,
+            hotkeys,
             thread: Some(thread),
         })
     }
@@ -179,6 +208,14 @@ impl Host for Desktop {
             };
         }
         self.client.call(move |s, _| s.bind(key))?
+    }
+    fn set_binding_capture(&mut self, active: bool) {
+        self.hotkeys.capture.store(active, Ordering::Release);
+    }
+    fn binding_released(&self, _: Key) -> bool {
+        // The grab owns the registered trigger. Other key-ups and modifiers
+        // belong to the local CPUI recorder. Never poll the whole X keymap.
+        self.generation.load(Ordering::Acquire) != 0 && !self.hotkeys.held.load(Ordering::Acquire)
     }
     fn tray_available(&self) -> bool {
         false
@@ -447,18 +484,33 @@ impl Server {
                 }
                 Event::SelectionRequest(e) if e.response_type & 128 == 0 => self.serve(e),
                 Event::KeyRelease(e)
-                    if e.response_type & 128 == 0 && Some(e.detail) == self.key =>
+                    if e.response_type & 128 == 0
+                        && self.key.is_some_and(|(k, _)| e.detail == k) =>
                 {
-                    self.held = false;
+                    self.hotkeys.held.store(false, Ordering::Release);
                 }
-                Event::KeyPress(e)
-                    if e.response_type & 128 == 0 && Some(e.detail) == self.key && !self.held =>
-                {
-                    self.held = true;
-                    (self.sink)(NativeEvent::Panel(Invocation {
-                        generation: Some(self.stamp.generation),
-                        target: None,
-                    }))
+                Event::KeyPress(e) if e.response_type & 128 == 0 => {
+                    let Some((code, key)) = self.key else {
+                        continue;
+                    };
+                    // Low eight bits are the X modifier mask; higher bits are
+                    // mouse buttons. Recheck queued events after rebinding.
+                    if e.detail != code
+                        || !masks(key)
+                            .into_iter()
+                            .any(|m| u16::from(m) == (u16::from(e.state) & 0xff))
+                        || self.hotkeys.held.swap(true, Ordering::AcqRel)
+                    {
+                        continue;
+                    }
+                    if self.hotkeys.capture.load(Ordering::Acquire) {
+                        (self.sink)(NativeEvent::Recorded(key));
+                    } else {
+                        (self.sink)(NativeEvent::Panel(Invocation {
+                            generation: Some(self.stamp.generation),
+                            target: None,
+                        }))
+                    }
                 }
                 _ => (),
             }
@@ -560,14 +612,7 @@ impl Server {
 
     fn bind(&mut self, key: Option<Key>) -> Result<(), Fault> {
         let code = if let Some(k) = key {
-            let symbol = match k {
-                Key::V => b'v',
-                Key::B => b'b',
-                Key::K => b'k',
-                Key::J => b'j',
-                Key::H => b'h',
-                Key::Y => b'y',
-            };
+            let symbol = k.registration()?.primary().to_ascii_lowercase();
             let setup = self.x.setup();
             let first = setup.min_keycode;
             let map = self
@@ -581,27 +626,23 @@ impl Server {
                 .chunks(usize::from(map.keysyms_per_keycode).max(1))
                 .position(|syms| syms.first() == Some(&u32::from(symbol)))
                 .ok_or(Fault::Unsupported)?;
-            Some(first + idx as u8)
+            Some((first + idx as u8, k))
         } else {
             None
         };
         if code == self.key {
             return Ok(());
         }
-        let base = ModMask::CONTROL | ModMask::M1;
-        let masks = [
-            base,
-            base | ModMask::LOCK,
-            base | ModMask::M2,
-            base | ModMask::LOCK | ModMask::M2,
-        ];
-        let release = |k| {
-            for m in masks {
+        if code.is_some() && self.hotkeys.held.load(Ordering::Acquire) {
+            return Err(Fault::Busy);
+        }
+        let release = |(k, key)| {
+            for m in masks(key) {
                 let _ = self.x.ungrab_key(k, self.root, m);
             }
             let _ = self.x.flush();
         };
-        if let Some(k) = code {
+        if let Some((k, key)) = code {
             // Per-client only. Ignore OS repeats until the physical key-up.
             if self.key.is_none() {
                 let repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
@@ -632,15 +673,13 @@ impl Server {
                     return Err(Fault::Unsupported);
                 }
             }
-            for m in masks {
-                if self
+            for m in masks(key) {
+                if !self
                     .x
                     .grab_key(false, self.root, m, k, GrabMode::ASYNC, GrabMode::ASYNC)
-                    .map_err(unavailable)?
-                    .check()
-                    .is_err()
+                    .is_ok_and(|request| request.check().is_ok())
                 {
-                    release(k);
+                    release((k, key));
                     return Err(Fault::Conflict);
                 }
             }
@@ -649,7 +688,7 @@ impl Server {
             release(old)
         }
         self.key = code;
-        self.held = false;
+        self.hotkeys.held.store(false, Ordering::Release);
         Ok(())
     }
 }

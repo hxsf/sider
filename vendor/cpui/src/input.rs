@@ -827,6 +827,13 @@ pub struct Input {
     pub(crate) wheel_control: bool,
     /// One native paste request for this pass. Never carries text or enters held input.
     pub(crate) isolated_paste: bool,
+    /// A focused recorder in the last isolated layout. Its keys never enter
+    /// the editor, clipboard or app shortcut queues.
+    pub(crate) recorder: Option<Mods>,
+    /// X11 cannot check unregistered physical keys at the global shortcut host.
+    pub(crate) recorded_down: Vec<KeyCode>,
+    pub(crate) request_recorder: bool,
+    pub(crate) recorded: Vec<Shortcut>,
     /// Preedit was visible last frame or an IME event arrived before redraw.
     /// Never retain the candidate text itself for this check.
     pub(crate) composition_pending: bool,
@@ -918,6 +925,30 @@ impl Input {
     /// assert_eq!(ctx.input.keys, [Key::Undo]);
     /// ```
     pub fn push_shortcut(&mut self, shortcut: Shortcut) {
+        if self.recorder.is_some() {
+            // Keep ordinary keyboard navigation in the recorder. A mixed
+            // batch never confirms a candidate, even across a Tab replay.
+            let key = shortcut.key;
+            if matches!(key, KeyCode::Named(Key::Tab))
+                && !shortcut.mods.cmd && !shortcut.mods.ctrl && !shortcut.mods.alt
+            {
+                self.cancel_panel_activation();
+                self.push_key(Key::Tab);
+            } else if shortcut == Shortcut::new(Key::Enter) {
+                if self.recorded.is_empty() && self.keys.is_empty() {
+                    self.push_key(Key::Enter);
+                }
+            } else {
+                self.cancel_panel_activation();
+                if key == KeyCode::Named(Key::Escape) {
+                    self.recorded.clear();
+                }
+                if self.recorded.len() < 2 {
+                    self.recorded.push(shortcut);
+                }
+            }
+            return;
+        }
         self.accept_shortcut(shortcut);
     }
 
@@ -1083,6 +1114,8 @@ impl Input {
     /// Clears per-frame events. Keeps the pointer position, held state and preedit.
     pub(crate) fn end_frame(&mut self) {
         self.isolated_paste = false;
+        self.request_recorder = false;
+        self.recorded.clear();
         if self.held_focus.phase == FocusInputPhase::Replaying {
             self.held_focus.phase = FocusInputPhase::Spent;
             self.held_focus.text.clear();
@@ -1117,6 +1150,12 @@ impl Input {
 
     /// Resets the focus hold for the next frame, unless validation is still pending.
     pub(crate) fn finish_frame(&mut self) {
+        if self.request_recorder {
+            self.recorder.get_or_insert_with(Mods::default);
+        } else {
+            self.recorder = None;
+            self.recorded_down.clear();
+        }
         self.end_frame();
         if !self.has_held_focus() {
             self.held_focus.phase = FocusInputPhase::Ready;

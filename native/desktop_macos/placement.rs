@@ -3,6 +3,10 @@
 //! are used. The first presented frame must already clear the Dock.
 use super::*;
 use cpui::accesskit::ActionData;
+use objc2::{
+    msg_send,
+    runtime::{AnyObject, Bool},
+};
 
 pub(super) const LINK: &str = "https://example.com/visit?id=42&utm_source=test#intro";
 const CLEAN: &str = "https://example.com/visit?id=42#intro";
@@ -33,25 +37,54 @@ fn close(actual: f64, expected: f64, label: &str) {
     );
 }
 
+// Query our own presented NSWindow and its layer, without a desktop capture
+// or an accessibility permission. Pixel compositing is checked separately.
+fn check_corners(window: &NSWindow) {
+    assert!(!window.isOpaque() && window.hasShadow());
+    let view = window.contentView().expect("missing panel content view");
+    // SAFETY: the named fixture runs on AppKit's main thread. NSWindow and
+    // NSView retain the queried NSColor and CALayer for these synchronous
+    // property reads. CGFloat is an f64 on Apple Silicon.
+    unsafe {
+        let color: *mut AnyObject = msg_send![window, backgroundColor];
+        let layer: *mut AnyObject = msg_send![&*view, layer];
+        let color = color.as_ref().expect("missing panel background");
+        let layer = layer.as_ref().expect("missing panel layer");
+        let alpha: f64 = msg_send![color, alphaComponent];
+        let radius: f64 = msg_send![layer, cornerRadius];
+        let clip: Bool = msg_send![layer, masksToBounds];
+        let opaque: Bool = msg_send![layer, isOpaque];
+        assert!(alpha == 0. && clip.as_bool() && !opaque.as_bool());
+        assert_eq!(radius, 19.);
+    }
+}
+
 fn check_window(window: &NSWindow, centered: bool) -> f64 {
+    check_corners(window);
     let visible = window.screen().expect("screen missing").visibleFrame();
     let frame = window.frame();
     assert!(
-        visible.size.width >= 1032. && visible.size.height >= 484.,
-        "placement needs room for the 1000 × 460 action panel"
+        visible.size.width >= 1178. && visible.size.height >= 610.,
+        "placement needs room for the 1146 × 586 action panel"
     );
     let width = if centered {
-        1000.
+        1146.
     } else {
-        (visible.size.width - 32.).min(1680.)
+        visible.size.width - 32.
     };
-    let height = if centered { 460. } else { 324. };
+    let height = if centered { 586. } else { 324. };
     close(frame.size.width, width, "window width");
     close(frame.size.height, height, "window height");
+    let margin = if centered {
+        (visible.size.width - width) / 2.
+    } else {
+        16.
+    };
+    close(frame.origin.x - visible.origin.x, margin, "left margin");
     close(
-        frame.origin.x - visible.origin.x,
-        (visible.size.width - width) / 2.,
-        "left margin",
+        visible.origin.x + visible.size.width - frame.origin.x - frame.size.width,
+        margin,
+        "right margin",
     );
     // Both rectangles have bottom-left origins, in AppKit points.
     let gap = frame.origin.y - visible.origin.y;
@@ -104,7 +137,7 @@ impl Placement {
     pub(super) fn hidden(&mut self, window: &NSWindow, b: &Bridge, s: &Session<Desktop>) {
         assert_eq!(self.step, Step::Copy);
         // A prior redraw at card height would bypass the regression.
-        close(window.frame().size.height, 460., "height while hidden");
+        close(window.frame().size.height, 586., "height while hidden");
         assert!(!s.visible && !s.busy() && s.selected.entry().is_none());
         assert_eq!((s.stats(), s.verified_writes()), ((1, 1, 0), 1));
         let meta = b.private.adapter().metadata().unwrap();
@@ -182,7 +215,7 @@ impl Placement {
                 assert_eq!((s.stats(), s.verified_writes()), ((1, 1, 0), 1));
                 let (gap, clearance) = check_footer(window, ctx);
                 println!(
-                    "M1_PLACEMENT heights=324/460/324 reopen=1 bottom_pt={gap:.1} footer_pt={clearance:.1} verified=1 dispatched=0"
+                    "M1_PLACEMENT heights=324/586/324 reopen=1 bottom_pt={gap:.1} footer_pt={clearance:.1} verified=1 dispatched=0 sides_pt=16/16 radius_pt=19 alpha=0 shadow=1"
                 );
                 return true;
             }

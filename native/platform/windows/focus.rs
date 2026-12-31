@@ -139,13 +139,26 @@ pub(super) fn input_available() -> bool {
     }
 }
 
-fn keys_released(trigger: u16) -> bool {
+pub(super) fn keys_released(trigger: u16) -> bool {
     input_available()
         && [
             VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN, VK_SPACE, VK_V, trigger,
         ]
         .into_iter()
         .all(|key| unsafe { GetAsyncKeyState(key.into()) } >= 0)
+}
+
+// The recorder stays in this window. Return is the separate Save gesture
+// and must be allowed to be down when its key-down reaches the UI.
+pub(super) fn binding_released(trigger: u16) -> bool {
+    input_available()
+        && recording_keys_up(trigger, |key| unsafe { GetAsyncKeyState(key.into()) } < 0)
+}
+
+fn recording_keys_up(trigger: u16, down: impl Fn(u16) -> bool) -> bool {
+    ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, trigger]
+        .into_iter()
+        .any(down)
 }
 
 #[derive(PartialEq)]
@@ -552,6 +565,21 @@ fn input(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::{Instant, Phase::*, Probe::*, STABLE_FOR};
+
+    #[test]
+    fn saving_a_recorded_chord_accepts_return_down_but_requires_the_candidate_up() {
+        use super::{
+            VK_CONTROL, VK_K, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE, VK_V,
+            recording_keys_up,
+        };
+        for primary in [VK_K, VK_SPACE, VK_V] {
+            assert!(recording_keys_up(primary, |key| key == VK_RETURN));
+            for held in [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, primary] {
+                assert!(!recording_keys_up(primary, |key| key == VK_RETURN || key == held));
+            }
+        }
+    }
+
     #[test]
     fn panel_must_explicitly_authorize_return() {
         assert_eq!(AwaitPanel.transition(false, true), Some(Panel));

@@ -17,6 +17,8 @@ use std::{
 #[derive(Default)]
 struct Board {
     generation: u64,
+    occupied_key: Option<Key>,
+    missing_tray: bool,
     unversioned: bool,
     vacant: bool,
     text: &'static str,
@@ -44,11 +46,14 @@ impl Host for Device {
     fn clipboard(&self) -> Arc<dyn Clipboard> {
         Arc::new(self.clone())
     }
-    fn bind(&mut self, _: Binding, _: Option<Key>) -> Result<(), Fault> {
+    fn bind(&mut self, _: Binding, key: Option<Key>) -> Result<(), Fault> {
+        if key.is_some() && key == self.0.lock().unwrap().occupied_key {
+            return Err(Fault::Conflict);
+        }
         Ok(())
     }
     fn tray_available(&self) -> bool {
-        true
+        !self.0.lock().unwrap().missing_tray
     }
     fn set_capture(&mut self, active: Option<bool>) {
         let mut board = self.0.lock().unwrap();
@@ -353,6 +358,8 @@ mod actions;
 mod mask;
 #[path = "library/once.rs"]
 mod once;
+#[path = "library/shortcuts.rs"]
+mod shortcuts;
 
 #[test]
 fn a_missing_version_is_not_an_authorization_to_use_an_empty_destination() {

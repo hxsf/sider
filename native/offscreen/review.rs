@@ -72,3 +72,54 @@ fn export_ui() {
         assert_eq!(f.state().sent_count, 0);
     }
 }
+
+#[test]
+fn setup_and_example_keep_both_history_choices_and_demo_isolation() {
+    for (w, h) in [(1044., 610.), (900., 490.), (768., 528.), (360., 330.)] {
+        let mut f = Fixture::new_library(w, h);
+        f.button("偏好设置");
+        f.button("退出 Cliploom");
+        f.button("开启本次记录");
+        f.button("在本机保留历史");
+        f.click("录制面板快捷键");
+        assert!(f.state().recording_key().is_some());
+        f.key(InputKey::Escape);
+        let key = f.state().panel_key;
+        f.click("试用示例");
+        assert!(f.exposed("示例输入") && f.exposed("示例结果"));
+        assert!(f.exposed("utm_source=newsletter") && f.exposed("id=42#install"));
+        f.click("返回设置");
+        assert_eq!(f.state().screen, Screen::Start);
+        assert_eq!(f.state().panel_key, key);
+        assert_eq!(f.state().recording, Recording::Off);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+        f.click("试用示例");
+        f.click("查看示例卡片");
+        assert!(f.state().demo && f.exposed("模拟复制"));
+        f.key(InputKey::Escape);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+        f.click("在本机保留历史");
+        f.wait(|s| s.is_saved() && s.primed());
+        assert_eq!(f.state().count(), 0);
+    }
+}
+
+#[test]
+#[ignore = "exports synthetic start and example windows to a fresh CLIPLOOM_SETUP_REVIEW directory"]
+fn export_setup() {
+    let name = std::env::var_os("CLIPLOOM_SETUP_REVIEW").unwrap();
+    let root = Path::new(&name);
+    std::fs::create_dir(root).unwrap();
+    for (tag, w, h) in [
+        ("", 1044., 610.),
+        ("-reference", 1030., 576.),
+        ("-small", 900., 490.),
+        ("-tablet", 768., 528.),
+        ("-tiny", 360., 330.),
+    ] {
+        let mut f = Fixture::new_library(w, h);
+        save(&mut f, root, &format!("u10{tag}"));
+        f.click("试用示例");
+        save(&mut f, root, &format!("u14{tag}"));
+    }
+}

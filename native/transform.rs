@@ -3,7 +3,7 @@
 pub mod json;
 pub mod links;
 mod markdown;
-mod text;
+pub mod text;
 
 use crate::{
     model::{Policy, ViewKey},
@@ -67,6 +67,9 @@ pub struct Preview {
     pub automatic: bool,
     pub frozen: bool,
     pub matched: Vec<String>,
+    pub matched_pins: Vec<crate::rules::Pin>,
+    /// Last permitted rule output upstream of a manual edit. Never a history item.
+    pub automatic_result: Option<Arc<Payload>>,
     pub missing: Option<crate::rules::Missing>,
     pub transient: bool,
 }
@@ -114,6 +117,8 @@ impl Work {
             automatic: self.automatic.is_some(),
             frozen: false,
             matched: vec![],
+            matched_pins: vec![],
+            automatic_result: None,
             missing: None,
             transient: false,
             request: self.request,
@@ -138,8 +143,12 @@ impl Work {
                 .env
                 .run(crate::rules::Hook::Paste, &auto.input, None, &live)?;
             preview.matched = evaluated.matched;
+            preview.matched_pins = evaluated.matched_pins;
             preview.transient = evaluated.transient;
             if let Some(output) = evaluated.output {
+                if !self.plan.is_empty() && !preview.matched.is_empty() {
+                    preview.automatic_result = Some(output.clone());
+                }
                 last = output;
             } else {
                 preview.pending = false;

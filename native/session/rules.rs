@@ -17,6 +17,7 @@ use crate::{
 pub(super) struct Automation {
     pub(super) book: Arc<Book>,
     pub(super) last: Option<Spec>,
+    pub(super) last_entry: Option<u64>,
     proof: Option<Proof>,
     merge: Option<Merge>,
     pub(super) allow_writeback: bool,
@@ -325,11 +326,21 @@ impl<H: Host> Session<H> {
             || self.quit
             || self.demo
             || self.storage_busy()
-            || self.screen != Screen::Settings
+            || !(self.screen == Screen::Settings
+                || self.in_archive()
+                    && self.screen == Screen::Cards
+                    && self.automation.last_entry.is_some()
+                    && self.automation.last_entry == self.selected.entry()
+                    && self.selected_row().is_some())
         {
             return None;
         }
         self.automation.last.clone()
+    }
+    pub fn forget_last_manual_rule(&mut self) {
+        self.automation.last = None;
+        self.automation.last_entry = None;
+        self.wake();
     }
 
     pub fn manual_rule(&self) -> Result<Spec, &'static str> {

@@ -23,7 +23,6 @@ use windows_sys::Win32::{
 use windows_sys::core::w;
 
 const OWNER_CLASS: *const u16 = w!("Cliploom.M0.DesktopOwner");
-const HOT_MODS: u32 = MOD_ALT | MOD_CONTROL;
 const SLEEP: u8 = 1;
 const LOCKED: u8 = 2;
 const DISCONNECTED: u8 = 4;
@@ -84,16 +83,44 @@ impl Drop for OwnerWindow {
 struct Shortcut {
     id: i32,
     key: u16,
+    chord: Key,
 }
 
 fn vk(key: Key) -> u16 {
-    match key {
-        Key::V => VK_V,
-        Key::B => VK_B,
-        Key::K => VK_K,
-        Key::J => VK_J,
-        Key::H => VK_H,
-        Key::Y => VK_Y,
+    match key.primary() {
+        '`' => VK_OEM_3,
+        '-' => VK_OEM_MINUS,
+        '=' => VK_OEM_PLUS,
+        '[' => VK_OEM_4,
+        ']' => VK_OEM_6,
+        '\\' => VK_OEM_5,
+        ';' => VK_OEM_1,
+        '\'' => VK_OEM_7,
+        ',' => VK_OEM_COMMA,
+        '.' => VK_OEM_PERIOD,
+        '/' => VK_OEM_2,
+        ' ' => VK_SPACE,
+        // Windows VK_A..Z and VK_0..9 are the corresponding ASCII values.
+        c => c as u16,
+    }
+}
+
+fn modifiers(key: Key) -> u32 {
+    [
+        (Key::ALT, MOD_ALT),
+        (Key::CTRL, MOD_CONTROL),
+        (Key::SHIFT, MOD_SHIFT),
+        (Key::CMD, MOD_WIN),
+    ]
+    .into_iter()
+    .filter(|(m, _)| key.modifiers() & m != 0)
+    .fold(0, |flags, (_, native)| flags | native)
+}
+
+impl Shortcut {
+    fn matches(self, id: i32, param: u32) -> bool {
+        let mask = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN;
+        self.id == id && self.key == (param >> 16) as u16 && param & mask == modifiers(self.chord)
     }
 }
 
@@ -103,6 +130,7 @@ struct State {
     board: Arc<clipboard::Board>,
     focus: focus::Focus,
     send_enabled: Cell<bool>,
+    binding_capture: Cell<bool>,
     hook: Cell<HWINEVENTHOOK>,
     tray: tray::Tray,
     taskbar_created: u32,
@@ -156,14 +184,14 @@ impl State {
         };
         let slot = &self.shortcuts[i];
         let old = slot.get();
-        let wanted = key.map(vk);
-        if old.map(|binding| binding.key) == wanted {
+        let wanted = key.map(Key::registration).transpose()?;
+        if old.map(|binding| binding.chord) == wanted {
             return Ok(());
         }
-        let new = if let Some(key) = wanted {
+        let new = if let Some(chord) = wanted {
             if self.shortcuts[1 - i]
                 .get()
-                .is_some_and(|other| other.key == key)
+                .is_some_and(|other| other.chord == chord)
             {
                 return Err(Fault::Conflict);
             }
@@ -173,11 +201,14 @@ impl State {
             if id > 0xbfff {
                 return Err(Fault::Unavailable);
             }
-            if unsafe { RegisterHotKey(self.hwnd, id, HOT_MODS | MOD_NOREPEAT, key.into()) } == 0 {
+            let key = vk(chord);
+            if unsafe { RegisterHotKey(self.hwnd, id, modifiers(chord) | MOD_NOREPEAT, key.into()) }
+                == 0
+            {
                 return Err(Fault::Conflict);
             }
             self.next_shortcut.set(id + 1);
-            Some(Shortcut { id, key })
+            Some(Shortcut { id, key, chord })
         } else {
             None
         };
@@ -196,8 +227,7 @@ impl State {
     }
 
     fn hot_key(&self, id: i32, param: u32) {
-        let modifiers = param & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
-        if modifiers != HOT_MODS || self.suspended.get() != 0 {
+        if self.suspended.get() != 0 {
             return;
         }
         for (binding, slot) in [Binding::Panel, Binding::Direct]
@@ -205,8 +235,12 @@ impl State {
             .zip(&self.shortcuts)
         {
             let Some(hotkey) = slot.get() else { continue };
-            if hotkey.id != id || hotkey.key != (param >> 16) as u16 {
+            if !hotkey.matches(id, param) {
                 continue;
+            }
+            if self.binding_capture.get() {
+                (self.sink)(NativeEvent::Recorded(hotkey.chord));
+                return;
             }
             let generation = clipboard::sequence();
             let target = if !self.send_enabled.get() || self.hook.get().is_null() {
@@ -231,6 +265,9 @@ impl State {
             previous & !flag
         };
         self.suspended.set(next);
+        if next != 0 {
+            self.binding_capture.set(false);
+        }
         if (previous == 0) != (next == 0) {
             self.board.enable(next == 0);
             self.sync_foreground_hook();
@@ -324,6 +361,30 @@ fn reliable_tray_entry(taskbar_created: u32, installed: bool) -> bool {
 }
 
 #[test]
+fn hotkey_messages_must_match_the_current_id_key_and_complete_modifier_set() {
+    let mut codes = std::collections::BTreeSet::new();
+    for &c in Key::PRIMARY {
+        let key = Key::new(Key::CTRL | Key::SHIFT, char::from(c)).unwrap();
+        assert!(codes.insert(vk(key)));
+    }
+    let key = Key::new(Key::CTRL | Key::SHIFT, 'v').unwrap();
+    let slot = Shortcut {
+        id: 9,
+        key: vk(key),
+        chord: key,
+    };
+    let param = MOD_CONTROL | MOD_SHIFT | (u32::from(VK_V) << 16);
+    assert!(slot.matches(9, param));
+    assert!(!slot.matches(8, param));
+    assert!(!slot.matches(9, param | MOD_ALT));
+    assert!(!slot.matches(9, MOD_ALT | (u32::from(VK_V) << 16)));
+    assert!(!slot.matches(9, MOD_CONTROL | MOD_SHIFT | (u32::from(VK_B) << 16)));
+    assert_eq!(modifiers(Key::V), MOD_CONTROL | MOD_ALT);
+    assert_eq!(modifiers(Key::DEFAULT_PANEL), MOD_ALT);
+    assert_eq!(vk(Key::new(Key::ALT, '/').unwrap()), VK_OEM_2);
+}
+
+#[test]
 fn a_present_icon_without_restart_notifications_cannot_replace_the_panel_key() {
     assert!(!reliable_tray_entry(0, true));
     assert!(!reliable_tray_entry(0xc001, false));
@@ -355,6 +416,7 @@ impl Host for Desktop {
             sink,
             board,
             send_enabled: Cell::new(false),
+            binding_capture: Cell::new(false),
             hook: Cell::new(null_mut()),
             taskbar_created,
             focus: Default::default(),
@@ -377,6 +439,14 @@ impl Host for Desktop {
 
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
         self.state.register(binding, key)
+    }
+    fn set_binding_capture(&mut self, active: bool) {
+        self.state
+            .binding_capture
+            .set(active && self.state.suspended.get() == 0);
+    }
+    fn binding_released(&self, key: Key) -> bool {
+        self.state.suspended.get() == 0 && focus::binding_released(vk(key))
     }
 
     fn tray_available(&self) -> bool {

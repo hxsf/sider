@@ -1,8 +1,175 @@
 //! A target-free browser over the current frozen result set. Only window
 //! geometry and a list offset survive navigation; payloads stay in Session.
 use super::{library::Page, *};
-use cliploom::model::Entry;
+use cliploom::{
+    model::Entry,
+    platform::Origin,
+    rules::{Op, Spec},
+};
 use cpui::{Bitmap, CursorIcon};
+
+pub(super) const NAV_WIDTH: f32 = 201.;
+const SELECTED: Color = Color::hex(0xdbf1e9);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Section {
+    History,
+    Favorites,
+    Templates,
+    Rules,
+    Workflows,
+    Privacy,
+    Settings,
+    Groups,
+    Group(String),
+    Clear,
+}
+
+/// One frame for the library and settings pages. The caller owns the
+/// transition, including any editor or focus target that needs retiring.
+pub(super) fn navigation(ui: &mut Ui<'_>, s: &State, selected: Section) -> Option<Section> {
+    use Section::*;
+    let archive = matches!(selected, History | Favorites | Group(_));
+    let groups = if archive && s.is_saved() {
+        s.groups()
+    } else {
+        Vec::new()
+    };
+    let footer = if groups.is_empty() && ui.window_size().1 >= 600. {
+        88
+    } else {
+        62
+    };
+    let mut next = None;
+    ui.row().w(NAV_WIDTH).h_fill().bg(WASH).children(|ui| {
+        ui.column().fill().children(|ui| {
+            ui.scroll().fill().px(12).py(24).gap(10).children(|ui| {
+                for (section, icon, title, ax) in [
+                    (History, I::Clock, "剪贴历史", "剪贴历史"),
+                    (Favorites, I::Star, "我的收藏", "我的收藏"),
+                    (Templates, I::Layers, "常用模板", "管理模板"),
+                    (Rules, I::Zap, "自动规则", "规则与流程"),
+                    (Workflows, I::GitBranch, "工作流", "工作流"),
+                    (Privacy, I::ShieldCheck, "隐私与权限", "隐私与权限"),
+                    (Settings, I::Settings, "设置", "偏好设置"),
+                ] {
+                    if matches!(section, Rules | Privacy) {
+                        nav_line(ui);
+                    }
+                    let disabled = s.busy()
+                        || section == Favorites && !s.is_saved()
+                        || section == History && s.recording == Recording::Off;
+                    if nav_item(ui, icon, title, ax, section == selected, disabled) {
+                        next = Some(section);
+                    }
+                }
+                if !groups.is_empty() {
+                    nav_line(ui);
+                    ui.row().w_fill().h(32).px(8).items_center().children(|ui| {
+                        hint(ui, "收藏分组");
+                        ui.spacer();
+                        if tool(ui, I::Folders, "管理分组", s.busy() || s.is_saving()) {
+                            next = Some(Groups);
+                        }
+                    });
+                    for name in groups {
+                        let active = matches!(&selected, Group(group) if *group == name);
+                        let ax = format!("筛选分组 · {name}");
+                        if ui.key(&name, |ui| {
+                            nav_item(ui, I::Folder, &name, &ax, active, s.busy())
+                        }) {
+                            next = Some(Group(name));
+                        }
+                    }
+                }
+            });
+            ui.row()
+                .h(footer)
+                .w_fill()
+                .px(22)
+                .items_center()
+                .gap(8)
+                .children(|ui| {
+                    let status = match s.recording {
+                        Recording::On if s.primed() => "正在记录",
+                        Recording::On => "准备中",
+                        Recording::Paused => "记录已暂停",
+                        Recording::Off => "记录已关闭",
+                    };
+                    ui.row()
+                        .size(7, 7)
+                        .rounded(4)
+                        .bg(if s.primed() { TEAL } else { MUTED });
+                    ui.text(status).text_size(14).text_color(MUTED);
+                    ui.spacer();
+                    if archive
+                        && tool(
+                            ui,
+                            I::Trash,
+                            "清理记录…",
+                            s.busy() || s.count() == 0 || s.is_saving(),
+                        )
+                    {
+                        next = Some(Clear);
+                    }
+                });
+        });
+        ui.column().w(1).h_fill().bg(STROKE);
+    });
+    next
+}
+
+fn nav_line(ui: &mut Ui<'_>) {
+    ui.row().w_fill().h(7).px(10).items_center().children(line);
+}
+
+fn nav_item(ui: &mut Ui<'_>, icon: I, label: &str, ax: &str, active: bool, disabled: bool) -> bool {
+    let color = if active && !disabled { TEAL } else { MUTED };
+    let (clicked, row) = ui
+        .row()
+        .h(40)
+        .w_fill()
+        .px(8)
+        .gap(10)
+        .items_center()
+        .rounded(9)
+        .bg(if active { SELECTED } else { WASH })
+        .hover(|v| v.bg(if disabled { WASH } else { SELECTED }))
+        .children_with_response(|ui| {
+            let mut theme = ui.theme();
+            theme.foreground = color;
+            theme.font_size_sm = 18.;
+            let mut click = false;
+            ui.with_theme(theme, |ui| {
+                click = ui
+                    .button(label)
+                    .icon(icon)
+                    .small()
+                    .icon_only()
+                    .ghost()
+                    .aria_label(ax)
+                    .tooltip(label)
+                    .disabled(disabled)
+                    .clicked();
+            });
+            let text = ui
+                .text(label)
+                .text_size(16)
+                .text_color(color)
+                .w_fill()
+                .truncate();
+            if active {
+                text.font_bold();
+            } else {
+                text.font_medium();
+            }
+            click
+        });
+    if !disabled && row.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    !disabled && (clicked || row.clicked())
+}
 
 #[derive(Default)]
 pub(super) struct Archive {
@@ -17,8 +184,8 @@ pub(super) struct Archive {
 struct Layout {
     w: f32,
     height: f32,
-    margin: f32,
-    gap: f32,
+    header: f32,
+    filters: f32,
     sidebar: bool,
     split: bool,
     compact: bool,
@@ -26,46 +193,66 @@ struct Layout {
 
 impl Layout {
     fn new(w: f32, h: f32, detail: bool) -> Self {
-        let short = h < 352.;
-        let margin = if short {
-            20.
-        } else if w >= 850. {
-            36.
-        } else {
-            24.
-        };
-        let gap = if short { 8. } else { 12. };
+        let compact = w < 640. || h < 400.;
         let sidebar = w >= 1100.;
         let split = w >= 860.;
-        let filters = !sidebar && (split || !detail);
-        let height = h - margin - 40. - gap - if filters { 32. + gap } else { 0. };
+        let header = if compact { 48. } else { 63. };
+        let filters = if sidebar || detail {
+            0.
+        } else if compact {
+            42.
+        } else {
+            50.
+        };
+        let height = h - header - filters - 3.;
         Self {
             w,
             height,
-            margin,
-            gap,
+            header,
+            filters,
             sidebar,
             split,
-            compact: w < 640.,
+            compact,
         }
     }
-
-    fn available(self) -> f32 {
-        self.w - self.margin - if self.sidebar { 184. + self.gap } else { 0. }
-    }
-
     fn list_width(self) -> f32 {
         if self.split {
-            (self.available() * 0.395).round().clamp(320., 400.)
+            (self.w * 0.332).round().clamp(334., 416.)
         } else {
-            self.available()
+            self.w - 2.
         }
     }
-
+    fn detail_width(self) -> f32 {
+        self.w
+            - 2.
+            - if self.sidebar { NAV_WIDTH } else { 0. }
+            - if self.split {
+                self.list_width() + 1.
+            } else {
+                0.
+            }
+    }
+    fn row_height(self) -> f32 {
+        if self.compact {
+            62.
+        } else if self.split {
+            78.
+        } else {
+            66.
+        }
+    }
+    fn list_header(self) -> f32 {
+        if self.compact {
+            38.
+        } else if self.split {
+            78.
+        } else {
+            50.
+        }
+    }
     fn capacity(self) -> usize {
-        // Subtract title, pager, padding and gaps. Never build invisible
-        // event rows merely to find the current page.
-        (((self.height - 96.) / 60.).floor() as usize).clamp(1, 12)
+        let chrome = self.list_header() + if self.compact { 32. + 10. } else { 44. + 17. } + 32.;
+        (((self.height - chrome) / self.row_height()).floor() as usize).clamp(1, 12)
     }
 }
 
@@ -118,51 +305,49 @@ impl Panel {
             return;
         }
         let mut keyboard = !ime && !self.editing && !s.busy() && ui.window_focused();
-        self.archive_header(ui, s, layout, ime, find, &mut keyboard);
-        if !on_archive(s) || self.library.is_some() {
-            return;
-        }
-        if !layout.sidebar && !self.archive.detail {
-            self.archive_filters(ui, s, layout, &mut keyboard);
-        }
-        if !on_archive(s) || self.library.is_some() {
-            return;
-        }
-        let count = s.matching().len();
-        let rows = layout.capacity();
-        let selected = s
-            .selected
-            .entry()
-            .and_then(|id| s.matching().iter().position(|&n| n == id));
-        if !self.archive.detail {
-            if let Some(i) = selected
-                && (self.archive.rows != rows
-                    || i < self.archive.offset
-                    || i >= self.archive.offset + rows)
-            {
-                self.archive.offset = i / rows * rows;
-            }
-            if !s.searching() {
-                self.archive.offset = self
-                    .archive
-                    .offset
-                    .min(count.saturating_sub(1) / rows * rows);
-            }
-            self.archive.rows = rows;
-        }
-        ui.row().fill().gap(layout.gap).children(|ui| {
-            if layout.sidebar && self.archive_sidebar(ui, s, layout) {
-                keyboard = false;
+        ui.column().fill().bg(WHITE).children(|ui| {
+            self.archive_header(ui, s, layout);
+            if !on_archive(s) {
                 return;
             }
-            if !self.archive.detail && self.archive_list(ui, s, layout) {
-                keyboard = false;
+            line(ui);
+            if layout.filters > 0. {
+                self.archive_filters(ui, s, layout, &mut keyboard);
+            }
+            if !on_archive(s) || self.library.is_some() {
                 return;
             }
-            if (layout.split || self.archive.detail) && on_archive(s) && self.library.is_none() {
-                self.archive_detail(ui, s, layout);
-            }
+            ui.row().fill().children(|ui| {
+                if layout.sidebar {
+                    let selected = if let Some(group) = s.current_group() {
+                        Section::Group(group.to_owned())
+                    } else if s.favorites_only() {
+                        Section::Favorites
+                    } else {
+                        Section::History
+                    };
+                    if let Some(section) = navigation(ui, s, selected) {
+                        self.navigate_archive(ui, s, section);
+                        keyboard = false;
+                        return;
+                    }
+                }
+                if !self.archive.detail
+                    && self.archive_list(ui, s, layout, find, ime, &mut keyboard)
+                {
+                    keyboard = false;
+                    return;
+                }
+                if layout.split {
+                    ui.column().w(1).h_fill().bg(STROKE);
+                }
+                if (layout.split || self.archive.detail) && on_archive(s) && self.library.is_none()
+                {
+                    self.archive_detail(ui, s, layout);
+                }
+            });
         });
+        let count = s.matching().len();
         if !on_archive(s)
             || self.library.is_some()
             || !keyboard
@@ -189,108 +374,49 @@ impl Panel {
         self.archive_transition(ui, s);
     }
 
-    fn archive_header(
-        &mut self,
-        ui: &mut Ui<'_>,
-        s: &mut State,
-        l: Layout,
-        ime: bool,
-        find: bool,
-        keyboard: &mut bool,
-    ) {
+    fn archive_header(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout) {
         let detail = self.archive.detail;
         ui.row()
             .w_fill()
-            .h(40)
-            .gap(if l.compact { 5 } else { 10 })
+            .h(l.header)
+            .px(if l.compact { 12 } else { 22 })
+            .gap(if l.compact { 7 } else { 12 })
             .items_center()
             .children(|ui| {
-                let back = if detail {
-                    "返回列表"
-                } else {
-                    "返回快捷面板"
-                };
-                if icon_btn(ui, I::ArrowLeft, back) {
-                    if detail {
-                        self.back_archive(ui, s);
+                let side = if l.compact { 26 } else { 30 };
+                ui.image(logo()).size(side, side);
+                ui.text(if detail { "记录详情" } else { "资料库" })
+                    .font_bold()
+                    .text_size(if l.compact { 17 } else { 19 });
+                ui.row().w_fill().h(38).drag_window();
+                let paused = s.recording == Recording::Paused;
+                if !l.compact || paused && (!detail || l.w >= 400.) {
+                    ui.text(if paused {
+                        "记录已暂停"
+                    } else if s.is_saved() {
+                        "此设备的记录"
                     } else {
-                        self.archive = Archive::default();
-                        s.close_archive();
-                        self.archive_transition(ui, s);
-                    }
-                    *keyboard = false;
+                        "仅本次记录"
+                    })
+                    .text_size(14)
+                    .text_color(MUTED);
+                }
+                if !l.sidebar && icon_btn(ui, I::Settings, "偏好设置") {
+                    self.open_preferences(ui, s, 0);
                     return;
                 }
-                if !l.compact {
-                    ui.image(logo()).size(30, 30);
+                if detail && icon_btn(ui, I::ArrowLeft, "返回列表") {
+                    self.back_archive(ui, s);
+                    return;
                 }
-                ui.text(if detail { "记录详情" } else { "资料库" })
-                    .font_semibold()
-                    .text_size(if l.compact { 16 } else { 19 });
-                if !l.compact || detail {
-                    chip(ui, "仅复制", TEAL, PALE);
-                }
-                if !detail {
-                    let busy = s.busy();
-                    let field = ui
-                        .text_input(&mut s.query)
-                        .aria_label("搜索文字或来源")
-                        .icon(I::Search)
-                        .clearable()
-                        .placeholder(if l.compact {
-                            "搜索记录"
-                        } else {
-                            "按内容或来源搜索"
-                        })
-                        .max_length(256)
-                        .disabled(busy);
-                    let query = (if l.compact {
-                        field.w_fill().small()
-                    } else {
-                        field.w((l.w * 0.36).clamp(210., 420.))
-                    })
-                    .response();
-                    self.editing = query.focused();
-                    *keyboard &= !query.focused();
-                    if query.changed() {
-                        self.archive.offset = 0;
-                        s.apply_filter();
-                        *keyboard = false;
-                    }
-                    if ui.take_isolated_paste() {
-                        s.message = Some("请直接输入搜索词，不读取系统剪贴板");
-                    }
-                    if !s.busy() && (find || std::mem::take(&mut self.archive.focus_search)) {
-                        ui.focus(&query);
-                        *keyboard = false;
-                    } else if query.submitted() && !ime && !s.busy() {
-                        if !s.searching()
-                            && let Some(&first) = s.matching().first()
-                        {
-                            s.select(first);
-                            self.archive.offset = 0;
-                            self.archive_transition(ui, s);
-                        }
-                        *keyboard = false;
-                    }
-                }
-                if !l.compact || detail {
-                    ui.row().w_fill().h(30).drag_window();
-                }
-                if l.w >= 810. {
-                    hint(
-                        ui,
-                        if s.recording == Recording::Paused {
-                            "记录已暂停"
-                        } else if s.is_saved() {
-                            "本机历史"
-                        } else {
-                            "仅本次记录"
-                        },
-                    );
-                }
-                if !s.busy() && icon_btn(ui, I::Settings, "偏好设置") {
-                    s.show_settings();
+                if icon_btn(
+                    ui,
+                    if detail { I::Layers } else { I::ArrowLeft },
+                    "返回快捷面板",
+                ) {
+                    self.archive = Archive::default();
+                    s.close_archive();
+                    self.archive_transition(ui, s);
                     return;
                 }
                 if s.can_hide() && icon_btn(ui, I::Close, "收起资料库") {
@@ -299,10 +425,62 @@ impl Panel {
             });
     }
 
+    fn archive_search(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        l: Layout,
+        find: bool,
+        ime: bool,
+        keyboard: &mut bool,
+    ) {
+        let mut theme = ui.theme();
+        theme.surface = WASH;
+        theme.font_size = 15.;
+        theme.control_height = 44.;
+        ui.with_theme(theme, |ui| {
+            let busy = s.busy();
+            let field = ui
+                .text_input(&mut s.query)
+                .aria_label("搜索文字或来源")
+                .icon(I::Search)
+                .clearable()
+                .w_fill()
+                .placeholder("按内容或来源搜索")
+                .max_length(256)
+                .disabled(busy);
+            let query = (if l.compact { field.small() } else { field }).response();
+            self.editing = query.focused();
+            *keyboard &= !query.focused();
+            if query.changed() {
+                self.archive.offset = 0;
+                s.apply_filter();
+                *keyboard = false;
+            }
+            if ui.take_isolated_paste() {
+                s.message = Some("请直接输入搜索词，不读取系统剪贴板");
+            }
+            if !s.busy() && (find || std::mem::take(&mut self.archive.focus_search)) {
+                ui.focus(&query);
+                *keyboard = false;
+            } else if query.submitted() && !ime && !s.busy() {
+                if !s.searching()
+                    && let Some(&first) = s.matching().first()
+                {
+                    s.select(first);
+                    self.archive.offset = 0;
+                    self.archive_transition(ui, s);
+                }
+                *keyboard = false;
+            }
+        });
+    }
+
     fn archive_filters(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout, keyboard: &mut bool) {
         ui.row()
             .w_fill()
-            .h(32)
+            .px(if l.compact { 12 } else { 20 })
+            .h(l.filters)
             .items_center()
             .gap(6)
             .children(|ui| {
@@ -323,7 +501,7 @@ impl Panel {
                 }
                 if !l.compact {
                     ui.spacer();
-                    self.archive_tools(ui, s, false);
+                    self.archive_tools(ui, s);
                 } else {
                     if !s.is_saved() {
                         ui.spacer();
@@ -340,7 +518,7 @@ impl Panel {
             });
     }
 
-    fn archive_tools(&mut self, ui: &mut Ui<'_>, s: &mut State, vertical: bool) {
+    fn archive_tools(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         for (label, icon) in [
             ("管理模板", I::FileText),
             ("规则与流程", I::ListTree),
@@ -353,11 +531,11 @@ impl Panel {
                 .icon(icon)
                 .ghost()
                 .disabled(s.busy() || clear_history && (s.count() == 0 || s.is_saving()));
-            if (if vertical { b.w_fill() } else { b }).clicked() {
+            if b.clicked() {
                 if clear_history {
                     clear(s);
                 } else {
-                    s.show_settings();
+                    self.open_preferences(ui, s, 0);
                     if icon == I::FileText {
                         self.open_templates(ui, s);
                     } else {
@@ -369,114 +547,30 @@ impl Panel {
         }
     }
 
-    fn archive_sidebar(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout) -> bool {
-        let mut picked = None;
-        let groups = s.groups();
-        let mut selected_group = None;
-        let mut manage = false;
-        ui.column().w(184).h_fill().gap(8).children(|ui| {
-            ui.text("此设备的记录")
-                .text_color(MUTED)
-                .text_size(13)
-                .font_medium();
-            for (favorite, title, icon, count) in [
-                (false, "剪贴历史", I::History, s.count()),
-                (true, "我的收藏", I::Star, s.saved_count()),
-            ] {
-                let on = s.current_group().is_none() && favorite == s.favorites_only();
-                let b = ui
-                    .button(format!("{title}  {count}"))
-                    .icon(icon)
-                    .aria_label(title)
-                    .disabled(s.busy() || favorite && !s.is_saved())
-                    .w_fill();
-                if (if on { b.primary() } else { b.ghost() }).clicked() {
-                    picked = Some(favorite);
-                }
+    fn navigate_archive(&mut self, ui: &mut Ui<'_>, s: &mut State, section: Section) {
+        match section {
+            Section::History | Section::Favorites => {
+                s.set_favorites_only(section == Section::Favorites)
             }
-            line(ui);
-            if l.height >= 410. && s.is_saved() {
-                ui.row().w_fill().h(32).items_center().children(|ui| {
-                    hint(ui, "收藏分组");
-                    ui.spacer();
-                    manage = tool(
-                        ui,
-                        I::Folders,
-                        "管理分组",
-                        s.busy() || s.is_saving() || groups.is_empty(),
-                    );
-                });
-                if groups.is_empty() {
-                    ui.text("选中记录后可设置分组")
-                        .w_fill()
-                        .text_color(MUTED)
-                        .text_size(12);
-                    ui.spacer();
-                } else {
-                    ui.list(groups.len())
-                        .fill()
-                        .row_height(36)
-                        .row_key(|i| &groups[i])
-                        .show(|ui, i| {
-                            let name = &groups[i];
-                            let mut label: String = name.chars().take(9).collect();
-                            if label.len() < name.len() {
-                                label.push('…');
-                            }
-                            let b = ui
-                                .button(label)
-                                .aria_label(format!("筛选分组 · {name}"))
-                                .icon(I::Folder)
-                                .w_fill()
-                                .small()
-                                .tooltip(name)
-                                .disabled(s.busy());
-                            if (if s.current_group() == Some(name.as_str()) {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            })
-                            .clicked()
-                            {
-                                selected_group = Some(name.clone());
-                            }
-                        });
-                }
-            } else {
-                if s.is_saved() && library::filter(ui, s, l.w, true).0 {
-                    self.archive.offset = 0;
-                }
-                ui.spacer();
+            Section::Group(name) => s.filter_group(Some(name)),
+            Section::Groups => self.open_library(ui, s, Page::Groups),
+            Section::Templates => {
+                self.open_preferences(ui, s, 0);
+                self.open_templates(ui, s);
+                return;
             }
-            line(ui);
-            if l.height >= 330. {
-                self.archive_tools(ui, s, true);
-            } else if tool(
-                ui,
-                I::Trash,
-                "清理记录…",
-                s.busy() || s.count() == 0 || s.is_saving(),
-            ) {
-                clear(s);
+            Section::Rules => {
+                self.open_preferences(ui, s, 0);
+                self.open_rules(ui, s, None);
+                return;
             }
-        });
-        if !on_archive(s) {
-            return true;
-        }
-        if manage {
-            self.open_library(ui, s, Page::Groups);
-            return true;
-        }
-        if let Some(favorite) = picked {
-            s.set_favorites_only(favorite);
-        } else if let Some(name) = selected_group {
-            s.filter_group(Some(name));
-        } else {
-            return false;
+            Section::Workflows => return self.open_workflows(ui, s),
+            Section::Privacy => return self.open_preferences(ui, s, 1),
+            Section::Settings => return self.open_preferences(ui, s, 0),
+            Section::Clear => clear(s),
         }
         self.archive.offset = 0;
         self.archive_transition(ui, s);
-        true
     }
 }
 
@@ -504,28 +598,29 @@ fn tool(ui: &mut Ui<'_>, icon: I, label: &str, disabled: bool) -> bool {
 }
 
 impl Panel {
-    fn archive_list(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout) -> bool {
-        let count = s.matching().len();
-        let offset = self.archive.offset;
-        let rows = self.archive.rows;
-        let last = (offset + rows).min(count);
+    fn archive_list(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        l: Layout,
+        find: bool,
+        ime: bool,
+        keyboard: &mut bool,
+    ) -> bool {
         let mut choose = None;
+        let mut star = None;
         let mut change_page = None;
         let mut refresh = false;
         let new = s.new_items();
-        let busy = s.busy() || s.searching();
         ui.column()
             .w(l.list_width())
             .h_fill()
-            .gap(8)
-            .p(10)
-            .bg(WHITE)
-            .rounded(12)
-            .border(1, STROKE)
+            .px(if l.compact { 10 } else { 16 })
             .children(|ui| {
                 ui.row()
                     .w_fill()
-                    .h(32)
+                    .h(l.list_header())
+                    .px(8)
                     .gap(6)
                     .items_center()
                     .children(|ui| {
@@ -540,21 +635,53 @@ impl Panel {
                         };
                         ui.text(label)
                             .w_fill()
-                            .font_semibold()
-                            .text_size(16)
+                            .font_bold()
+                            .text_size(if l.compact { 17 } else { 23 })
                             .truncate();
-                        hint(ui, format!("{count} 条"));
-                        let b = ui
-                            .button(format!("新增 {new} 条"))
-                            .small()
-                            .outline()
-                            .icon(I::Refresh)
-                            .aria_label("刷新资料库")
-                            .tooltip("刷新记录，保留搜索并清除选择")
-                            .disabled(s.busy());
-                        refresh = (if new > 0 { b } else { b.icon_only() }).clicked();
+                        if l.sidebar
+                            && s.is_saved()
+                            && ui
+                                .button("筛选")
+                                .outline()
+                                .w(104)
+                                .disabled(s.busy())
+                                .clicked()
+                        {
+                            self.open_library(ui, s, Page::Filters);
+                        }
                     });
-                ui.column().fill().gap(4).overflow_hidden().children(|ui| {
+                if self.library.is_some() {
+                    return;
+                }
+                ui.row()
+                    .w_fill()
+                    .px(if l.compact { 0 } else { 8 })
+                    .children(|ui| self.archive_search(ui, s, l, find, ime, keyboard));
+                ui.row().h(if l.compact { 10 } else { 17 });
+                // Search can synchronously replace the frozen IDs. Page only the resulting snapshot.
+                let count = s.matching().len();
+                let rows = l.capacity();
+                if let Some(i) = s
+                    .selected
+                    .entry()
+                    .and_then(|id| s.matching().iter().position(|&n| n == id))
+                    && (self.archive.rows != rows
+                        || i < self.archive.offset
+                        || i >= self.archive.offset + rows)
+                {
+                    self.archive.offset = i / rows * rows;
+                }
+                if !s.searching() {
+                    self.archive.offset = self
+                        .archive
+                        .offset
+                        .min(count.saturating_sub(1) / rows * rows);
+                }
+                self.archive.rows = rows;
+                let offset = self.archive.offset;
+                let last = (offset + rows).min(count);
+                let busy = s.busy() || s.searching();
+                ui.column().fill().overflow_hidden().children(|ui| {
                     if count == 0 {
                         ui.spacer();
                         let note = if s.searching() {
@@ -580,37 +707,40 @@ impl Panel {
                             .image
                             .as_ref()
                             .and_then(|_| self.pictures.bitmap(s, id, false));
-                        let selected = s.selected.entry() == Some(id);
-                        if ui.key(("archive-event", id), |ui| {
-                            entry(
-                                ui,
-                                &row,
-                                i,
-                                selected,
-                                image.as_ref(),
-                                s.repeat_count(id),
-                                busy,
-                            )
-                        }) {
-                            choose = Some(id);
+                        let hit = ui.key(("archive-event", id), |ui| {
+                            entry(ui, &row, i, l, image.as_ref(), s)
+                        });
+                        match hit {
+                            Some(EntryHit::Star) => star = Some(id),
+                            Some(EntryHit::Open) => choose = Some(id),
+                            None => (),
                         }
                     }
                 });
                 ui.row()
                     .w_fill()
                     .h(32)
+                    .px(6)
                     .gap(4)
                     .items_center()
                     .children(|ui| {
-                        let status = s.library_note().or(s.message);
-                        if let Some(note) = status {
+                        let b = ui
+                            .button(format!("新增 {new} 条"))
+                            .small()
+                            .ghost()
+                            .icon(I::Refresh)
+                            .aria_label("刷新资料库")
+                            .tooltip("刷新记录，保留搜索并清除选择")
+                            .disabled(s.busy());
+                        refresh = (if new > 0 { b } else { b.icon_only() }).clicked();
+                        if let Some(note) = s.library_note().or(s.message) {
                             ui.text(note)
                                 .w_fill()
                                 .truncate()
                                 .tooltip(note)
                                 .text_size(12)
                                 .text_color(TEAL);
-                        } else if count > 0 {
+                        } else if count > rows {
                             ui.text(format!("{}–{last} / {count}", offset + 1))
                                 .w_fill()
                                 .text_size(13)
@@ -619,21 +749,25 @@ impl Panel {
                         } else {
                             ui.spacer();
                         }
-                        if tool(ui, I::ChevronLeft, "上一页", busy || offset == 0) {
-                            change_page = Some(offset.saturating_sub(rows));
-                        }
-                        hint(
-                            ui,
-                            format!("{} / {}", offset / rows + 1, count.div_ceil(rows).max(1)),
-                        );
-                        if tool(ui, I::ChevronRight, "下一页", busy || last >= count) {
-                            change_page = Some(last);
+                        if count > rows {
+                            if tool(ui, I::ChevronLeft, "上一页", busy || offset == 0) {
+                                change_page = Some(offset.saturating_sub(rows));
+                            }
+                            hint(
+                                ui,
+                                format!("{} / {}", offset / rows + 1, count.div_ceil(rows).max(1)),
+                            );
+                            if tool(ui, I::ChevronRight, "下一页", busy || last >= count) {
+                                change_page = Some(last);
+                            }
                         }
                     });
             });
         if refresh {
             s.refresh();
             self.archive.offset = 0;
+        } else if let Some(id) = star {
+            s.toggle_favorite(id);
         } else if let Some(id) = choose {
             s.select(id);
             self.archive.detail = !l.split;
@@ -650,11 +784,7 @@ impl Panel {
     }
 
     fn archive_detail(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout) {
-        let width = if l.split {
-            l.available() - l.list_width() - l.gap
-        } else {
-            l.available()
-        };
+        let width = l.detail_width();
         let Some(row) = s.selected_row().cloned() else {
             ui.column()
                 .w(width)
@@ -663,8 +793,6 @@ impl Panel {
                 .center()
                 .gap(8)
                 .bg(WHITE)
-                .border(1, STROKE)
-                .rounded(12)
                 .children(|ui| {
                     glyph(ui, I::FileSearch, 28., TEAL);
                     ui.text(if s.searching() {
@@ -678,185 +806,281 @@ impl Panel {
             return;
         };
         let stamp = s.selected.ready().map(|v| (v.session, v.revision, v.entry));
-        let manage = s.busy() || s.is_saving() || stamp.is_none();
-        let short = l.height < 330.;
-        let pad = if short { 10. } else { 14. };
-        let gap = if short { 6. } else { 10. };
-        let width_inner = width - 2. * pad;
-        let (kind, icon) = kind(&row);
+        let ready = stamp.is_some() && !s.busy() && !s.searching();
+        let short = l.height < 395.;
+        let pad = if l.compact {
+            12.
+        } else if l.split {
+            32.
+        } else {
+            20.
+        };
+        let inner = width - 2. * pad;
+        let head = if short { 52. } else { 78. };
+        let bar = if short { 34. } else { 38. };
+        let gap = if short { 6. } else { 14. };
+        let meta = if short {
+            36.
+        } else if l.height < 490. {
+            48.
+        } else {
+            70.
+        };
+        let body = l.height - head - bar - gap - meta;
+        ui.column().w(width).h_fill().px(pad).children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(head)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    ui.text(heading(&row, true))
+                        .w_fill()
+                        .font_bold()
+                        .text_size(if short { 18 } else { 23 })
+                        .truncate();
+                    // Keep the exact format and empty-board safeguards of the quick panel.
+                    if s.target_name().is_none() {
+                        self.actions(ui, s, ready, l.w);
+                    }
+                });
+            ui.row()
+                .w_fill()
+                .h(bar)
+                .gap(5)
+                .items_center()
+                .children(|ui| {
+                    let label = if row.protected {
+                        "脱敏内容"
+                    } else if kind(&row).1 == I::Globe && row.applied.is_empty() {
+                        "原始链接"
+                    } else {
+                        "历史副本"
+                    };
+                    chip(ui, label, MUTED, Color::hex(0xeaf0ed));
+                    ui.spacer();
+                    ui.key(("archive-entry", stamp, row.favorite), |ui| {
+                        if tool(ui, I::Eye, "预览记录", !ready) {
+                            s.open_preview();
+                            return;
+                        }
+                        let disabled = !ready || s.is_saving();
+                        if s.is_saved() {
+                            let label = if row.favorite {
+                                "取消收藏"
+                            } else {
+                                "收藏此条"
+                            };
+                            let b = ui
+                                .button(label)
+                                .small()
+                                .icon(I::Star)
+                                .icon_only()
+                                .aria_label(label)
+                                .tooltip(if row.favorite {
+                                    "取消收藏会移出分组，过期记录将被清理"
+                                } else {
+                                    "收藏这条记录"
+                                })
+                                .disabled(disabled);
+                            if (if row.favorite { b.primary() } else { b.ghost() }).clicked() {
+                                s.toggle_favorite(row.id);
+                                ui.clear_focus();
+                                return;
+                            }
+                            if tool(ui, I::Folder, "设置分组", disabled) {
+                                self.open_library(ui, s, Page::Entry);
+                                return;
+                            }
+                        }
+                        if tool(ui, I::Trash, "删除此条", disabled) {
+                            self.open_library(ui, s, Page::Delete);
+                        }
+                    });
+                });
+            if !on_archive(s) || self.library.is_some() {
+                return;
+            }
+            ui.row().h(gap);
+            ui.key(("archive-view", stamp), |ui| {
+                if let Some(pic) = &row.data.image {
+                    let raster = self.pictures.bitmap(s, row.id, true);
+                    ui.column()
+                        .fill()
+                        .bg(WASH)
+                        .rounded(10)
+                        .center()
+                        .gap(6)
+                        .overflow_hidden()
+                        .children(|ui| {
+                            pictures::image(ui, pic, raster.as_ref(), inner - 16., body - 36.);
+                            hint(ui, pictures::description(pic));
+                        });
+                    metadata(ui, &row, s, meta, inner);
+                    return;
+                }
+                let manual = s.last_manual_rule();
+                if let Some(spec) = manual.as_ref()
+                    && body < 338.
+                {
+                    // In compact windows only the contents scroll. The visible
+                    // entry, exact-copy action and preview remain anchored.
+                    ui.scroll().fill().children(|ui| {
+                        ui.column()
+                            .w_fill()
+                            .bg(WASH)
+                            .rounded(10)
+                            .p(12)
+                            .gap(9)
+                            .children(|ui| text_detail(ui, &row, s));
+                        metadata(ui, &row, s, meta, inner);
+                        self.manual_actions(ui, s, spec, ready, true);
+                    });
+                    return;
+                }
+                ui.scroll()
+                    .fill()
+                    .bg(WASH)
+                    .rounded(10)
+                    .p(if short { 12 } else { 20 })
+                    .gap(9)
+                    .children(|ui| text_detail(ui, &row, s));
+                metadata(ui, &row, s, meta, inner);
+                if let Some(spec) = &manual {
+                    self.manual_actions(ui, s, spec, ready, false);
+                }
+            });
+        });
+    }
+
+    fn manual_actions(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        spec: &Spec,
+        ready: bool,
+        short: bool,
+    ) {
+        let steps = spec
+            .steps
+            .iter()
+            .map(|step| match step.op {
+                Op::Transform(action) => action.title().to_owned(),
+                Op::Template(pin) => format!("套用模板 v{}", pin.revision),
+                Op::Workflow(pin) => format!("工作流 v{}", pin.revision),
+            })
+            .collect::<Vec<_>>()
+            .join(" → ");
+        let disabled = !ready || s.is_saving();
+        let full = s.rules().entries.len() >= 64;
+        line(ui);
         ui.column()
-            .w(width)
-            .h_fill()
-            .p(pad)
-            .gap(gap)
-            .bg(WHITE)
-            .rounded(12)
-            .border(1, STROKE)
+            .w_fill()
+            .h(if short { 198 } else { 238 })
+            .py(if short { 10 } else { 24 })
+            .gap(if short { 10 } else { 14 })
             .children(|ui| {
                 ui.row()
                     .w_fill()
                     .h(32)
-                    .gap(6)
+                    .gap(16)
                     .items_center()
                     .children(|ui| {
-                        glyph(ui, icon, 18., TEAL);
-                        ui.text(kind).w_fill().font_semibold().truncate();
-                        ui.key(("archive-entry", stamp, row.favorite), |ui| {
-                            if s.is_saved() {
-                                let label = if row.favorite {
-                                    "取消收藏"
-                                } else {
-                                    "收藏此条"
-                                };
-                                let star = ui
-                                    .button(label)
-                                    .small()
-                                    .icon(I::Star)
-                                    .aria_label(label)
-                                    .tooltip(if row.favorite {
-                                        "取消收藏会移出分组，过期记录将被清理"
-                                    } else {
-                                        "收藏这条记录"
-                                    })
-                                    .disabled(manage);
-                                let star = if width_inner < 400. {
-                                    star.icon_only()
-                                } else {
-                                    star
-                                };
-                                if (if row.favorite {
-                                    star.primary()
-                                } else {
-                                    star.outline()
-                                })
-                                .clicked()
-                                {
-                                    s.toggle_favorite(row.id);
-                                    ui.clear_focus();
-                                    return;
-                                }
-                                let b = ui
-                                    .button("设置分组")
-                                    .small()
-                                    .icon(I::Folder)
-                                    .outline()
-                                    .aria_label("设置分组")
-                                    .tooltip("设置分组")
-                                    .disabled(manage);
-                                if (if width_inner < 330. { b.icon_only() } else { b }).clicked() {
-                                    self.open_library(ui, s, Page::Entry);
-                                    return;
-                                }
-                            }
-                            if tool(ui, I::Trash, "删除此条", manage) {
-                                self.open_library(ui, s, Page::Delete);
-                            }
-                        });
+                        ui.text("上次手动动作").font_bold().text_size(19);
+                        chip(ui, "仅本次运行", TEAL, SELECTED);
                     });
-                if self.library.is_some() {
-                    return;
-                }
+                ui.text(&steps)
+                    .text_size(16)
+                    .font_medium()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&steps);
+                ui.text(if full {
+                    "已有 64 条规则，请先删除不用的规则。"
+                } else {
+                    "只复用处理配置。请核对来源和目标。"
+                })
+                .text_size(if short { 13 } else { 15 })
+                .text_color(if full { WARN } else { MUTED })
+                .w_fill();
+                ui.spacer();
                 ui.row()
                     .w_fill()
-                    .h(22)
-                    .gap(6)
+                    .h(42)
+                    .gap(14)
                     .items_center()
                     .children(|ui| {
-                        let source = cards::source(&row);
-                        ui.text(&source)
-                            .w_fill()
-                            .text_color(MUTED)
-                            .text_size(13)
-                            .truncate()
-                            .tooltip(&source);
-                        if let Some(group) = &row.group {
-                            ui.text(group)
-                                .w(width_inner * 0.30)
-                                .truncate()
-                                .tooltip(group)
-                                .text_size(13)
-                                .text_color(TEAL);
-                        }
-                        hint(ui, cards::age(&row));
-                    });
-                ui.key(("archive-view", row.id), |ui| {
-                    if let Some(pic) = &row.data.image {
-                        let raster = self.pictures.bitmap(s, row.id, true);
-                        let height = l.height - 2. * pad - 3. * gap - 94.;
-                        ui.column()
-                            .fill()
-                            .bg(WASH)
-                            .rounded(10)
-                            .center()
-                            .gap(6)
-                            .overflow_hidden()
-                            .children(|ui| {
-                                pictures::image(
-                                    ui,
-                                    pic,
-                                    raster.as_ref(),
-                                    width_inner - 16.,
-                                    height - 36.,
-                                );
-                                hint(ui, pictures::description(pic));
-                            });
-                    } else {
-                        ui.scroll()
-                            .fill()
-                            .bg(WASH)
-                            .rounded(10)
-                            .p(if short { 9 } else { 14 })
-                            .gap(9)
-                            .children(|ui| text_detail(ui, &row, s));
-                    }
-                });
-                let ready = stamp.is_some() && !s.busy() && !s.searching();
-                ui.row()
-                    .w_fill()
-                    .h(40)
-                    .gap(6)
-                    .items_center()
-                    .children(|ui| {
-                        let note = s.message.or_else(|| s.library_note()).unwrap_or_else(|| {
-                            if row.data.image.is_some() {
-                                pictures::copy_note(s)
-                            } else if s.may_fill_empty() {
-                                "仅在剪贴板仍为空时复制"
-                            } else if !s.anchor_ready() {
-                                "请刷新后重新选择记录"
-                            } else if row.data.html.is_some() {
-                                "预览中可核对格式"
-                            } else {
-                                "复制后留在资料库"
-                            }
-                        });
-                        ui.text(note)
-                            .w_fill()
-                            .truncate()
-                            .tooltip(note)
-                            .text_size(12)
-                            .text_color(MUTED);
-                        if ui.key(("preview-record", stamp), |ui| {
-                            let b = ui
-                                .button("预览")
-                                .icon(I::Eye)
-                                .outline()
-                                .aria_label("预览记录")
-                                .tooltip("预览内容和可用格式")
-                                .disabled(!ready);
-                            (if width_inner < 350. { b.icon_only() } else { b }).clicked()
-                        }) {
-                            s.open_preview();
+                        let create = ui
+                            .button("从动作创建规则")
+                            .primary()
+                            .disabled(disabled || full);
+                        if (if short { create } else { create.w(156) }).clicked() {
+                            self.open_preferences(ui, s, 0);
+                            self.open_last_rule(ui, s);
                             return;
                         }
-                        // Retain the exact format and empty-board safeguards used
-                        // by the quick panel. A browser never owns a paste target.
-                        if s.target_name().is_none() {
-                            self.actions(ui, s, ready, l.w);
+                        let clear = ui.button("清除动作").outline().disabled(disabled);
+                        if (if short { clear } else { clear.w(120) }).clicked() {
+                            s.forget_last_manual_rule();
+                            ui.clear_focus();
+                            ui.request_repaint();
                         }
                     });
             });
     }
+}
+
+fn metadata(ui: &mut Ui<'_>, row: &Entry, s: &State, height: f32, width: f32) {
+    ui.row()
+        .w_fill()
+        .h(height)
+        .gap(12)
+        .px(4)
+        .items_center()
+        .children(|ui| {
+            let note = s.message.or_else(|| s.library_note()).or_else(|| {
+                if row.data.image.is_some() {
+                    Some(pictures::copy_note(s))
+                } else if s.may_fill_empty() {
+                    Some("仅在剪贴板仍为空时复制")
+                } else if !s.anchor_ready() {
+                    Some("请刷新后重新选择记录")
+                } else {
+                    None
+                }
+            });
+            if let Some(note) = note {
+                ui.text(note)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(note)
+                    .text_size(13)
+                    .text_color(TEAL);
+                return;
+            }
+            let source = cards::source(row);
+            let description = if matches!(row.origin, Origin::Verified(_)) {
+                format!("{source}   来源已确认")
+            } else {
+                source
+            };
+            let text = format!("{description}     /     {}", kind(row).0);
+            ui.text(&text)
+                .w_fill()
+                .truncate()
+                .tooltip(&text)
+                .text_size(14)
+                .text_color(MUTED);
+            if let Some(group) = &row.group {
+                ui.text(group)
+                    .w(width * 0.28)
+                    .truncate()
+                    .tooltip(group)
+                    .text_size(13)
+                    .text_color(TEAL);
+            }
+            hint(ui, cards::age(row));
+        });
 }
 
 fn kind(row: &Entry) -> (&'static str, I) {
@@ -880,95 +1104,174 @@ fn kind(row: &Entry) -> (&'static str, I) {
     }
 }
 
+enum EntryHit {
+    Open,
+    Star,
+}
+
+fn heading(row: &Entry, detail: bool) -> String {
+    let title = cards::entry_summary(row);
+    let trimmed = title.trim_start();
+    if let Some(link) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        let host = link.split(['/', '?', '#']).next().unwrap_or_default();
+        // Keep ambiguous or truncated authorities visible verbatim.
+        if !host.is_empty()
+            && !host.contains(['@', '\\'])
+            && !host.chars().any(char::is_whitespace)
+            && (host.len() < link.len() || title.len() == row.data.text.len())
+        {
+            return if detail {
+                host.to_owned()
+            } else {
+                link.split(['?', '#']).next().unwrap_or(link).to_owned()
+            };
+        }
+    }
+    title
+}
+
 fn entry(
     ui: &mut Ui<'_>,
     row: &Entry,
     index: usize,
-    selected: bool,
+    l: Layout,
     bitmap: Option<&Bitmap>,
-    repeat: usize,
-    busy: bool,
-) -> bool {
+    s: &State,
+) -> Option<EntryHit> {
     let (label, icon) = kind(row);
-    let title = cards::entry_summary(row);
+    let selected = s.selected.entry() == Some(row.id);
+    let busy = s.busy() || s.searching();
+    let target = format!("查看第 {} 条", index + 1);
     let mut open = false;
+    let mut star = false;
     let ((), hit) = ui
         .row()
+        .h(l.row_height() - 5.)
         .w_fill()
-        .h(56)
-        .gap(8)
-        .px(8)
+        .px(if l.compact { 9 } else { 18 })
+        .gap(if l.compact { 10 } else { 18 })
         .items_center()
-        .rounded(9)
-        .bg(if selected { PALE } else { WHITE })
-        .border(1, if selected { TEAL } else { STROKE })
+        .rounded(10)
+        .bg(if selected { SELECTED } else { WHITE })
         .hover(|v| v.bg(PALE))
         .children_with_response(|ui| {
-            ui.column()
-                .size(36, 36)
-                .center()
-                .rounded(7)
-                .overflow_hidden()
-                .bg(if selected { WHITE } else { WASH })
-                .children(|ui| {
-                    if let Some(pic) = &row.data.image {
+            if let Some(pic) = &row.data.image {
+                ui.column()
+                    .size(34, 34)
+                    .center()
+                    .rounded(7)
+                    .bg(WASH)
+                    .overflow_hidden()
+                    .children(|ui| {
                         if bitmap.is_some() {
                             pictures::image(ui, pic, bitmap, 34., 34.);
                         } else {
                             glyph(ui, I::Image, 18., MUTED);
                         }
-                    } else if let Some(rgb) = swatch(&row.data.text) {
-                        ui.row().size(24, 24).rounded(6).bg(rgb);
-                    } else {
-                        let tint = match icon {
-                            I::Globe => Color::hex(0x3569b0),
-                            I::Braces => Color::hex(0x7051a4),
-                            I::FileText => Color::hex(0x976227),
-                            _ => TEAL,
-                        };
-                        glyph(ui, icon, 18., tint);
+                    });
+            } else {
+                let mut theme = ui.theme();
+                theme.accent = match icon {
+                    I::Globe => Color::hex(0x3569b0),
+                    I::Braces => Color::hex(0x246eab),
+                    I::Palette => Color::hex(0x7859b6),
+                    I::FileText => Color::hex(0xc65e36),
+                    _ => Color::hex(0xa36a04),
+                };
+                theme.control_height_sm = 34.;
+                theme.font_size_sm = 17.;
+                theme.spacing = 3.;
+                theme.radius = 7.;
+                let letter = match &row.origin {
+                    Origin::Verified(name) | Origin::Inferred(name) => {
+                        cards::display_name(name, 1).chars().next()
                     }
+                    _ if icon == I::Palette => Some('色'),
+                    _ if icon == I::Braces => Some('码'),
+                    _ => label.chars().next(),
+                }
+                .unwrap_or('·')
+                .to_ascii_uppercase();
+                ui.with_theme(theme, |ui| {
+                    open = ui
+                        .button(letter)
+                        .small()
+                        .primary()
+                        .w(34)
+                        .aria_label(&target)
+                        .tooltip("查看详情")
+                        .disabled(busy)
+                        .clicked();
                 });
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.text(&title).font_medium().w_fill().truncate();
+            }
+            ui.column().w_fill().gap(5).children(|ui| {
+                ui.text(heading(row, false))
+                    .text_size(if l.compact { 15 } else { 16 })
+                    .font_bold()
+                    .w_fill()
+                    .truncate();
+                let repeat = s.repeat_count(row.id);
                 let repeated = if repeat > 1 {
                     format!(" ×{repeat}")
                 } else {
                     String::new()
                 };
-                ui.text(format!(
-                    "{label}{repeated} · {} · {}",
+                let description = format!(
+                    "{label}{repeated}   {}   {}",
                     cards::source(row),
                     cards::age(row)
-                ))
-                .text_color(MUTED)
-                .text_size(12)
-                .w_fill()
-                .truncate();
+                );
+                ui.text(&description)
+                    .text_color(MUTED)
+                    .text_size(13)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&description);
             });
-            if row.favorite {
-                glyph(ui, I::Star, 15., TEAL);
+            if row.data.image.is_some() {
+                open = tool(ui, I::ChevronRight, &target, busy);
             }
-            let target = format!("查看第 {} 条", index + 1);
-            open = ui
-                .button(&target)
-                .aria_label(&target)
-                .tooltip("查看详情")
-                .small()
-                .ghost()
-                .icon_only()
-                .icon(if selected {
-                    I::Success
+            if s.is_saved() {
+                let text = if row.favorite {
+                    "取消收藏"
                 } else {
-                    I::ChevronRight
-                })
-                .disabled(busy)
-                .clicked();
+                    "收藏"
+                };
+                star = ui.key(("archive-star", row.favorite), |ui| {
+                    let b = ui
+                        .button(text)
+                        .small()
+                        .icon(I::Star)
+                        .icon_only()
+                        .aria_label(format!("{text}第 {} 条", index + 1))
+                        .tooltip(if row.favorite {
+                            "取消收藏会移出分组，过期记录将被清理"
+                        } else {
+                            "收藏这条记录"
+                        })
+                        .disabled(busy || s.is_saving());
+                    (if row.favorite { b.primary() } else { b.ghost() }).clicked()
+                });
+            }
         });
+    ui.row().w_fill().h(5).items_center().px(13).children(|ui| {
+        if !selected {
+            line(ui);
+        }
+    });
     if !busy && hit.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    !busy && (open || hit.clicked())
+    if star {
+        Some(EntryHit::Star)
+    } else if !busy && (open || hit.clicked()) {
+        Some(EntryHit::Open)
+    } else {
+        None
+    }
 }
 
 fn swatch(text: &str) -> Option<Color> {
@@ -980,12 +1283,6 @@ fn swatch(text: &str) -> Option<Color> {
 }
 
 fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
-    let title = if row.protected {
-        "脱敏内容"
-    } else {
-        "历史副本"
-    };
-    ui.text(title).text_color(TEAL).font_medium().text_size(13);
     if let Some(rgb) = swatch(&row.data.text) {
         ui.row().h(46).w_fill().rounded(7).bg(rgb);
     }
@@ -1015,7 +1312,7 @@ fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
             .text_color(WARN)
             .w_fill();
     }
-    let text = ui.text(shown).text_size(15).line_height(23).w_fill();
+    let text = ui.text(shown).text_size(16).line_height(27).w_fill();
     if matches!(kind(row).1, I::Braces | I::Globe) {
         text.mono();
     }

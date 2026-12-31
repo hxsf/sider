@@ -39,7 +39,11 @@ fn saved(w: f32, h: f32) -> Fixture {
 }
 
 fn visible(f: &Fixture, label: &str) {
-    let id = f.button(label);
+    visible_control(f, Role::Button, label);
+}
+
+fn visible_control(f: &Fixture, role: Role, label: &str) {
+    let id = f.control(role, label);
     let tree = f.ctx.accessibility();
     let bounds = tree
         .nodes
@@ -67,8 +71,17 @@ fn visible(f: &Fixture, label: &str) {
 fn saved_history_with_a_long_paste_target_still_fits_the_panel() {
     for (w, h) in [(360., 300.), (768., 324.), (1000., 460.), (1280., 324.)] {
         let mut f = saved(w, h);
+        if w >= 1000. {
+            visible(&f, "更多操作");
+            f.click("更多操作");
+            visible_control(&f, Role::MenuItem, "手动录入");
+            f.key(InputKey::Escape);
+            assert!(f.state().visible && !f.state().editing_copy());
+            f.frame();
+        } else {
+            visible(&f, "手动录入");
+        }
         for label in [
-            "手动录入",
             "动作",
             "复制纯文本",
             "以纯文本粘贴到 合成验收接收端长名称测试",
@@ -383,4 +396,176 @@ fn export_actions_ui() {
         capture(&mut f, "text");
         assert_eq!(f.state().stats(), (1, 0, 0));
     }
+}
+
+const GUIDE: &str = "https://example.com/guide?id=42&utm_source=newsletter#install";
+const FINAL: &str = "https://example.com/guide?id=42#install";
+
+/// The same private host as the other tests with a short synthetic target to
+/// exercise the full-size U02/U19/U28/U31 desktop layouts.
+fn desktop(source: &str, automatic: bool) -> Fixture {
+    targeted(1146., 586., source, automatic)
+}
+
+pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture {
+    use cliploom::rules::{Hook, Sample, Spec, book::Change};
+    let mut f = Fixture::new(w, h);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    let s = f.shell.session.as_mut().unwrap();
+    s.set_send(true);
+    if automatic {
+        s.show_settings();
+        let rule = Spec {
+            hook: Hook::Paste,
+            name: "网页链接净化".into(),
+            stop: true,
+            ..Spec::default()
+        };
+        s.change_rule(Change::Draft {
+            id: None,
+            spec: rule,
+        })
+        .unwrap();
+        let request = s
+            .simulate_rule(
+                Change::Publish(1),
+                &Sample {
+                    text: source.into(),
+                    ..Sample::default()
+                },
+            )
+            .unwrap();
+        f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+        f.shell
+            .session
+            .as_mut()
+            .unwrap()
+            .publish_rule(request)
+            .unwrap();
+    }
+    f.wait(Session::primed);
+    f.toggle();
+    let generation = {
+        let mut state = f.board.0.lock().unwrap();
+        state.generation += 1;
+        state.own = false;
+        state.data = Payload::plain(source);
+        state.generation
+    };
+    (f.signal)(NativeEvent::Changed);
+    f.wait(|s| s.count() == 1);
+    (f.signal)(NativeEvent::Panel(Invocation {
+        generation: Some(generation),
+        target: Some(Target {
+            token: 1,
+            app: "Obsidian".into(),
+        }),
+    }));
+    f.frame();
+    assert!(f.state().target_available());
+    f.click(if automatic {
+        "预览粘贴规则"
+    } else {
+        "动作"
+    });
+    wait_preview(&mut f);
+    f
+}
+
+fn append_template(f: &mut Fixture) {
+    f.click("套用模板");
+    f.press(f.control(Role::TextInput, "标题"));
+    f.release();
+    f.ctx.input.text.push_str("设备安装指南");
+    f.frame();
+    let expected = format!("[设备安装指南]({FINAL})");
+    f.wait(|s| s.output_text() == Some(expected.as_str()));
+    f.click("应用模板");
+    f.wait(|s| !s.trying_template() && s.output_text() == Some(expected.as_str()));
+}
+
+#[test]
+fn desktop_action_search_never_proves_a_paste_and_resets_on_return() {
+    for (w, h) in [(1146., 586.), (768., 324.)] {
+        let mut f = targeted(w, h, GUIDE, false);
+        step(&mut f, Step::CleanLink);
+        let old = f.button("复制结果");
+        let key = f.state().selected.ready();
+        f.press(f.control(Role::TextInput, "搜索动作"));
+        f.release();
+        f.ctx.input.text.push_str("大写");
+        f.frame();
+        f.key(InputKey::Enter);
+        f.ctx
+            .input
+            .push_shortcut(Shortcut::new(InputKey::Enter).shift());
+        f.frame();
+        assert_eq!(f.state().output_text(), Some(FINAL));
+        assert_eq!(f.state().selected.ready(), key);
+        assert!(!f.state().busy() && !f.state().preview().unwrap().bypass);
+        assert!(!f.exposed("去除重复行"));
+        step(&mut f, Step::Upper);
+        assert!(!f.action(old, Action::Click));
+        assert_eq!(f.state().output_text(), Some(FINAL.to_uppercase().as_str()));
+        f.click("返回");
+        assert_eq!(f.state().screen, Screen::Cards);
+        assert!(f.state().query.is_empty());
+        f.click("动作");
+        f.button("清理跟踪参数");
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
+fn rule_prefix_remains_read_only_and_manual_draft_contains_only_the_append() {
+    let mut f = desktop(GUIDE, true);
+    assert!(f.exposed("规则带入") && f.exposed("网页链接净化"));
+    assert!(f.exposed("v1") && !f.exposed("存为规则"));
+    assert_eq!(f.state().output_text(), Some(FINAL));
+    append_template(&mut f);
+    let p = f.state().preview().unwrap();
+    assert_eq!(p.automatic_result.as_ref().unwrap().text, FINAL);
+    assert_eq!(p.steps, [Step::Template]);
+    assert!(f.exposed("手动追加结果") && f.exposed("规则处理结果"));
+    visible(&f, "存为规则");
+    f.click("撤销一步");
+    f.wait(|s| s.output_text() == Some(FINAL));
+    assert!(!f.exposed("设备安装指南") && !f.exposed("存为规则"));
+    append_template(&mut f);
+    f.click("存为规则");
+    assert_eq!(f.state().screen, Screen::Settings);
+    assert!(!f.exposed("设备安装指南") && !f.exposed("example.com"));
+    assert_eq!(f.state().stats(), (1, 0, 0));
+}
+
+#[test]
+#[ignore = "export synthetic reference-size panels to a fresh CLIPLOOM_ARTBOOK_REVIEW directory"]
+fn export_action_artbook() {
+    let path = std::path::PathBuf::from(
+        std::env::var_os("CLIPLOOM_ARTBOOK_REVIEW").expect("set a fresh directory"),
+    );
+    std::fs::create_dir(&path).unwrap();
+    let shot = |f: &mut Fixture, name: &str| super::review::save(f, &path, name);
+    let mut link = desktop(GUIDE, false);
+    step(&mut link, Step::CleanLink);
+    shot(&mut link, "u02");
+    let mut json = desktop(
+        "{\n  \"theme\": \"forest\",\n  \"padding\": 16,\n  \"compact\": true\n}",
+        false,
+    );
+    step(&mut json, Step::CompactJson);
+    shot(&mut json, "u19");
+    let mut automatic = desktop(GUIDE, true);
+    shot(&mut automatic, "u28");
+    append_template(&mut automatic);
+    shot(&mut automatic, "u31");
+    let mut medium = cards(768., 324., LINK, false);
+    medium.click("动作");
+    step(&mut medium, Step::CleanLink);
+    shot(&mut medium, "medium");
+    let mut narrow = cards(360., 360., LINK, false);
+    narrow.click("动作");
+    step(&mut narrow, Step::CleanLink);
+    shot(&mut narrow, "narrow");
 }

@@ -1,4 +1,4 @@
-// Modified for Cliploom M0. See CLIPLOOM.md.
+// Modified for Cliploom. See CLIPLOOM.md.
 //! Apple features winit lacks: frame pacing, clipboard, text inserted by the IME on key press, file
 //! dialogs, asking before quitting and the Dock (macOS), and system text field input (iOS).
 
@@ -185,6 +185,37 @@ fn ns_view(window: &Window) -> Option<&AnyObject> {
     // SAFETY: the handle is from a live winit window, so `ns_view` is a valid NSView, and callers
     // are on the main thread. The reference lives no longer than `window`.
     Some(unsafe { handle.ns_view.cast().as_ref() })
+}
+
+/// Keep the shadow outside the content clip. The transparent winit window
+/// already has a clear AppKit background and a layer-backed content view.
+#[cfg(target_os = "macos")]
+pub(crate) fn round_panel(window: &Window) {
+    use objc2::{class, runtime::Bool};
+    let Some(view) = ns_view(window) else {
+        return;
+    };
+    // SAFETY: called by the main-thread presenter while the window owns its
+    // NSView and root CALayer. Public AppKit and QuartzCore selectors use
+    // BOOL and 64-bit CGFloat. No native object escapes the current pass.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let native: *mut AnyObject = msg_send![view, window];
+        let (Some(layer), Some(native)) = (layer.as_ref(), native.as_ref()) else {
+            return;
+        };
+        let transaction = class!(CATransaction);
+        let _: () = msg_send![transaction, begin];
+        let _: () = msg_send![transaction, setDisableActions: Bool::YES];
+        let _: () = msg_send![layer, setOpaque: Bool::NO];
+        let _: () = msg_send![layer, setCornerRadius: 19.0_f64];
+        let _: () = msg_send![layer, setMasksToBounds: Bool::YES];
+        let _: () = msg_send![transaction, commit];
+        // Borderless NSWindows need an explicit shadow opt-in. Recompute
+        // the silhouette after resize or reuse, not for each repaint.
+        let _: () = msg_send![native, setHasShadow: Bool::YES];
+        let _: () = msg_send![native, invalidateShadow];
+    }
 }
 
 /// End this view's native conversion after winit has cleared its marked

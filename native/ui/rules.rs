@@ -19,7 +19,7 @@ pub(super) struct Manager {
     local: bool,
     revision: u64,
     page: Page,
-    pending: Option<(Book, &'static str)>,
+    pending: Option<(Book, &'static str, Option<u64>)>,
     notice: Option<(&'static str, Color)>,
 }
 
@@ -50,6 +50,7 @@ enum Event {
     Back,
     Open(Page),
     Change(Change, Option<u64>, &'static str),
+    Simulate(Option<u64>, Spec),
     Writeback(bool),
 }
 
@@ -58,6 +59,7 @@ impl Panel {
         if self.rules.is_some() || !available(s) || s.busy() {
             return;
         }
+        self.workflows = false;
         s.release_target();
         s.discard_simulation();
         self.rules = Some(Manager {
@@ -69,6 +71,17 @@ impl Panel {
             notice: None,
         });
         self.rule_transition(ui, s);
+    }
+
+    pub(super) fn open_last_rule(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if let Some(spec) = s.last_manual_rule()
+            && self.rules.is_none()
+        {
+            self.open_rules(ui, s, None);
+            if let Some(manager) = self.rules.as_mut() {
+                manager.page = Page::reuse(s, spec, true);
+            }
+        }
     }
 
     pub(super) fn managing_rules(&self, s: &State) -> bool {
@@ -138,7 +151,7 @@ impl Panel {
         }
         let tag = self.rules_tag();
         let m = self.rules.as_mut().unwrap();
-        let event = m.draw(ui, s, w, ime);
+        let event = m.draw(ui, s, w, ime, self.workflows);
         match event {
             Event::Stay => (),
             Event::Back => {
@@ -151,7 +164,15 @@ impl Panel {
                 m.page = next;
             }
             Event::Change(change, request, notice) if !ime => {
-                m.submit(s, change, request, notice);
+                if let Change::Draft { spec, .. } = &change {
+                    self.workflows = spec.hook == Hook::Flow;
+                }
+                m.submit(s, change, request, notice, false);
+                ui.request_repaint();
+            }
+            Event::Simulate(id, spec) if !ime => {
+                self.workflows = spec.hook == Hook::Flow;
+                m.submit(s, Change::Draft { id, spec }, None, "草稿已保存", true);
                 ui.request_repaint();
             }
             Event::Writeback(enable) if !ime => {
@@ -210,7 +231,7 @@ impl Manager {
         }
         false
     }
-    fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> Event {
+    fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool, flow: bool) -> Event {
         if self.pending.is_some() {
             if s.updating_rules() {
                 ui.spacer();
@@ -240,7 +261,11 @@ impl Manager {
             ui.text(note).text_size(13).text_color(color).w_fill();
         }
         match &mut self.page {
-            Page::Index => list::index(ui, s, w, busy, self.notice),
+            Page::Index => {
+                let (ww, hh) = ui.window_size();
+                let filter = management::shows_rail(ww, hh).then_some(flow);
+                list::index(ui, s, w, busy, self.notice, filter)
+            }
             Page::Versions(id) => list::versions(ui, s, *id, busy, w),
             Page::Confirm(action) => list::confirm(ui, s, *action, busy),
             Page::Edit(editor, _) => match editor.draw(ui, s, w, ime) {
@@ -251,7 +276,8 @@ impl Manager {
                     None,
                     "已保存草稿，联测通过后可发布",
                 ),
-                EditEvent::Save(..) => {
+                EditEvent::Simulate(id, spec) if !busy => Event::Simulate(id, spec),
+                EditEvent::Save(..) | EditEvent::Simulate(..) => {
                     self.notice = Some(("正在更新，请稍后再保存", WARN));
                     Event::Stay
                 }
@@ -266,10 +292,16 @@ impl Manager {
         change: Change,
         request: Option<u64>,
         notice: &'static str,
+        simulate: bool,
     ) {
         if self.retire_expired_editor(s) {
             return;
         }
+        let draft = if let Change::Draft { id, .. } = &change {
+            *id
+        } else {
+            None
+        };
         let mut expected = s.rules().clone();
         let result = expected
             .apply(self.revision, change.clone())
@@ -281,7 +313,14 @@ impl Manager {
             self.notice = Some((error, WARN));
             return;
         }
-        self.pending = Some((expected, notice));
+        // Bind the preview page to the record in the exact expected commit.
+        // Saving may allocate a fresh id; don't guess one from the UI's order.
+        let open = if simulate {
+            draft.or_else(|| expected.entries.last().map(|r| r.id))
+        } else {
+            None
+        };
+        self.pending = Some((expected, notice, open));
         self.notice = None;
         if !s.updating_rules() {
             self.settle(s);
@@ -289,7 +328,7 @@ impl Manager {
     }
 
     fn settle(&mut self, s: &mut State) {
-        let Some((expected, notice)) = self.pending.take() else {
+        let Some((expected, notice, open)) = self.pending.take() else {
             return;
         };
         if expected == *s.rules() {
@@ -297,6 +336,13 @@ impl Manager {
             self.page = Page::Index;
             self.notice = Some((notice, TEAL));
             s.discard_simulation();
+            if let Some(id) = open
+                && let Some(record) = expected.record(id)
+                && let Some(spec) = record.draft.as_ref()
+            {
+                self.page = Page::Simulate(Box::new(Lab::new(record, spec, Change::Publish(id))));
+                self.notice = None;
+            }
         } else {
             self.notice = Some(("规则变更未保存，请核对目录后重试", WARN));
         }

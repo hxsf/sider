@@ -2,21 +2,14 @@
 //! workers own the shared clipboard adapter. Neither layer can mint a paste ticket.
 use std::sync::Arc;
 
+mod key;
+pub use key::Key;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Binding {
     Panel,
     Direct,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Key {
-    V,
-    B,
-    K,
-    J,
-    H,
-    Y,
-} // Ctrl+Alt (macOS Control+Option) plus this letter
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Target {
@@ -33,6 +26,9 @@ pub struct Invocation {
 
 #[derive(Clone, Debug)]
 pub enum NativeEvent {
+    /// An existing registration intercepted the chord during local recording.
+    /// Never reinterpret a delayed recording as an action.
+    Recorded(Key),
     Panel(Invocation),
     Direct(Invocation),
     Changed,
@@ -153,6 +149,13 @@ pub trait Host: Sized + 'static {
     fn clipboard(&self) -> Arc<dyn Clipboard>;
     /// Register the new combination first. Conflicts must preserve old binding.
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault>;
+    /// Divert only this application's existing global registrations.
+    fn set_binding_capture(&mut self, _active: bool) {}
+    /// Recorder only. A registered hotkey may bypass the local CPUI key-up.
+    /// This is not proof of a destination or permission to send input.
+    fn binding_released(&self, _key: Key) -> bool {
+        self.released()
+    }
     fn tray_available(&self) -> bool;
     /// None = no consent, true = watching, false = paused.
     fn set_capture(&mut self, _active: Option<bool>) {}

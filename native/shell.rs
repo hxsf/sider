@@ -14,6 +14,9 @@ pub(crate) fn options(title: &str) -> Options {
         .locale(cpui::Locale::zh_cn())
         .size(1000, 460)
         .decorations(false)
+        // AppKit needs alpha all the way through the window and IOSurface.
+        // Keep the Windows surface opaque so DWM can round its outer frame.
+        .transparent(cfg!(target_os = "macos"))
         .resizable(false)
         .always_on_top(true)
         .theme(ui::theme())
@@ -47,6 +50,7 @@ struct Metrics {
     hidden_passes: u64,
     transitions: u64,
     before_session: u64,
+    startup_checked: bool,
     initial_tray: bool,
     initial_panel_key: bool,
 }
@@ -91,28 +95,7 @@ impl App for Shell {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if self.session.is_none() {
             match Session::start(app.waker(), self.instance.take()) {
-                Ok(s) => {
-                    if let Some(m) = &mut self.metrics {
-                        m.initial_tray = s.tray();
-                        m.initial_panel_key = s.panel_key.is_some();
-                        #[cfg(any(target_os = "macos", windows))]
-                        {
-                            // Cold start is timed by the caller. This marker
-                            // means registrations completed, not a visible frame.
-                            use std::io::Write;
-                            let mut out = std::io::stdout().lock();
-                            let _ = writeln!(
-                                out,
-                                "M0_READY tray={} panel_key={} recording_off={}",
-                                u8::from(m.initial_tray),
-                                u8::from(m.initial_panel_key),
-                                u8::from(s.recording == cliploom::session::Recording::Off)
-                            );
-                            let _ = out.flush();
-                        }
-                    }
-                    self.session = Some(s)
-                }
+                Ok(s) => self.session = Some(s),
                 Err(_) => {
                     eprintln!("Cliploom could not start its workers.");
                     app.quit();
@@ -123,6 +106,30 @@ impl App for Shell {
         let s = self.session.as_mut().unwrap();
         let pending = app.pending_panel_input(Window::MAIN);
         s.pump_with_pending_input(pending);
+        // A real profile decides its initial registration asynchronously.
+        // Keep the original counter format and never time a later recovery.
+        if let Some(m) = &mut self.metrics
+            && !m.startup_checked
+            && !s.library_loading()
+            && !s.quit
+        {
+            m.startup_checked = true;
+            m.initial_tray = s.tray();
+            m.initial_panel_key = s.panel_key.is_some();
+            #[cfg(any(target_os = "macos", windows))]
+            if !s.library_blocked() {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(
+                    out,
+                    "M0_READY tray={} panel_key={} recording_off={}",
+                    u8::from(m.initial_tray),
+                    u8::from(m.initial_panel_key),
+                    u8::from(s.recording == cliploom::session::Recording::Off)
+                );
+                let _ = out.flush();
+            }
+        }
         if app.reopened() && !s.quit {
             s.native_event(cliploom::platform::NativeEvent::Show)
         }
@@ -202,6 +209,47 @@ impl App for Shell {
             false
         } else {
             true
+        }
+    }
+}
+
+// The bin's test-only Desktop is an in-memory fixture. Exercise the real
+// root panels with the same alpha mode as the AppKit presenter.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn panel_frames_clear_each_outer_corner_at_both_backing_scales() {
+    use cliploom::session::Recording;
+    use cpui::{Context, Offscreen, Waker};
+
+    cpui::enable_input_isolation();
+    let options = options("Synthetic panel");
+    assert!(options.transparent && !options.decorations);
+    for scale in [1., 2.] {
+        let mut shell = Shell::new(None, false);
+        shell.session = Some(Session::start(Waker::new(|| {}), None).unwrap());
+        let mut ctx = Context::new(ui::theme());
+        ctx.set_locale(cpui::Locale::zh_cn());
+        for (w, h) in [(940., 520.), (1920., 324.), (920., 584.)] {
+            let mut surface = Offscreen::new_transparent(w, h, scale).unwrap();
+            assert!(ctx.frame(&mut surface, &mut shell).drawn);
+            let image = surface.snapshot();
+            let width = image.width as usize;
+            let height = image.height as usize;
+            let alpha = |x: usize, y: usize| image.pixels[y * width + x] >> 24;
+            let corners = |d: usize| {
+                let (r, b) = (width - 1 - d, height - 1 - d);
+                [alpha(d, d), alpha(r, d), alpha(r, b), alpha(d, b)]
+            };
+            assert_eq!(corners(0), [0; 4]);
+            assert_eq!(corners(3 * scale as usize), [0; 4]);
+            assert_eq!(corners(9 * scale as usize), [255; 4]);
+            assert_eq!(alpha(width / 2, height / 2), 255);
+            let s = shell.session.as_mut().unwrap();
+            if s.recording == Recording::Off {
+                s.set_recording(Recording::On);
+            } else {
+                s.show_settings();
+            }
         }
     }
 }

@@ -3,12 +3,21 @@
 use super::{cards::prefix, *};
 use cliploom::transform::{Action, MAX_STEPS, Preview};
 
+mod desktop;
+mod document;
+mod menu;
+
 enum Edit {
     Add(Action),
     Keep(usize, bool),
     Undo,
     Reset,
     Bypass(bool),
+    Back,
+    Template,
+    Compose,
+    SaveCopy,
+    Rule,
 }
 
 impl Panel {
@@ -79,8 +88,8 @@ impl Panel {
                 .disabled(stamp.is_none() || s.busy() || s.searching());
             if w <= 745. {
                 b.small()
-            } else if w >= 900. {
-                b.icon(I::Layers)
+            } else if w >= 1100. {
+                b.w(116)
             } else {
                 b
             }
@@ -116,6 +125,57 @@ impl Panel {
         ime: bool,
         bypass: bool,
     ) {
+        if w >= 880. && ui.window_size().1 >= 400. {
+            self.desktop_actions(ui, s, w, ime, bypass);
+        } else {
+            let short = ui.window_size().1 < 352.;
+            ui.column()
+                .fill()
+                .p(if short {
+                    10
+                } else if w >= 850. {
+                    18
+                } else {
+                    12
+                })
+                .gap(if short { 8 } else { 12 })
+                .children(|ui| self.compact_actions(ui, s, w, ime, bypass));
+        }
+    }
+
+    fn apply_edit(&mut self, ui: &mut Ui<'_>, s: &mut State, change: Edit) {
+        self.presented_action = None;
+        match change {
+            Edit::Add(step) => s.apply_step(step),
+            Edit::Keep(index, keep) => s.set_link_keep(index, keep),
+            Edit::Undo => s.undo_step(),
+            Edit::Reset => s.reset_steps(),
+            Edit::Bypass(skip) => s.set_bypass(skip),
+            Edit::Back => self.escape(ui, s),
+            Edit::Template => self.open_fill(ui, s),
+            Edit::Compose => self.begin_compose(ui, s, true),
+            Edit::SaveCopy => {
+                if let Some(key) = s.selected.ready()
+                    && let Err(error) = s.save_copy(key)
+                {
+                    s.message = Some(error.message());
+                }
+            }
+            Edit::Rule => match s.manual_rule() {
+                Ok(spec) => {
+                    s.show_settings();
+                    self.open_rules(ui, s, Some(spec));
+                }
+                Err(error) => s.message = Some(error),
+            },
+        }
+        self.editing = false;
+        ui.clear_focus();
+        ui.request_repaint();
+        s.wake();
+    }
+
+    fn compact_actions(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool, bypass: bool) {
         self.title(
             ui,
             s,
@@ -134,7 +194,8 @@ impl Panel {
             return;
         };
         let editable = !p.frozen && !s.busy() && s.selected.ready() == Some(p.view);
-        let mut edit = (editable && bypass && p.has_steps()).then_some(Edit::Bypass(!p.bypass));
+        let mut edit = None;
+        let mut typing = self.editing || ime;
         let input = &row.data.text;
         let source = if row.protected {
             "受保护文本"
@@ -146,7 +207,7 @@ impl Panel {
             "历史副本"
         };
         let narrow = w < 640.;
-        let compare = w >= 900. && p.has_steps() && !p.bypass;
+        let compare = p.has_steps() && !p.bypass;
         let short = ui.window_size().1 < 352.;
         let result = p.result.as_ref().map_or("", |d| d.text.as_str());
         let label = if !p.has_steps() {
@@ -167,14 +228,20 @@ impl Panel {
 
         // Leave scrolling attached to the list when an individual parameter
         // changes. Each control still belongs to exactly one displayed reply.
-        let controls = |ui: &mut Ui<'_>, edit: &mut Option<Edit>| {
+        let controls = |ui: &mut Ui<'_>, query: &str, edit: &mut Option<Edit>| {
             ui.key((p.request, p.pending), |ui| {
-                parameters(ui, p, editable, edit);
+                if query.trim().is_empty() {
+                    parameters(ui, p, editable, edit);
+                }
                 if narrow && p.has_steps() {
                     body(ui, label, result, true);
                     line(ui);
                 }
-                tools(ui, p, editable, short, edit)
+                if query.trim().is_empty() {
+                    tools(ui, p, editable, short, edit)
+                } else {
+                    menu::draw_filtered(ui, p, query, editable, edit);
+                }
             });
         };
         if narrow {
@@ -186,10 +253,11 @@ impl Panel {
                     .bg(WHITE)
                     .rounded(12)
                     .border(1, STROKE)
-                    .p(10)
-                    .gap(8)
+                    .px(8)
+                    .py(5)
+                    .gap(3)
                     .children(|ui| {
-                        controls(ui, &mut edit);
+                        controls(ui, "", &mut edit);
                         if !p.has_steps() {
                             line(ui);
                             body(ui, source, input, false);
@@ -206,50 +274,61 @@ impl Panel {
             };
             let tools_width = if w >= 900. { 266. } else { 230. };
             let content = w - outer - tools_width - 12.;
-            let pane_width = if compare {
-                ((content - 10.) / 2.).floor()
-            } else {
-                content
-            };
             ui.row().fill().gap(12).children(|ui| {
-                ui.key(("choices", p.steps.len(), p.bypass), |ui| {
-                    ui.scroll()
-                        .w(tools_width)
-                        .h_fill()
-                        .bg(WHITE)
-                        .rounded(12)
-                        .border(1, STROKE)
-                        .p(if short { 8 } else { 12 })
-                        .gap(if short { 5 } else { 8 })
-                        .children(|ui| controls(ui, &mut edit));
+                ui.column().w(tools_width).h_fill().gap(5).children(|ui| {
+                    let q = ui
+                        .text_input(&mut self.action_query)
+                        .icon(I::Search)
+                        .aria_label("搜索动作")
+                        .placeholder("搜索动作")
+                        .clearable()
+                        .w_fill()
+                        .small()
+                        .max_length(80)
+                        .disabled(s.busy())
+                        .response();
+                    self.editing = q.focused();
+                    typing |= self.editing || q.changed() || q.submitted();
+                    if !ime && !s.busy() && ui.shortcut_pressed(Shortcut::command('f')) {
+                        ui.focus(&q);
+                        typing = true;
+                    }
+                    let mut skin = ui.theme();
+                    skin.control_height_sm = 26.;
+                    skin.font_size_sm = 12.;
+                    ui.with_theme(skin, |ui| {
+                        ui.key(
+                            ("choices", p.steps.len(), p.bypass, &self.action_query),
+                            |ui| {
+                                ui.scroll()
+                                    .fill()
+                                    .px(3)
+                                    .gap(4)
+                                    .children(|ui| controls(ui, &self.action_query, &mut edit));
+                            },
+                        );
+                    });
                 });
                 ui.column().w(content).h_fill().gap(8).children(|ui| {
                     toolbar(ui, p, editable, false, &mut edit);
                     status(ui, p);
-                    ui.row().fill().gap(10).children(|ui| {
+                    ui.column().fill().gap(6).children(|ui| {
                         if compare {
-                            pane(ui, source, input, false, pane_width);
+                            pane(ui, source, input, false);
                         }
                         ui.key(p.request, |ui| {
-                            pane(ui, label, result, p.has_steps() && !p.bypass, pane_width)
+                            pane(ui, label, result, p.has_steps() && !p.bypass)
                         });
                     });
                 });
             });
         }
+        if editable && bypass && !typing && p.has_steps() {
+            edit = Some(Edit::Bypass(!p.bypass));
+        }
         if let Some(change) = edit {
             // Do not also process a copy, paste or bare Enter in this pass.
-            self.presented_action = None;
-            match change {
-                Edit::Add(step) => s.apply_step(step),
-                Edit::Keep(index, keep) => s.set_link_keep(index, keep),
-                Edit::Undo => s.undo_step(),
-                Edit::Reset => s.reset_steps(),
-                Edit::Bypass(skip) => s.set_bypass(skip),
-            }
-            ui.clear_focus();
-            ui.request_repaint();
-            s.wake();
+            self.apply_edit(ui, s, change);
             return;
         }
         let message = s.message.unwrap_or(if s.demo {
@@ -266,20 +345,19 @@ impl Panel {
             "仅输出纯文本 · 历史内容保持不变"
         });
         let presented = (editable && p.ready()).then_some(p.view);
-        self.preview_footer(ui, s, w, ime, message);
+        self.preview_footer(ui, s, w, typing, message);
         self.presented_action = presented;
     }
 }
 
-fn pane(ui: &mut Ui<'_>, label: &str, text: &str, active: bool, width: f32) {
+fn pane(ui: &mut Ui<'_>, label: &str, text: &str, active: bool) {
     ui.scroll()
-        .w(width)
-        .h_fill()
-        .rounded(12)
-        .p(12)
-        .gap(9)
-        .bg(WHITE)
-        .border(1, if active { TEAL } else { STROKE })
+        .fill()
+        .rounded(10)
+        .px(10)
+        .py(6)
+        .gap(3)
+        .bg(if active { PALE } else { WASH })
         .children(|ui| body(ui, label, text, active));
 }
 
@@ -288,6 +366,7 @@ fn body(ui: &mut Ui<'_>, label: &str, text: &str, active: bool) {
     ui.row().w_fill().items_center().gap(8).children(|ui| {
         ui.text(label)
             .font_semibold()
+            .text_size(13)
             .text_color(if active { TEAL } else { MUTED });
         ui.spacer();
         hint(ui, format!("{} 字节", text.len()));
@@ -298,7 +377,12 @@ fn body(ui: &mut Ui<'_>, label: &str, text: &str, active: bool) {
             .text_size(13)
             .text_color(WARN);
     }
-    ui.text(shown).mono().text_size(15).line_height(22).w_fill();
+    ui.text(shown)
+        .mono()
+        .text_size(13)
+        .line_height(18)
+        .text_color(if active { TEAL } else { INK })
+        .w_fill();
 }
 
 fn status(ui: &mut Ui<'_>, p: &Preview) {
@@ -308,6 +392,13 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
         ("已跳过处理，恢复后可继续添加动作", WARN)
     } else if p.pending {
         ("正在生成预览…", MUTED)
+    } else if !p.params.is_empty() && p.steps.as_slice() == [Action::CleanLink] && !p.automatic {
+        let removed = p.params.iter().filter(|v| !v.keep).count();
+        ui.text(format!("移除 {removed} 个跟踪参数 · 勾选可保留"))
+            .text_size(13)
+            .text_color(TEAL)
+            .w_fill();
+        return;
     } else if let Some(note) = &p.notice {
         (note.as_str(), TEAL)
     } else {
@@ -408,7 +499,6 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
 fn parameters(ui: &mut Ui<'_>, p: &Preview, editable: bool, edit: &mut Option<Edit>) {
     let enabled = editable && p.ready() && !p.bypass;
     if p.steps.last() == Some(&Action::CleanLink) && !p.params.is_empty() {
-        ui.text("勾选要保留的参数").font_semibold().text_color(TEAL);
         for param in &p.params {
             let mut keep = param.keep;
             let text = format!("{} · {}={}", param.index + 1, param.name, param.value);

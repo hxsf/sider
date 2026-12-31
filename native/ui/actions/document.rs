@@ -1,0 +1,343 @@
+//! The comparison only renders authorized preview bytes. Link annotations
+//! refer to individual occurrences and must reproduce the reviewed result.
+use super::*;
+
+const RESULT: Color = Color::hex(0xeaf7f2);
+const CODE: Color = Color::hex(0xeff4f8);
+const ACTIVE: Color = Color::hex(0x153c38);
+const LIMIT: usize = 16 * 1024;
+
+pub(super) fn draw(
+    ui: &mut Ui<'_>,
+    p: &Preview,
+    input: &str,
+    editable: bool,
+    tall: bool,
+    edit: &mut Option<Edit>,
+) {
+    let last = p.steps.last().copied();
+    let json = matches!(last, Some(Action::PrettyJson | Action::CompactJson));
+    let title = if p.frozen {
+        "仅复制当前结果"
+    } else if p.automatic && !p.bypass {
+        "将要粘贴的内容"
+    } else if p.bypass {
+        "本次跳过处理"
+    } else {
+        last.map_or("选择动作", Action::title)
+    };
+    ui.row()
+        .h(35)
+        .w_fill()
+        .items_center()
+        .gap(16)
+        .children(|ui| {
+            ui.text(title)
+                .text_size(if tall { 23 } else { 20 })
+                .font_bold();
+            ui.spacer();
+            chip(
+                ui,
+                if p.automatic {
+                    "纯文本输出"
+                } else {
+                    "本地处理"
+                },
+                TEAL,
+                PALE,
+            );
+            if p.has_steps() {
+                let action = if p.bypass {
+                    "恢复处理"
+                } else {
+                    "跳过处理"
+                };
+                if ui.key(("bypass", p.request, p.pending), |ui| {
+                    ui.button(action)
+                        .aria_label(action)
+                        .tooltip(format!("{action}  Shift+Enter"))
+                        .small()
+                        .ghost()
+                        .disabled(!editable)
+                        .clicked()
+                }) {
+                    *edit = Some(Edit::Bypass(!p.bypass));
+                }
+            }
+        });
+    if !p.automatic && !json && p.has_steps() {
+        ui.row()
+            .w_fill()
+            .h(34)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let mut skin = ui.theme();
+                skin.accent = ACTIVE;
+                skin.font_size_sm = 14.;
+                ui.with_theme(skin, |ui| {
+                    for (label, original) in [("原文", true), ("处理结果", false)] {
+                        let on = p.bypass == original;
+                        let b = ui
+                            .button(label)
+                            .aria_label(if original {
+                                "查看原文"
+                            } else {
+                                "查看处理结果"
+                            })
+                            .w(100)
+                            .small()
+                            .disabled(!editable);
+                        if (if on { b.primary() } else { b.ghost() }).clicked() && !on {
+                            *edit = Some(Edit::Bypass(original));
+                        }
+                    }
+                });
+                ui.spacer();
+                hint(ui, "纯文本输出");
+            });
+    }
+    if p.error.is_some() || p.pending || p.bypass {
+        status(ui, p);
+    }
+    ui.key(("comparison", p.steps.len(), p.bypass), |ui| {
+        ui.scroll()
+            .fill()
+            .gap(if tall { 12 } else { 7 })
+            .children(|ui| {
+                let result = p.result.as_ref().map(|d| d.text.as_str());
+                let auto = p.automatic && !p.matched.is_empty() && !p.bypass;
+                let mut exact_removals = false;
+                if let Some(automatic) = &p.automatic_result {
+                    caption(ui, "规则处理结果");
+                    block(ui, &automatic.text, WASH, tall, None);
+                } else if !auto || p.bypass {
+                    let original_link = p.steps.as_slice() == [Action::CleanLink] && !p.automatic;
+                    caption(ui, if original_link { "原链接" } else { "原文" });
+                    let marks = original_link.then(|| deleted(input, result?, p)).flatten();
+                    exact_removals = marks.is_some();
+                    block(ui, input, if json { CODE } else { WASH }, tall, marks);
+                }
+                if p.has_steps()
+                    && !p.bypass
+                    && let Some(value) = result
+                {
+                    let label = if p.error.is_some() {
+                        if value.is_empty() {
+                            "结果为空"
+                        } else {
+                            "上一步内容"
+                        }
+                    } else if auto && !p.steps.is_empty() {
+                        "手动追加结果"
+                    } else if last == Some(Action::CleanLink) {
+                        "处理结果 · 纯文本"
+                    } else {
+                        "处理结果"
+                    };
+                    caption(ui, label);
+                    block(ui, value, if p.ready() { RESULT } else { WASH }, tall, None);
+                }
+                if !p.pending && p.error.is_none() && !p.bypass {
+                    let link_note = (!p.params.is_empty()
+                        && p.steps.as_slice() == [Action::CleanLink]
+                        && !p.automatic)
+                        .then(|| {
+                            let removed = p.params.iter().filter(|v| !v.keep).count();
+                            if removed == 0 {
+                                "已保留全部跟踪参数".into()
+                            } else if exact_removals {
+                                format!("已移除 {removed} 个跟踪参数，其余参数和页面锚点保留。")
+                            } else {
+                                format!("已移除 {removed} 个跟踪参数，请核对处理结果。")
+                            }
+                        });
+                    if let Some(note) = link_note.as_ref().or(p.notice.as_ref()) {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            glyph(ui, I::Check, 17., TEAL);
+                            ui.text(note).w_fill().text_size(14).text_color(MUTED);
+                        });
+                    }
+                    if auto {
+                        ui.column()
+                            .w_fill()
+                            .rounded(10)
+                            .p(13)
+                            .gap(7)
+                            .bg(RESULT)
+                            .children(|ui| {
+                                ui.text(if p.steps.is_empty() {
+                                    "自动步骤只运行一次"
+                                } else {
+                                    "仅手动步骤可生成新规则"
+                                })
+                                .font_semibold()
+                                .text_color(TEAL);
+                                ui.text(if p.steps.is_empty() {
+                                    "可在上一步的结果上继续处理，也可以跳过本次转换。"
+                                } else {
+                                    "保存草稿时保留手动配置，不保存本次填写值。"
+                                })
+                                .w_fill()
+                                .text_size(13);
+                            });
+                    }
+                    if !p.params.is_empty() && last == Some(Action::CleanLink) {
+                        ui.key((p.request, p.view.revision), |ui| {
+                            for pair in p.params.chunks(2) {
+                                ui.row().w_fill().gap(16).items_center().children(|ui| {
+                                    for param in pair {
+                                        ui.column().w_fill().children(|ui| {
+                                            let full = format!(
+                                                "{} · {}={}",
+                                                param.index + 1,
+                                                param.name,
+                                                param.value
+                                            );
+                                            let mut text = full
+                                                .chars()
+                                                .take(if pair.len() == 1 { 48 } else { 23 })
+                                                .collect::<String>();
+                                            if text.len() != full.len() {
+                                                text.push('…');
+                                            }
+                                            let mut keep = param.keep;
+                                            if ui
+                                                .checkbox(&mut keep, format!("保留 {text}"))
+                                                .aria_label(format!("保留参数 {full}"))
+                                                .tooltip(prefix(&full, 160))
+                                                .disabled(!editable || !p.ready())
+                                                .changed()
+                                            {
+                                                *edit = Some(Edit::Keep(param.index, keep));
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+            });
+    });
+}
+
+fn caption(ui: &mut Ui<'_>, text: &str) {
+    ui.text(text).font_medium().text_color(MUTED).text_size(14);
+}
+
+fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(&str, bool)>>) {
+    let color = if bg == RESULT { TEAL } else { INK };
+    let shown = prefix(text, LIMIT);
+    ui.column()
+        .w_fill()
+        .px(16)
+        .py(if tall { 17 } else { 11 })
+        .rounded(10)
+        .bg(bg)
+        .children(|ui| {
+            if let Some(chunks) = marks {
+                ui.rich_text::<()>(|t| {
+                    for (part, gone) in chunks {
+                        let run = t.text(part).mono();
+                        if gone {
+                            run.bg(Color::hex(0xffdfcd))
+                                .text_color(Color::hex(0x943a24))
+                                .line_through();
+                        }
+                    }
+                })
+                .w_fill()
+                .line_height(22)
+                .text_size(if tall { 16 } else { 14 });
+            } else if bg == CODE && shown.len() <= 4096 && shown.lines().count() <= 48 {
+                for (i, row) in shown.split('\n').enumerate() {
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        ui.text(i + 1)
+                            .mono()
+                            .w(26)
+                            .line_height(23)
+                            .text_size(14)
+                            .text_color(MUTED);
+                        ui.rich_text::<()>(|t| {
+                            if let Some((key, value)) = row.split_once(':') {
+                                t.text(key).mono().text_color(TEAL);
+                                t.text(":").mono().text_color(MUTED);
+                                t.text(value).mono().text_color(
+                                    if value.trim_start().starts_with('"') {
+                                        TEAL
+                                    } else {
+                                        Color::hex(0x6753a2)
+                                    },
+                                );
+                            } else {
+                                t.text(row).mono().text_color(MUTED);
+                            }
+                        })
+                        .w_fill()
+                        .text_size(if tall { 16 } else { 14 })
+                        .line_height(23);
+                    });
+                }
+            } else {
+                ui.text(shown)
+                    .mono()
+                    .text_size(if tall { 16 } else { 14 })
+                    .line_height(23)
+                    .text_color(color)
+                    .w_fill();
+            }
+            if shown.len() != text.len() {
+                ui.text("仅预览前 16 KiB · 操作使用全文")
+                    .text_size(13)
+                    .text_color(WARN)
+                    .w_fill();
+            }
+        });
+}
+
+// Do not infer edits from similar-looking URL substrings or another step.
+// Every unmarked byte, including all delimiters, must match the actual output.
+fn deleted<'a>(input: &'a str, result: &str, p: &Preview) -> Option<Vec<(&'a str, bool)>> {
+    if p.params.is_empty() || input.len() > LIMIT || !p.ready() || input == result {
+        return None;
+    }
+    let (base, query) = input.split_once('?')?;
+    let fragment = query.find('#').unwrap_or(query.len());
+    let (query, fragment) = query.split_at(fragment);
+    let mut chunks = vec![(base, false)];
+    let count = query.split('&').count();
+    let removed = p.params.iter().filter(|v| !v.keep).count();
+    let mut first = true;
+    let mut params = p.params.iter().peekable();
+    for (i, field) in query.split('&').enumerate() {
+        let gone = if params.peek().is_some_and(|p| p.index == i) {
+            let param = params.next()?;
+            let (name, value) = field.split_once('=').unwrap_or((field, ""));
+            if name != param.name || value != param.value {
+                return None;
+            }
+            !param.keep
+        } else {
+            false
+        };
+        if i == 0 {
+            chunks.push(("?", removed == count));
+        } else {
+            chunks.push(("&", gone || first));
+        }
+        chunks.push((field, gone));
+        first &= gone;
+    }
+    chunks.push((fragment, false));
+    if params.next().is_some() {
+        return None;
+    }
+    let mut rest = result;
+    for (part, gone) in &chunks {
+        if !gone {
+            rest = rest.strip_prefix(*part)?;
+        }
+    }
+    rest.is_empty().then_some(chunks)
+}

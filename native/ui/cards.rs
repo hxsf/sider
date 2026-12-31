@@ -1,3 +1,5 @@
+mod read;
+mod toolbar;
 use super::library::Page;
 use super::*;
 use cliploom::{model::Entry, platform::Origin};
@@ -9,8 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // select. A clipboard ticket requires a separate explicit gesture.
 #[derive(Default)]
 pub(super) struct Digits {
-    shown: Option<(u64, usize, [u64; 7])>,
-    held: u8,
+    shown: Option<(u64, usize, [u64; 9])>,
+    held: u16,
     press: Option<usize>,
     mixed: bool,
 }
@@ -20,10 +22,10 @@ impl Digits {
         let input = ui.input();
         let mut seen = 0;
         for shortcut in &input.shortcuts {
-            if let KeyCode::Char(c @ '1'..='7') = shortcut.key
+            if let KeyCode::Char(c @ '1'..='9') = shortcut.key
                 && (shortcut.mods.cmd || shortcut.mods.ctrl)
             {
-                seen |= 1u8 << (c as u8 - b'1');
+                seen |= 1u16 << (c as u8 - b'1');
             }
         }
         let eligible = cards && ui.window_focused() && !input.cancel;
@@ -84,8 +86,9 @@ impl Digits {
             return None;
         }
         let page = &s.matching()[first..(first + columns).min(s.matching().len())];
-        let mut ids = [0; 7];
-        ids[..page.len()].copy_from_slice(page);
+        let mut ids = [0; 9];
+        let indexed = &page[..page.len().min(ids.len())];
+        ids[..indexed.len()].copy_from_slice(indexed);
         self.shown = Some((s.scope, first, ids));
         let slot = slot?;
         let key = digit(slot);
@@ -100,10 +103,66 @@ fn digit(slot: usize) -> Shortcut {
     Shortcut::command(char::from(b'1' + slot as u8))
 }
 
+/// U01 scrolls in complete card positions, keeping digit labels attached to
+/// visible records. Accumulate precise trackpad motion only within a gesture.
+#[derive(Default)]
+pub(super) struct DeckScroll {
+    delta: f32,
+    last: Option<std::time::Instant>,
+}
+
+impl DeckScroll {
+    fn steps(&mut self, ui: &Ui<'_>, over_cards: bool) -> isize {
+        let input = ui.input();
+        if !over_cards
+            || input.down
+            || input.released
+            || input.command
+            || input.cancel
+            || input.pinch.is_some()
+            || !input.keys.is_empty()
+            || !input.shortcuts.is_empty()
+            || !input.text.is_empty()
+        {
+            *self = Self::default();
+            return 0;
+        }
+        let distance = if input.scroll_x.abs() >= input.scroll.abs() {
+            input.scroll_x
+        } else {
+            input.scroll
+        };
+        if distance == 0. || !distance.is_finite() {
+            return 0;
+        }
+        if input.scroll_notches {
+            *self = Self::default();
+            return distance.signum() as isize;
+        }
+        if input.scroll_began
+            || self
+                .last
+                .is_none_or(|v| v.elapsed() > Duration::from_millis(250))
+            || distance.signum() != self.delta.signum()
+        {
+            self.delta = 0.;
+        }
+        self.last = Some(std::time::Instant::now());
+        self.delta += distance;
+        const STEP: f32 = 84.;
+        let steps = (self.delta / STEP).trunc() as isize;
+        self.delta %= STEP;
+        steps.clamp(-4, 4)
+    }
+}
+
 impl Panel {
     pub(super) fn deck(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         let compact = w < 850.;
-        let search_w = if w < 410. {
+        let desktop = w >= 1000.;
+        let search_w = if desktop {
+            (w * 0.2265).round().min(360.)
+        } else if w < 410. {
             116.
         } else {
             (w * 0.22).clamp(135., 260.)
@@ -114,8 +173,10 @@ impl Panel {
         let original = s.screen;
         ui.row()
             .w_fill()
-            .h(40)
-            .gap(if w < 410. {
+            .h(if desktop { 38 } else { 40 })
+            .gap(if desktop {
+                8
+            } else if w < 410. {
                 3
             } else if compact {
                 6
@@ -124,7 +185,7 @@ impl Panel {
             })
             .items_center()
             .children(|ui| {
-                if w >= 960. || s.demo && w > 680. {
+                if !desktop && s.demo && w > 680. {
                     ui.image(logo()).size(34, 34);
                 }
                 let busy = s.busy();
@@ -196,6 +257,13 @@ impl Panel {
                         in_search = true;
                         self.first = 0;
                     }
+                }
+                if desktop {
+                    let (changed, focused) = self.desktop_tabs(ui, s, w);
+                    filtered = changed;
+                    in_search |= focused;
+                    self.editing |= focused;
+                    return;
                 }
                 if s.demo {
                     if w > 715. {
@@ -379,7 +447,12 @@ impl Panel {
         {
             return;
         }
-        let margin = if ui.window_size().1 < 352. {
+        if desktop {
+            ui.row().h(16);
+        }
+        let margin = if desktop {
+            42.
+        } else if ui.window_size().1 < 352. {
             22.
         } else if compact {
             26.
@@ -387,11 +460,11 @@ impl Panel {
             38.
         };
         let usable = w - margin;
-        let columns = ((usable + 12.) / 242.)
+        let columns = ((usable + 12.) / 246.)
             .round()
-            .clamp(1., 7.)
+            .max(1.)
             .min(((usable + 12.) / 196.).floor().max(1.)) as usize;
-        let cw = ((usable + 12.) / columns as f32 - 12.).floor();
+        let cw = (usable + 12.) / columns as f32 - 12.;
         let count = s.matching().len();
         let mut status = s
             .selected
@@ -420,6 +493,7 @@ impl Panel {
             ui.clear_focus();
             self.editing = false;
         }
+        let mut over_cards = false;
         if count == 0 {
             self.empty(ui, s, n)
         } else {
@@ -427,7 +501,7 @@ impl Panel {
             let mut starred = None;
             let star = (!s.demo && s.is_saved() && !s.library_blocked())
                 .then_some(!s.busy() && !s.is_saving());
-            ui.row().fill().gap(12).children(|ui| {
+            let ((), strip) = ui.row().fill().gap(12).children_with_response(|ui| {
                 for i in self.first..count.min(self.first + columns) {
                     let id = s.matching()[i];
                     if let Some(row) = s.row(id).cloned() {
@@ -462,6 +536,9 @@ impl Panel {
                     }
                 }
             });
+            over_cards = ui
+                .pointer()
+                .is_some_and(|(x, y)| strip.rect().contains(x, y));
             if let Some(id) = starred {
                 s.toggle_favorite(id);
                 ui.clear_focus();
@@ -472,6 +549,9 @@ impl Panel {
                 self.editing = false;
                 s.select(id);
             }
+        }
+        if desktop {
+            ui.row().h(11);
         }
         // On small panels reserve a separate line for navigation and receipts.
         // A one-column panel must still let a pointer reach older cards.
@@ -497,35 +577,58 @@ impl Panel {
         let enabled = s.selected.ready().is_some() && !s.busy();
         ui.row()
             .w_fill()
-            .h(40)
-            .gap(if compact { 6 } else { 10 })
+            .h(if desktop { 37 } else { 40 })
+            .gap(if desktop && w >= 1160. {
+                16
+            } else if compact {
+                6
+            } else {
+                10
+            })
             .items_center()
             .children(|ui| {
                 if stacked {
                     ui.spacer()
                 } else {
                     self.navigation(ui, s, w, status, count);
-                    if count > 0 {
+                    if desktop && count > 0 {
+                        keyboard &= !self.shelf_menu(ui, s);
+                        if s.editing_copy() || !s.visible || self.library.is_some() || s.busy() {
+                            return;
+                        }
+                    } else if count > 0 {
                         self.entry_actions(ui, s, w);
                     }
                 }
                 if count > 0 && self.library.is_none() {
                     if !stacked {
-                        keyboard &= self.action_entry(ui, s, w);
+                        if !desktop {
+                            keyboard &= self.action_entry(ui, s, w);
+                        }
                         if s.screen != original {
                             return;
                         }
                     }
                     let preview = ui
                         .button(if w >= 900. { "预览  Space" } else { "预览" })
-                        .icon(I::Eye)
                         .outline()
-                        .disabled(!enabled)
-                        .response();
+                        .disabled(!enabled);
+                    let preview = if desktop {
+                        preview.w(117)
+                    } else {
+                        preview.icon(I::Eye)
+                    }
+                    .response();
                     keyboard &= !preview.focused();
                     if preview.clicked() {
                         s.open_preview();
                         return;
+                    }
+                    if desktop {
+                        keyboard &= self.action_entry(ui, s, w);
+                        if s.screen != original {
+                            return;
+                        }
                     }
                     self.actions(ui, s, enabled, w)
                 }
@@ -538,7 +641,26 @@ impl Panel {
         {
             return;
         }
-        if keyboard {
+        let by = self.scroll.steps(
+            ui,
+            over_cards && keyboard && !s.searching() && count > columns,
+        );
+        if by != 0 {
+            let first = self.first.saturating_add_signed(by).min(count - columns);
+            if first != self.first {
+                self.first = first;
+                // Preserve the selection while visible. A refresh deliberately
+                // leaves no selection; scrolling cannot re-arm that result.
+                if let Some(old) = status {
+                    let keep = old.clamp(first, first + columns - 1);
+                    if keep != old {
+                        s.select(s.matching()[keep]);
+                    }
+                }
+                self.digits.shown = None;
+                ui.request_repaint();
+            }
+        } else if keyboard {
             if ui.key_pressed(Key::Left) {
                 s.move_selection(-1)
             } else if ui.key_pressed(Key::Right) {
@@ -566,7 +688,11 @@ impl Panel {
         status: Option<usize>,
         count: usize,
     ) {
-        if count > 1 || (count == 1 && w > 745.) {
+        let desktop = w >= 1000.;
+        let many = count > ((w - 30.) / 246.).round() as usize;
+        if (!desktop && (count > 1 || count == 1 && w > 745.))
+            || desktop && (many || count > 0 && status.is_none())
+        {
             if ui
                 .button("上一条")
                 .aria_label("上一条")
@@ -706,11 +832,63 @@ impl Panel {
                 ui.request_repaint();
             }
         }
-        ui.text(msg)
-            .w_fill()
-            .truncate()
-            .text_size(13)
-            .text_color(color);
+        let normal = s.message.is_none()
+            && s.rule_note().is_none()
+            && s.library_note().is_none()
+            && s.capture_issue.is_none()
+            && !s.demo
+            && s.recording == Recording::On
+            && s.selected.ready().is_some()
+            && s.anchor_ready();
+        if desktop
+            && normal
+            && s.target_available()
+            && let Some(app) = s.target_name()
+        {
+            ui.row().gap(9).w_fill().items_center().children(|ui| {
+                ui.text("粘贴到").text_size(14).text_color(MUTED);
+                let name = display_name(app, if w < 1200. { 8 } else { 18 });
+                monogram(ui, &name, Color::hex(0x6e609f));
+                ui.text(name).truncate().font_bold().text_size(16);
+                if w >= 1210. {
+                    ui.row().w(12);
+                    ui.text("纯文本").text_size(14).text_color(MUTED);
+                }
+            });
+        } else {
+            ui.text(msg)
+                .w_fill()
+                .truncate()
+                .text_size(if desktop { 14 } else { 13 })
+                .text_color(color);
+        }
+        if desktop && count == 0 && !s.demo && !s.library_blocked() {
+            ui.row().gap(2).items_center().children(|ui| {
+                if !s.is_saved()
+                    && s.library_available()
+                    && ui
+                        .button("在本机保留历史")
+                        .small()
+                        .ghost()
+                        .icon(I::Database)
+                        .icon_only()
+                        .aria_label("在本机保留历史")
+                        .tooltip("在本机保留历史")
+                        .disabled(s.busy() || s.is_saving() || s.mask_reset_required())
+                        .clicked()
+                {
+                    self.open_library(ui, s, Page::Enable);
+                }
+                if s.new_items() == 0
+                    && (!s.anchor_ready() || count == 0 || s.capture_issue.is_some())
+                    && icon_btn(ui, I::Refresh, "刷新并重新选择")
+                {
+                    s.refresh();
+                    self.first = 0;
+                }
+                self.new_note(ui, s, 950.);
+            });
+        }
         if w < 520. && !s.demo && !s.library_blocked() {
             self.archive_button(ui, s, w);
             if s.in_archive() {
@@ -1078,8 +1256,22 @@ impl Panel {
                     }
                     return;
                 }
+                let desktop = w >= 1000. && s.screen == Screen::Cards && !s.in_archive();
+                let archive = s.in_archive() && s.screen == Screen::Cards && w >= 860.;
+                let plain_only = s.selected_row().is_some_and(|row| {
+                    row.protected || row.data.html.is_some() || !row.applied.is_empty()
+                });
+                let original = s.screen == Screen::Preview
+                    && !self.in_actions(s)
+                    && w >= 850.
+                    && ui.window_size().1 >= 440.;
+                let document = self.in_actions(s) && w >= 880. && ui.window_size().1 >= 400.;
                 let copy = ui
-                    .button(if processed && w >= 410. {
+                    .button(if archive {
+                        "仅复制"
+                    } else if (original || desktop) && !processed && !plain_only {
+                        "复制原文"
+                    } else if processed && w >= 410. {
                         "复制结果"
                     } else if w < 630. || (paste && w < 850.) {
                         "复制"
@@ -1098,16 +1290,30 @@ impl Panel {
                     } else {
                         "复制纯文本，不发送粘贴按键"
                     })
-                    .icon(I::Copy)
                     .disabled(!enabled || !s.anchor_ready());
-                if (if paste {
+                let copy = if original {
+                    copy.w(if w >= 950. { 147 } else { 120 })
+                } else if document {
+                    copy.w(140)
+                } else if desktop {
+                    copy.w(if paste { 117 } else { 178 })
+                } else if archive {
+                    copy.w(123)
+                } else {
+                    copy.icon(I::Copy)
+                };
+                if (if paste || archive {
                     copy.outline()
                 } else {
                     copy.primary()
                 })
                 .clicked()
                 {
-                    Self::submit(s, Intent::Copy)
+                    Self::submit(s, Intent::Copy);
+                    return;
+                }
+                if document && self.action_template_button(ui, s, enabled) {
+                    return;
                 }
                 if paste {
                     if review {
@@ -1135,13 +1341,31 @@ impl Panel {
                     } else {
                         7
                     };
-                    let target = display_name(app, max);
+                    let target = target_caption(app, max);
                     let verb = if processed && w >= 640. {
                         "粘贴结果到"
                     } else {
                         "粘贴到"
                     };
-                    let label = if w >= 850. {
+                    let label = if original {
+                        format!(
+                            "{} {}",
+                            if plain_only {
+                                "粘贴文本至"
+                            } else {
+                                "粘贴原文至"
+                            },
+                            target_caption(app, if w >= 950. { 8 } else { 5 })
+                        )
+                    } else if document {
+                        format!("粘贴至 {}", display_name(&application_label(app), 10))
+                    } else if desktop {
+                        if plain_only {
+                            "粘贴文本   Enter".to_owned()
+                        } else {
+                            "粘贴原文   Enter".to_owned()
+                        }
+                    } else if w >= 850. {
                         format!("{verb} {target}  Enter")
                     } else {
                         format!("{verb} {target}")
@@ -1157,7 +1381,13 @@ impl Panel {
                         .aria_label(&action)
                         .tooltip(action)
                         .disabled(!enabled || !s.anchor_ready());
-                    if (if w < 410. {
+                    if (if original {
+                        paste.w(if w >= 950. { 244 } else { 184 })
+                    } else if document {
+                        paste.w(228)
+                    } else if desktop {
+                        paste.w(if w >= 1200. { 260 } else { 174 })
+                    } else if w < 410. {
                         paste
                     } else {
                         paste.icon(I::Clipboard)
@@ -1360,6 +1590,10 @@ impl Panel {
                 }
                 self.actions(ui, s, enabled, w);
             });
+        self.preview_keys(ui, s, ime, enabled);
+    }
+
+    fn preview_keys(&mut self, ui: &mut Ui<'_>, s: &mut State, ime: bool, enabled: bool) {
         if s.screen == Screen::Preview && !s.busy() && ui.window_focused() && !ime {
             if ui.key_pressed(Key::Space) {
                 s.cards()
@@ -1510,7 +1744,7 @@ fn classify(text: &str) -> (Kind, I, &'static str, Color) {
         (Kind::Text, I::FileText, "文本", Color::hex(0x976227))
     }
 }
-fn display_name(name: &str, max: usize) -> String {
+pub(super) fn display_name(name: &str, max: usize) -> String {
     // Do not allow control or bidi override characters in an OS-supplied label.
     let mut printable = name.chars().filter(|c| {
         !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
@@ -1565,6 +1799,199 @@ pub(super) fn source(row: &Entry) -> String {
         Origin::Unknown => "来源未知".to_string(),
     }
 }
+/// Short, human-readable application labels. Matching and filtering always
+/// use the original name and its source evidence, not this presentation.
+pub(super) fn application_label(original: &str) -> String {
+    let raw = original.trim();
+    let short = match raw {
+        "com.apple.Terminal" => "终端",
+        "com.apple.Safari" => "Safari",
+        "com.apple.Notes" => "备忘录",
+        "com.apple.TextEdit" => "文本编辑",
+        "com.apple.Preview" => "预览",
+        "com.apple.finder" => "访达",
+        "com.apple.screencaptureui" | "com.apple.screenshot.launcher" => "截图",
+        "com.google.Chrome" | "chrome.exe" => "Chrome",
+        "com.microsoft.VSCode" | "Code.exe" => "VS Code",
+        "com.microsoft.Word" | "WINWORD.EXE" => "Word",
+        "com.microsoft.Excel" | "EXCEL.EXE" => "Excel",
+        "com.microsoft.edgemac" | "msedge.exe" => "Edge",
+        "com.tinyspeck.slackmacgap" => "Slack",
+        "md.obsidian" => "Obsidian",
+        "notepad.exe" | "Notepad.exe" => "记事本",
+        "explorer.exe" => "文件资源管理器",
+        "SnippingTool.exe" | "ScreenClippingHost.exe" => "截图",
+        _ => raw
+            .strip_suffix(".exe")
+            .or_else(|| raw.strip_suffix(".EXE"))
+            .unwrap_or_else(|| {
+                if raw.matches('.').count() >= 2 {
+                    raw.rsplit('.').next().unwrap_or(raw)
+                } else {
+                    raw
+                }
+            }),
+    };
+    display_name(short, 24)
+}
+
+// This label is measured in full-width glyphs. Short ASCII application
+// names can fit even on small panels; the tooltip keeps the precise target.
+fn target_caption(app: &str, max: usize) -> String {
+    let name = application_label(app);
+    if name.is_ascii()
+        && name.len() <= max.max(5) * 8 / 5
+        && !name.chars().all(|c| c.is_ascii_uppercase())
+    {
+        return name;
+    }
+    display_name(&name, max)
+}
+
+fn monogram(ui: &mut Ui<'_>, name: &str, tint: Color) {
+    let letter = match name {
+        "备忘录" => '记',
+        "截图" => '图',
+        "设计稿" => '色',
+        _ => name.chars().next().unwrap_or('·').to_ascii_uppercase(),
+    };
+    ui.row()
+        .size(24, 24)
+        .bg(tint)
+        .rounded(7)
+        .center()
+        .children(|ui| {
+            ui.text(letter).font_bold().text_size(12).text_color(WHITE);
+        });
+}
+
+fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color, width: f32) {
+    match &row.origin {
+        Origin::Verified(name) | Origin::Inferred(name) => {
+            let caption = application_label(name);
+            let bg = match caption.as_str() {
+                "Chrome" | "Safari" => Color::hex(0x3568bc),
+                "VS Code" | "Word" => Color::hex(0x256da3),
+                "截图" => Color::hex(0xc25c39),
+                "备忘录" => Color::hex(0x9b6c14),
+                "设计稿" => Color::hex(0x7b52b6),
+                "终端" | "Terminal" => Color::hex(0x33445e),
+                _ => tint,
+            };
+            monogram(ui, &caption, bg);
+            let inferred = matches!(row.origin, Origin::Inferred(_));
+            let full = source(row);
+            ui.text(caption)
+                .font_medium()
+                .w_fill()
+                .truncate()
+                .text_size(14)
+                .tooltip(&full)
+                .aria_description(full);
+            if inferred && width >= 205. && !row.protected {
+                ui.text("推测").text_color(MUTED).text_size(12);
+            }
+        }
+        _ => {
+            ui.row()
+                .size(24, 24)
+                .bg(tint)
+                .center()
+                .rounded(7)
+                .children(|ui| glyph(ui, icon, 15., WHITE));
+            ui.text(source(row))
+                .w_fill()
+                .truncate()
+                .text_size(14)
+                .font_medium();
+        }
+    }
+}
+
+// Prefer whole parameters to hard wrapping in the middle of a word.
+// The extra line breaks belong only to the excerpt, never to the payload.
+fn link_lines(path: &str, width: f32) -> std::borrow::Cow<'_, str> {
+    let cells = ((width - 28.) / 8.6) as usize;
+    if path.chars().count() <= cells {
+        return path.into();
+    }
+    let (query, fragment) = path
+        .split_once('#')
+        .map_or((path, ""), |(q, _)| (q, &path[q.len()..]));
+    let mut out = String::new();
+    let mut used = 0;
+    for token in query
+        .split_inclusive('&')
+        .chain([fragment])
+        .filter(|t| !t.is_empty())
+    {
+        let len = token.chars().count();
+        if used > 0 && used + len > cells {
+            out.push('\n');
+            used = 0;
+        }
+        out.push_str(token);
+        used += len;
+    }
+    out.into()
+}
+
+fn note_excerpt(ui: &mut Ui<'_>, body: &str, width: f32) {
+    let lines: Vec<_> = body.lines().take(5).collect();
+    // Do not give paragraphs, existing lists, or source code a second marker.
+    if (2..=4).contains(&lines.len())
+        && lines.iter().all(|line| {
+            line.chars().next().is_some_and(char::is_alphabetic)
+                && line.chars().count() as f32 * 14. <= width - 42.
+                && !line.ends_with(['。', '！', '？', '.', ':', '：', ';', '；'])
+        })
+    {
+        ui.column().w_fill().gap(0).children(|ui| {
+            for line in lines {
+                ui.row()
+                    .w_fill()
+                    .h(23)
+                    .gap(9)
+                    .items_center()
+                    .px(2)
+                    .children(|ui| {
+                        ui.row().size(4, 4).rounded(2).bg(TEAL);
+                        ui.text(line)
+                            .w_fill()
+                            .truncate()
+                            .text_size(14)
+                            .text_color(MUTED);
+                    });
+            }
+        });
+    } else {
+        ui.text(body)
+            .w_fill()
+            .line_height(22)
+            .text_size(14)
+            .text_color(MUTED)
+            .line_clamp(5);
+    }
+}
+
+fn code_excerpt(ui: &mut Ui<'_>, text: &str) {
+    let accents = [TEAL, Color::hex(0x3d5cb7), Color::hex(0x79509f)];
+    ui.rich_text::<()>(|t| {
+        for (i, line) in text.split_inclusive('\n').take(6).enumerate() {
+            let color = if line.contains(':') {
+                accents[(i + 2) % 3]
+            } else {
+                MUTED
+            };
+            t.text(line).mono().text_color(color);
+        }
+    })
+    .text_size(13.4)
+    .line_height(19)
+    .line_clamp(5)
+    .w_fill();
+}
+
 struct CardInfo {
     slot: usize,
     demo: bool,
@@ -1604,190 +2031,242 @@ fn card(
     } else {
         classify(text)
     };
+    // U01 keeps a visible strip of the shelf between the card and outline.
+    // Reserve the same geometry for every card so selection never moves text.
     let ((), response) = ui
-        .column()
-        .w(width)
+        .row()
+        .w(width + 5.)
         .h_fill()
-        .gap(if star.is_some() { 7 } else { 11 })
-        .p(13)
-        .bg(WHITE)
-        .rounded(12)
-        .border(if on { 2 } else { 1 }, if on { TEAL } else { STROKE })
-        .hover(|style| style.bg(Color::hex(0xfafdfe)))
-        .overflow_hidden()
-        .children_with_response(|ui| {
-            ui.row()
-                .w_fill()
-                .gap(8)
-                .items_center()
-                .h(if star.is_some() { 32 } else { 25 })
-                .children(|ui| {
+        .m(-2.5)
+        .p(2.5)
+        .rounded(15)
+        .ring(if on { 2.5 } else { 0. }, TEAL)
+        .children(|ui| {
+            ui.column()
+                .w(width)
+                .h_fill()
+                .gap(10)
+                .px(12)
+                .py(12)
+                .bg(WHITE)
+                .rounded(12)
+                .border(1, STROKE)
+                .hover(|style| style.bg(Color::hex(0xf7fcfa)))
+                .children_with_response(|ui| {
                     ui.row()
-                        .size(25, 25)
-                        .bg(tint)
-                        .center()
-                        .rounded(7)
-                        .children(|ui| glyph(ui, icon, 15., WHITE));
-                    ui.text(source(row))
                         .w_fill()
-                        .text_size(13)
-                        .font_semibold()
-                        .truncate();
-                    if row.protected {
-                        glyph(ui, I::ShieldCheck, 16., TEAL)
-                    }
-                    if on {
-                        glyph(ui, I::Success, 20., TEAL)
-                    } else if demo {
-                        hint(ui, age(row))
-                    }
-                    if let Some(enabled) = star {
-                        let action = if row.favorite {
-                            "取消收藏"
-                        } else {
-                            "收藏"
-                        };
-                        toggle = ui.key(("star", row.favorite), |ui| {
-                            let b = ui
-                                .button(action)
-                                .icon(I::Star)
-                                .icon_only()
-                                .small()
-                                .aria_label(format!("{action}第 {index} 条"))
-                                .tooltip(if row.favorite {
-                                    "取消收藏会移出分组，过期记录将被清理"
-                                } else {
-                                    "收藏这条记录"
-                                })
-                                .disabled(!enabled);
-                            (if row.favorite { b.primary() } else { b.ghost() }).clicked()
-                        });
-                    }
-                });
-            match kind {
-                Kind::Picture => {
-                    if let Some(picture) = &row.data.image {
-                        pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
-                    }
-                }
-                Kind::Color(c) => {
-                    ui.column().fill().bg(c).rounded(9).p(12).children(|ui| {
-                        ui.spacer();
-                        ui.row().bg(WHITE).rounded(6).px(9).py(4).children(|ui| {
-                            ui.text(text)
-                                .text_size(17)
-                                .mono()
-                                .font_semibold()
-                                .text_color(INK);
-                        });
-                    });
-                }
-                Kind::Link => {
-                    let clean = text.split_once("://").map_or(text, |(_, v)| v);
-                    let idx = clean.find(['/', '?', '#']).unwrap_or(clean.len());
-                    ui.column().fill().gap(7).overflow_hidden().children(|ui| {
-                        ui.text(&clean[..idx])
-                            .w_fill()
-                            .truncate()
-                            .text_size(16)
-                            .font_bold();
-                        ui.text(&clean[idx..])
-                            .w_fill()
-                            .text_size(13)
-                            .line_height(20)
-                            .text_color(MUTED)
-                            .mono()
-                            .line_clamp(5);
-                    });
-                }
-                Kind::Json | Kind::Command => {
-                    ui.column()
-                        .fill()
-                        .bg(Color::hex(0xeff5f6))
-                        .p(9)
-                        .rounded(8)
-                        .overflow_hidden()
+                        .gap(7)
+                        .items_center()
+                        .h(24)
                         .children(|ui| {
-                            ui.text(text)
-                                .w_fill()
-                                .mono()
-                                .line_clamp(6)
-                                .line_height(20)
-                                .text_size(13)
-                                .text_color(Color::hex(0x22506a));
+                            origin_badge(ui, row, icon, tint, width);
+                            if row.protected {
+                                glyph(ui, I::ShieldCheck, 16., TEAL);
+                            }
+                            if on {
+                                ui.row()
+                                    .size(21, 21)
+                                    .rounded(11)
+                                    .bg(TEAL)
+                                    .center()
+                                    .children(|ui| glyph(ui, I::Check, 14., WHITE));
+                            } else {
+                                hint(ui, age(row));
+                            }
                         });
-                }
-                Kind::Text => {
-                    ui.column().fill().gap(8).overflow_hidden().children(|ui| {
-                        if let Some((first, rest)) = text.split_once('\n')
-                            && first.len() <= 60
-                            && !first.trim().is_empty()
-                        {
-                            ui.text(first).w_fill().truncate().font_bold().text_size(16);
-                            ui.text(rest)
-                                .w_fill()
-                                .line_height(22)
-                                .text_size(14)
-                                .text_color(MUTED)
-                                .line_clamp(5);
-                        } else {
-                            ui.text(text)
-                                .w_fill()
-                                .text_size(15)
-                                .line_height(23)
-                                .line_clamp(6);
+                    match kind {
+                        Kind::Picture => {
+                            if let Some(picture) = &row.data.image {
+                                pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
+                            }
                         }
-                    });
-                }
-            }
-            ui.row()
-                .w_fill()
-                .h(22)
-                .items_center()
-                .gap(6)
-                .children(|ui| {
-                    ui.text(if !demo && let Some(name) = &row.group {
-                        format!("{label} · {}", display_name(name, 16))
-                    } else if let Some(image) = &row.data.image {
-                        format!("{label} · {}×{}", image.width, image.height)
-                    } else if row.data.html.is_some() && !demo && width < 224. {
-                        "富文本".to_string()
-                    } else if row.data.html.is_some() && !demo {
-                        format!("{label} · 富文本")
-                    } else {
-                        label.to_string()
-                    })
-                    .w_fill()
-                    .truncate()
-                    .text_size(13)
-                    .text_color(MUTED);
-                    if repeat > 1 {
-                        ui.text(format!("×{repeat}")).text_color(TEAL).text_size(12);
-                    }
-                    if demo {
-                        hint(ui, "示例")
-                    } else if repeat == 1 || width >= 235. {
-                        hint(ui, age(row))
+                        Kind::Color(c) => {
+                            ui.column().fill().bg(c).rounded(8).p(13).children(|ui| {
+                                ui.spacer();
+                                let f = |v: f32| {
+                                    if v <= 0.04045 {
+                                        v / 12.92
+                                    } else {
+                                        ((v + 0.055) / 1.055).powf(2.4)
+                                    }
+                                };
+                                let light = f(c.r) * 0.2126 + f(c.g) * 0.7152 + f(c.b) * 0.0722;
+                                ui.text(text)
+                                    .text_size(23)
+                                    .font_medium()
+                                    .text_color(if light > 0.25 { INK } else { WHITE });
+                            });
+                        }
+                        Kind::Link => {
+                            let clean = text.split_once("://").map_or(text, |(_, v)| v);
+                            let idx = clean.find(['/', '?', '#']).unwrap_or(clean.len());
+                            ui.column()
+                                .fill()
+                                .pt(5)
+                                .gap(9)
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    ui.text(&clean[..idx])
+                                        .w_fill()
+                                        .truncate()
+                                        .text_size(19)
+                                        .font_bold();
+                                    ui.text(link_lines(&clean[idx..], width))
+                                        .w_fill()
+                                        .text_size(14)
+                                        .line_height(22)
+                                        .text_color(MUTED)
+                                        .mono()
+                                        .line_clamp(5);
+                                });
+                        }
+                        Kind::Json | Kind::Command => {
+                            ui.column()
+                                .fill()
+                                .bg(Color::hex(0xf1f5f9))
+                                .px(9)
+                                .py(6)
+                                .rounded(8)
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    if matches!(kind, Kind::Json) {
+                                        code_excerpt(ui, text);
+                                    } else {
+                                        ui.text(text)
+                                            .w_fill()
+                                            .mono()
+                                            .line_clamp(5)
+                                            .line_height(20)
+                                            .text_size(14)
+                                            .text_color(Color::hex(0x22506a));
+                                    }
+                                });
+                        }
+                        Kind::Text => {
+                            ui.column()
+                                .fill()
+                                .pt(4)
+                                .gap(6)
+                                .overflow_hidden()
+                                .children(|ui| {
+                                    if let Some((first, rest)) = text.split_once('\n')
+                                        && first.len() <= 60
+                                        && !first.trim().is_empty()
+                                    {
+                                        ui.text(first)
+                                            .w_fill()
+                                            .truncate()
+                                            .font_bold()
+                                            .text_size(18);
+                                        note_excerpt(ui, rest, width);
+                                    } else {
+                                        let compact = text.chars().take(49).count() > 48;
+                                        let body = ui
+                                            .text(text)
+                                            .w_fill()
+                                            .text_size(if compact { 15 } else { 17 })
+                                            .line_height(24)
+                                            .line_clamp(5);
+                                        if !compact {
+                                            body.font_semibold();
+                                        }
+                                    }
+                                });
+                        }
                     }
                     ui.row()
-                        .rounded(5)
-                        .px(6)
-                        .py(2)
-                        .bg(if on { PALE } else { WASH })
+                        .w_fill()
+                        .h(24)
+                        .items_center()
+                        .gap(5)
                         .children(|ui| {
-                            let shortcut = digit(slot);
-                            ui.text(format!("{shortcut} 选中"))
-                                .aria_label(format!(
-                                    "本屏第 {} 张{}",
-                                    slot + 1,
-                                    if on { "，已选中" } else { "" }
-                                ))
-                                .aria_description(format!("{shortcut} 只选中，不复制或粘贴"))
-                                .text_size(12)
-                                .text_color(if on { TEAL } else { MUTED })
-                                .font_medium();
+                            let label = match kind {
+                                Kind::Json => "JSON",
+                                Kind::Picture => "图片",
+                                Kind::Text if row.data.html.is_some() && !demo => "富文本",
+                                _ => label,
+                            };
+                            let info = if let Some(group) = &row.group {
+                                format!("{label} · {}", display_name(group, 16))
+                            } else if let Some(image) = &row.data.image {
+                                pictures::description(image)
+                            } else {
+                                label.into()
+                            };
+                            ui.text(label)
+                                .w_fill()
+                                .truncate()
+                                .text_size(14)
+                                .font_medium()
+                                .text_color(MUTED)
+                                .tooltip(info);
+                            if repeat > 1 {
+                                ui.text(format!("×{repeat}")).text_color(TEAL).text_size(12);
+                            }
+                            if let Some(enabled) = star {
+                                let action = if row.favorite {
+                                    "取消收藏"
+                                } else {
+                                    "收藏"
+                                };
+                                let mut favorite_theme = ui.theme();
+                                favorite_theme.foreground = if row.favorite {
+                                    TEAL
+                                } else {
+                                    Color::hex(0x687d79)
+                                };
+                                favorite_theme.control_height_sm = 30.;
+                                favorite_theme.accent = Color::hex(0xdaf1e9);
+                                favorite_theme.accent_foreground = TEAL;
+                                favorite_theme.accent_hover = Color::hex(0xccece2);
+                                toggle = ui.key(("star", row.favorite), |ui| {
+                                    ui.with_theme(favorite_theme, |ui| {
+                                        let b = ui
+                                            .button(action)
+                                            .icon(I::Star)
+                                            .icon_only()
+                                            .small()
+                                            .aria_label(format!("{action}第 {index} 条"))
+                                            .tooltip(if row.favorite {
+                                                "取消收藏会移出分组，过期记录将被清理"
+                                            } else {
+                                                "收藏这条记录"
+                                            })
+                                            .disabled(!enabled);
+                                        if row.favorite {
+                                            b.primary().clicked()
+                                        } else {
+                                            b.ghost().clicked()
+                                        }
+                                    })
+                                });
+                            }
+                            if slot >= 9 {
+                                return;
+                            }
+                            ui.row()
+                                .rounded(6)
+                                .px(8)
+                                .py(3)
+                                .border(1, Color::hex(0xc5d1ce))
+                                .bg(Color::hex(0xfcfdfc))
+                                .children(|ui| {
+                                    let shortcut = digit(slot);
+                                    ui.text(format!("{shortcut} 选中"))
+                                        .aria_label(format!(
+                                            "本屏第 {} 张{}",
+                                            slot + 1,
+                                            if on { "，已选中" } else { "" }
+                                        ))
+                                        .aria_description(format!(
+                                            "{shortcut} 只选中，不复制或粘贴"
+                                        ))
+                                        .text_size(13)
+                                        .text_color(if on { TEAL } else { MUTED })
+                                        .font_medium();
+                                });
                         });
-                });
+                })
         });
     if response.hovered() {
         ui.set_cursor(CursorIcon::Pointer)

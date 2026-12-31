@@ -1,0 +1,181 @@
+//! The desktop laboratory uses the same worker, proof and raw sample as
+//! the small panel. All fixtures below use an isolated in-memory board.
+use super::*;
+
+const WEB: &str = "https://example.com/guide?id=42&utm_source=newsletter#install";
+const CLEAN: &str = "https://example.com/guide?id=42#install";
+const LIST: &str = "  会议要点  \n更新安装指南\n整理会议记录\n更新安装指南";
+
+fn test(field: Field, value: &str) -> Test {
+    Test {
+        field,
+        value: value.into(),
+        not: false,
+    }
+}
+
+fn desktop(w: f32, h: f32, spec: Spec) -> Fixture {
+    let mut f = Fixture::new(w, h);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    f.click("资料库");
+    f.click("规则与流程");
+    let name = spec.name.clone();
+    draft(&mut f, spec);
+    f.click(&format!("联测发布 · {name}"));
+    assert!(disabled(&f, "发布并启用"));
+    f
+}
+
+fn text(f: &mut Fixture, value: &str) {
+    f.press(f.control(Role::MultilineTextInput, "联测样本"));
+    f.release();
+    f.ctx.input.push_shortcut(Shortcut::command('a'));
+    f.frame();
+    f.ctx.input.text.push_str(value);
+    f.frame();
+}
+
+fn paste(w: f32, h: f32) -> Fixture {
+    let spec = Spec {
+        name: "Chrome 至 Obsidian 净化链接".into(),
+        hook: Hook::Paste,
+        stop: true,
+        conditions: Conditions {
+            mode: MatchMode::All,
+            tests: vec![
+                test(Field::Source, "Chrome"),
+                test(Field::Target, "Obsidian"),
+                test(Field::Kind, "link"),
+            ],
+        },
+        ..Spec::default()
+    };
+    let mut f = desktop(w, h, spec);
+    text(&mut f, WEB);
+    input(&mut f, "模拟来源", "Chrome");
+    input(&mut f, "模拟目标", "Obsidian");
+    simulation(&mut f);
+    f
+}
+
+fn copy() -> Fixture {
+    let spec = Spec {
+        name: "整理复制的会议要点".into(),
+        hook: Hook::Copy,
+        conditions: Conditions {
+            mode: MatchMode::All,
+            tests: vec![test(Field::Contains, "会议要点")],
+        },
+        steps: [
+            Transform::TrimLines,
+            Transform::RemoveEmpty,
+            Transform::Deduplicate,
+        ]
+        .into_iter()
+        .map(|action| Step::new(Op::Transform(action)))
+        .collect(),
+        stop: false,
+    };
+    let mut f = desktop(1244., 627., spec);
+    text(&mut f, LIST);
+    simulation(&mut f);
+    f
+}
+
+#[test]
+fn a_source_comparison_cannot_survive_an_edited_target_or_reopen() {
+    for (w, h) in [(1244., 627.), (1100., 540.)] {
+        let mut f = paste(w, h);
+        let r = f.state().simulation().unwrap();
+        assert!(r.positive && r.output.as_deref() == Some(CLEAN));
+        assert!(f.exposed(CLEAN) && f.exposed("来源未核实时") && f.exposed("清理跟踪参数"));
+        let publish = f.button("发布并启用");
+        input(&mut f, "模拟目标", "另一窗口");
+        assert!(!f.action(publish, Action::Click) && f.state().simulation().is_none());
+        simulation(&mut f);
+        assert!(!f.state().simulation().unwrap().positive && disabled(&f, "发布并启用"));
+        f.click("返回编辑");
+        f.control(Role::TextInput, "规则名称");
+        assert!(!f.exposed("另一窗口") && f.state().simulation().is_none());
+        f.click("模拟运行");
+        f.wait(|s| !s.updating_rules());
+        f.frame();
+        assert!(disabled(&f, "发布并启用") && !f.exposed("另一窗口"));
+        assert!(!f.state().rules().entries[0].enabled);
+        untouched(&f);
+    }
+}
+
+#[test]
+fn copy_trace_describes_only_the_requested_outputs_and_rechecks_the_sample() {
+    let mut f = copy();
+    let r = f.state().simulation().unwrap();
+    assert!(r.positive && r.history.as_deref().unwrap().lines().count() == 3 && r.system.is_none());
+    assert!(f.exposed("历史候选") && f.exposed("不回写"));
+    assert!(f.exposed("删除空行") && f.exposed("去除重复行"));
+    f.click("输出对照");
+    assert!(f.exposed("没有剪贴板改动"));
+    f.click("执行轨迹");
+    let stale = f.button("发布并启用");
+    f.click("名单样本");
+    assert!(f.state().simulation().is_none() && !f.action(stale, Action::Click));
+    simulation(&mut f);
+    assert!(f.exposed("未命中") && disabled(&f, "发布并启用"));
+    untouched(&f);
+}
+
+#[test]
+fn a_protected_comparison_never_exposes_the_output_body_on_either_tab() {
+    let mut f = desktop(
+        1244.,
+        627.,
+        Spec {
+            name: "禁止保存内部资料".into(),
+            hook: Hook::Block,
+            conditions: Conditions {
+                mode: MatchMode::All,
+                tests: vec![test(Field::Source, "Private")],
+            },
+            steps: vec![],
+            stop: false,
+        },
+    );
+    input(&mut f, "模拟来源", "Private");
+    simulation(&mut f);
+    assert!(
+        f.state()
+            .simulation()
+            .unwrap()
+            .source_check
+            .as_ref()
+            .unwrap()
+            .hide_outputs
+    );
+    for tab in ["输出对照", "执行轨迹"] {
+        f.click(tab);
+        assert!(f.exposed("已隐藏输出正文") && !f.exposed("历史候选") && !f.exposed("剪贴板候选"));
+    }
+    applied(&mut f, "发布并启用");
+    assert!(f.state().rules().entries[0].enabled);
+    untouched(&f);
+}
+
+#[test]
+#[ignore = "export U07/U21 reports to a new CLIPLOOM_LAB_ARTBOOK_REVIEW directory"]
+fn export_lab_artbook() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("CLIPLOOM_LAB_ARTBOOK_REVIEW").expect("set a fresh directory"),
+    );
+    std::fs::create_dir(&dir).unwrap();
+    for (label, mut f) in [
+        ("u07", paste(1244., 627.)),
+        ("u21", copy()),
+        ("short", paste(1100., 540.)),
+    ] {
+        super::super::review::save(&mut f, &dir, label);
+        f.click("输出对照");
+        super::super::review::save(&mut f, &dir, &format!("{label}-outputs"));
+        untouched(&f);
+    }
+}

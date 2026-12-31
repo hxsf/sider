@@ -8,9 +8,24 @@ pub(super) fn index(
     w: f32,
     busy: bool,
     notice: Option<(&'static str, Color)>,
+    filter: Option<bool>,
 ) -> Event {
     let book = s.rules();
+    let flows = filter == Some(true);
     let narrow = w < 640.;
+    let visible: Vec<usize> = book
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let flow = r
+                .draft
+                .as_ref()
+                .or_else(|| r.published())
+                .is_some_and(|s| s.hook == Hook::Flow);
+            filter.is_none_or(|f| f == flow).then_some(i)
+        })
+        .collect();
     let full = book.entries.len() >= 64;
     let mut event = Event::Stay;
     ui.row()
@@ -22,9 +37,13 @@ pub(super) fn index(
             if icon_btn(ui, I::ArrowLeft, "返回偏好设置") {
                 event = Event::Back;
             }
-            ui.text("规则与流程")
-                .font_semibold()
-                .text_size(if narrow { 16 } else { 18 });
+            ui.text(match filter {
+                Some(true) => "可复用流程",
+                Some(false) => "我的规则",
+                None => "规则与流程",
+            })
+            .font_semibold()
+            .text_size(if narrow { 16 } else { 18 });
             if !narrow {
                 chip(
                     ui,
@@ -39,7 +58,7 @@ pub(super) fn index(
                 hint(ui, format!("{} / 64", book.entries.len()));
             }
             ui.row().w_fill().h(30).drag_window();
-            if let Some(spec) = s.last_manual_rule() {
+            if !flows && let Some(spec) = s.last_manual_rule() {
                 let last = ui
                     .button(if narrow {
                         "上次动作"
@@ -83,13 +102,30 @@ pub(super) fn index(
                 );
             }
             if ui
-                .button("新建规则")
+                .button(if flows {
+                    "新建工作流"
+                } else {
+                    "新建规则"
+                })
                 .small()
                 .primary()
                 .disabled(full || busy)
                 .clicked()
             {
-                event = Event::Open(Page::editor(None, Spec::default()));
+                let spec = if flows {
+                    Spec {
+                        name: "我的工作流".into(),
+                        hook: Hook::Flow,
+                        conditions: Default::default(),
+                        steps: vec![cliploom::rules::Step::new(Op::Transform(
+                            cliploom::transform::Action::Trim,
+                        ))],
+                        stop: false,
+                    }
+                } else {
+                    Spec::default()
+                };
+                event = Event::Open(Page::editor(None, spec));
             }
         });
     ui.row()
@@ -124,6 +160,9 @@ pub(super) fn index(
                 .w_fill()
                 .truncate()
                 .tooltip(msg);
+            if flows {
+                return;
+            }
             if s.writeback_enabled() {
                 if ui
                     .button("关闭剪贴板回写")
@@ -156,20 +195,21 @@ pub(super) fn index(
             }
         });
     ui.scroll().fill().gap(8).children(|ui| {
-        if book.entries.is_empty() {
+        if visible.is_empty() {
             ui.column().w_fill().p(16).gap(8).bg(WHITE).rounded(12).border(1, STROKE)
                 .children(|ui| {
                     glyph(ui, I::ListOrdered, 22., TEAL);
-                    ui.text("先试一条链接清理规则").font_semibold().text_size(16);
-                    ui.text("点「新建规则」，保存默认草稿。用示例网址联测，核对历史与剪贴板的变化后再发布。")
+                    ui.text(if flows {"创建可复用的顺序动作"} else {"先试一条链接清理规则"}).font_semibold().text_size(16);
+                    ui.text(if flows {"点「新建工作流」添加步骤，用样本联测后发布。"} else {"点「新建规则」，保存默认草稿。用示例网址联测，核对历史与剪贴板的变化后再发布。"})
                         .text_color(MUTED).w_fill();
                     ui.text("可复用流程只在其他步骤引用时运行。")
                         .text_color(MUTED).text_size(13).w_fill();
                 });
         }
-        for (i, record) in book.entries.iter().enumerate() {
+        for (i,&index) in visible.iter().enumerate() {
+            let record=&book.entries[index];
             let next = ui.key((book.revision, record.id), |ui| {
-                row(ui, record, i, book, w, busy)
+                row(ui, record, i, book, w, busy, &visible)
             });
             if !matches!(next, Event::Stay) {
                 event = next;
@@ -268,7 +308,15 @@ fn tool(ui: &mut Ui<'_>, label: &str, name: &str, icon: I, disabled: bool) -> bo
         .clicked()
 }
 
-fn row(ui: &mut Ui<'_>, r: &Record, i: usize, book: &Book, w: f32, busy: bool) -> Event {
+fn row(
+    ui: &mut Ui<'_>,
+    r: &Record,
+    i: usize,
+    book: &Book,
+    w: f32,
+    busy: bool,
+    visible: &[usize],
+) -> Event {
     let Some(spec) = r.draft.as_ref().or_else(|| r.published()) else {
         return Event::Stay;
     };
@@ -290,17 +338,26 @@ fn row(ui: &mut Ui<'_>, r: &Record, i: usize, book: &Book, w: f32, busy: bool) -
                 description(ui, r, spec, book.paused);
             });
             let tools = |ui: &mut Ui<'_>, next: &mut Event| {
-                if tool(ui, "上移规则", name, I::ArrowUp, busy || i == 0) {
-                    *next = Event::Change(Change::Move(r.id, -1), None, "已上移");
+                if tool(ui, "上移规则", name, I::ArrowUp, busy || i == 0) && i > 0 {
+                    *next = Event::Change(
+                        Change::Move(r.id, visible[i - 1] as isize - visible[i] as isize),
+                        None,
+                        "已上移",
+                    );
                 }
                 if tool(
                     ui,
                     "下移规则",
                     name,
                     I::ArrowDown,
-                    busy || i + 1 == book.entries.len(),
-                ) {
-                    *next = Event::Change(Change::Move(r.id, 1), None, "已下移");
+                    busy || i + 1 == visible.len(),
+                ) && i + 1 < visible.len()
+                {
+                    *next = Event::Change(
+                        Change::Move(r.id, visible[i + 1] as isize - visible[i] as isize),
+                        None,
+                        "已下移",
+                    );
                 }
                 if tool(
                     ui,

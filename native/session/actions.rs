@@ -88,6 +88,7 @@ impl<H: Host> Session<H> {
             self.actions.plan.clear();
             if let Some(p) = self.actions.shown.as_mut() {
                 p.frozen = true;
+                p.automatic_result = None;
                 p.params.clear();
                 p.notice = Some("目标已释放，只能复制当前结果或返回重选".into());
             }

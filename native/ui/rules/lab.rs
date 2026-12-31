@@ -5,6 +5,7 @@ use crate::ui::cards::prefix;
 use cliploom::rules::{Missing, Report, Sample};
 use zeroize::Zeroize;
 
+mod desktop;
 mod merge;
 
 pub(super) const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";
@@ -217,6 +218,13 @@ impl Lab {
             ui.request_repaint();
             return Event::Stay;
         }
+        let (ww, hh) = ui.window_size();
+        if management::shows_rail(ww, hh) && !self.filling() && !self.merging() {
+            let Some(changed) = self.desktop(ui, s, w, busy) else {
+                return Event::Back;
+            };
+            return self.finish(ui, s, busy, changed, false, true);
+        }
         let explaining = self.merging() && self.request.is_none() && !self.filling();
         let mut back = false;
         ui.row()
@@ -399,6 +407,18 @@ impl Lab {
                 });
             }
         });
+        self.finish(ui, s, busy, changed, narrow, false)
+    }
+
+    fn finish(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        busy: bool,
+        changed: bool,
+        narrow: bool,
+        desktop: bool,
+    ) -> Event {
         if ui.take_isolated_paste() {
             self.invalidate(s);
             self.error = Some("请直接输入样本，此处不读取系统剪贴板");
@@ -418,6 +438,10 @@ impl Lab {
         self.presented = ready.or(offer);
         let mut rerun = false;
         let mut commit = false;
+        let mut back_to_edit = None;
+        if desktop {
+            line(ui);
+        }
         let note = self
             .error
             .unwrap_or_else(|| self.status(s, offer.is_some()));
@@ -430,7 +454,7 @@ impl Lab {
         ui.row()
             .w_fill()
             .gap(8)
-            .h(36)
+            .h(if desktop { 60 } else { 36 })
             .items_center()
             .children(|ui| {
                 if !narrow {
@@ -455,6 +479,14 @@ impl Lab {
                     self.reset_fields();
                     self.invalidate(s);
                     ui.request_repaint();
+                    return;
+                }
+                if desktop
+                    && let Change::Publish(id) = self.change
+                    && ui.button("返回编辑").outline().disabled(busy).clicked()
+                    && let Some(spec) = s.rules().record(id).and_then(|r| r.draft.as_ref())
+                {
+                    back_to_edit = Some(Page::editor(Some(id), spec.clone()));
                     return;
                 }
                 rerun = ui
@@ -483,13 +515,27 @@ impl Lab {
                     return;
                 }
                 commit = ui.key(("publish", ready), |ui| {
-                    ui.button(action)
-                        .small()
+                    let caption = if desktop && matches!(self.change, Change::Publish(_)) {
+                        format!("{action} v{}", self.version)
+                    } else {
+                        action.into()
+                    };
+                    let button = ui
+                        .button(caption)
+                        .aria_label(action)
                         .primary()
-                        .disabled(busy || changed || ready.is_none())
-                        .clicked()
+                        .disabled(busy || changed || ready.is_none());
+                    (if desktop {
+                        button.w(182)
+                    } else {
+                        button.small()
+                    })
+                    .clicked()
                 });
             });
+        if let Some(page) = back_to_edit {
+            return Event::Open(page);
+        }
         if rerun {
             self.run(s);
             ui.request_repaint();
@@ -508,7 +554,7 @@ impl Lab {
         Event::Stay
     }
 
-    fn inputs(&mut self, ui: &mut Ui<'_>, short: bool, busy: bool) -> bool {
+    fn presets(&mut self, ui: &mut Ui<'_>, busy: bool) -> bool {
         let mut changed = false;
         ui.row().w_fill().items_center().gap(4).children(|ui| {
             for (label, text, html) in [
@@ -538,6 +584,11 @@ impl Lab {
                 }
             }
         });
+        changed
+    }
+
+    fn inputs(&mut self, ui: &mut Ui<'_>, short: bool, busy: bool) -> bool {
+        let mut changed = self.presets(ui, busy);
         if ui
             .textarea(&mut self.sample.text)
             .aria_label("联测样本")

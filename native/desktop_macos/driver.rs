@@ -99,7 +99,7 @@ impl Host for Desktop {
         self.0.private.adapter()
     }
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
-        if key.is_none() || (binding == Binding::Panel && key == Some(Key::V)) {
+        if key.is_none() || (binding == Binding::Panel && key == Some(Key::DEFAULT_PANEL)) {
             Ok(())
         } else {
             Err(Fault::Denied)

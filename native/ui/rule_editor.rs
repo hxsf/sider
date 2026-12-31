@@ -10,10 +10,14 @@ use cliploom::{
 };
 use std::collections::VecDeque;
 
+mod desktop;
+mod sample;
+
 pub(super) enum EditEvent {
     Stay,
     Cancel,
     Save(Option<u64>, Spec),
+    Simulate(Option<u64>, Spec),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +73,13 @@ impl Editor {
         let before = self.spec.clone();
         let typing = self.typing.take();
         let reveal = self.reveal.take();
-        let undo = self.header(ui, s, w, ime);
+        let (ww, hh) = ui.window_size();
+        let wide = management::shows_rail(ww, hh);
+        let undo = if wide {
+            self.desktop_header(ui, s, w, ime)
+        } else {
+            self.header(ui, s, w, ime)
+        };
         if undo && let Some(old) = self.undo.pop_back() {
             self.spec = old;
             self.error = None;
@@ -85,9 +95,13 @@ impl Editor {
         } else {
             (10, 8)
         };
+        let mut decision = desktop::Decision::Stay;
         if hook_changed {
             self.change_hook();
             self.reset_fields(ui, None);
+        } else if wide {
+            self.desktop_body(ui, s, w, ime, reveal);
+            decision = self.desktop_footer(ui, s, ime);
         } else if w < 700. {
             ui.scroll()
                 .fill()
@@ -149,7 +163,26 @@ impl Editor {
         if ui.take_isolated_paste() {
             self.error = Some("请直接输入，此处不读取系统剪贴板");
         }
-        self.footer(ui, s, w, ime, changed)
+        if wide {
+            match decision {
+                desktop::Decision::Cancel => EditEvent::Cancel,
+                desktop::Decision::Stay => EditEvent::Stay,
+                _ if changed || ime => EditEvent::Stay,
+                _ => match self.draft() {
+                    Ok(spec) if matches!(decision, desktop::Decision::Simulate) => {
+                        EditEvent::Simulate(self.id, spec)
+                    }
+                    Ok(spec) => EditEvent::Save(self.id, spec),
+                    Err(error) => {
+                        self.error = Some(error);
+                        ui.request_repaint();
+                        EditEvent::Stay
+                    }
+                },
+            }
+        } else {
+            self.footer(ui, s, w, ime, changed)
+        }
     }
 
     fn header(&mut self, ui: &mut Ui<'_>, s: &State, w: f32, ime: bool) -> bool {

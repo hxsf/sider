@@ -7,8 +7,10 @@ mod cards;
 mod compose;
 mod fill;
 mod library;
+mod management;
 mod pictures;
 mod preferences;
+mod recorder;
 mod rule_editor;
 mod rules;
 mod templates;
@@ -23,10 +25,12 @@ use cliploom::{
 use cpui::{Color, IconName as I, Key, Shortcut, Theme, Ui};
 
 type State = Session<Desktop>;
-const INK: Color = Color::hex(0x152e2c);
-const MUTED: Color = Color::hex(0x506964);
-const STROKE: Color = Color::hex(0xd4e1dc);
-const PALE: Color = Color::hex(0xe6f3ef);
+const WINDOW_RADIUS: f32 = if cfg!(target_os = "macos") { 19. } else { 0. };
+const INK: Color = Color::hex(0x182e2d);
+const PINE: Color = Color::hex(0x153c38);
+const MUTED: Color = Color::hex(0x526665);
+const STROKE: Color = Color::hex(0xd9e2df);
+const PALE: Color = Color::hex(0xdef3ec);
 const WASH: Color = Color::hex(0xf5f8f5);
 const TEAL: Color = Color::hex(0x006d60);
 const WHITE: Color = Color::hex(0xffffff);
@@ -41,7 +45,7 @@ pub fn theme() -> Theme {
         muted: Color::hex(0xeaf0ed),
         muted_foreground: MUTED,
         border: STROKE,
-        border_strong: Color::hex(0x9bb6ad),
+        border_strong: Color::hex(0xc5d7d1),
         accent: TEAL,
         accent_hover: Color::hex(0x00584d),
         accent_active: Color::hex(0x06483f),
@@ -54,7 +58,7 @@ pub fn theme() -> Theme {
         control_height_sm: 32.,
         control_height_lg: 44.,
         font_size: 14.,
-        font_size_sm: 12.,
+        font_size_sm: 13.,
         radius: 9.,
         radius_lg: 14.,
         motion: 0.,
@@ -65,8 +69,7 @@ pub fn theme() -> Theme {
 fn chord(key: Option<Hotkey>) -> String {
     match key {
         None => "未绑定".into(),
-        Some(k) if cfg!(target_os = "macos") => format!("Control + Option + {k:?}"),
-        Some(k) => format!("Ctrl + Alt + {k:?}"),
+        Some(k) => k.label(),
     }
 }
 
@@ -112,22 +115,60 @@ fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
         });
 }
 
+// The quick shelf follows the usable display width. A focused task such as
+// editing a rule has its own readable measure, even on an ultrawide display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    Shelf,
+    Setup,
+    Preferences,
+    Preview,
+    Conflict,
+    ConfirmReplace,
+    Actions,
+    Fill,
+    Library,
+}
+
+impl Surface {
+    fn size(self, work_w: f32, work_h: f32) -> (f32, f32) {
+        let available = (work_w - 32.).max(360.);
+        let (width, height) = match self {
+            Self::Shelf => (available, if available <= 745. { 360. } else { 324. }),
+            Self::Setup => (available.min(1044.), 610.),
+            Self::Preferences => (available.min(1112.), 598.),
+            Self::Preview => (available.min(1026.), 519.),
+            Self::Conflict => (available.min(932.), 471.),
+            Self::ConfirmReplace => (available.min(920.), 507.),
+            Self::Actions => (available.min(1146.), 586.),
+            Self::Fill => (available.min(1044.), 556.),
+            Self::Library => (available.min(1244.), 627.),
+        };
+        (width, (work_h - 24.).clamp(300., height))
+    }
+}
+
 #[derive(Default)]
 pub struct Panel {
     last: Option<Screen>,
     screens: Vec<cpui::Monitor>,
-    setup_layout: bool,
-    archive_layout: bool,
+    layout: Option<Surface>,
+    recorder: Option<recorder::Recorder>,
     archive: archive::Archive,
     focused: bool,
+    focus_keep: bool,
     editing: bool,
     preedit: bool,
     field: Option<(u64, usize, usize)>,
     first: usize,
     digits: cards::Digits,
+    scroll: cards::DeckScroll,
     pictures: pictures::Visible,
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
+    action_query: String,
+    next_pref: Option<u8>,
+    workflows: bool,
     presented_action: Option<cliploom::model::ViewKey>,
     compose: Option<compose::Compose>,
     fill: Option<fill::Fill>,
@@ -142,6 +183,8 @@ impl Panel {
     pub fn scope(&self, s: &State) -> u64 {
         let tab = if s.library_loading() && !s.demo {
             255
+        } else if self.recorder.is_some() {
+            self.recorder_tag()
         } else if let Some(page) = &self.fill {
             page.tag()
         } else if self.managing_rules(s) {
@@ -233,6 +276,24 @@ impl Panel {
             _ => self.hide(s),
         }
     }
+    fn open_preferences(&mut self, ui: &mut Ui<'_>, s: &mut State, tab: u8) {
+        if s.busy() || s.quit || !s.visible {
+            return;
+        }
+        self.next_pref = Some(tab);
+        self.last = None;
+        self.rules = None;
+        self.templates = None;
+        self.workflows = false;
+        s.show_settings();
+        ui.clear_focus();
+        ui.request_repaint();
+    }
+    fn open_workflows(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        self.open_preferences(ui, s, 0);
+        self.open_rules(ui, s, None);
+        self.workflows = true;
+    }
     fn top_buttons(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         if s.screen != Screen::Settings && !s.busy() && icon_btn(ui, I::Settings, "偏好设置") {
             s.show_settings()
@@ -286,24 +347,42 @@ impl Panel {
     }
     fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let displays = ui.monitors();
-        let archive = s.in_archive();
-        let setup = archive
-            || s.screen == Screen::Start
-            || self.is_first_example(s)
-            || ((self.in_actions(s)
-                || self.managing_rules(s)
-                || self.managing_templates(s)
-                || s.screen == Screen::Preview && (s.picture_selected() || s.rich_output()))
-                && ui.window_size().0 >= 900.);
+        let layout = if self.filling(s) || self.template_tag() == 42 {
+            Surface::Fill
+        } else if s.screen == Screen::Conflict {
+            Surface::Conflict
+        } else if s.screen == Screen::ConfirmReplace {
+            Surface::ConfirmReplace
+        } else if self.in_actions(s) {
+            Surface::Actions
+        } else if self.managing_rules(s)
+            || self.managing_templates(s)
+            || s.in_archive() && s.screen == Screen::Cards && self.library.is_none()
+        {
+            Surface::Library
+        } else if s.screen == Screen::Start || self.is_first_example(s) {
+            Surface::Setup
+        } else if matches!(
+            s.screen,
+            Screen::Settings | Screen::Clear | Screen::Recovery
+        ) {
+            Surface::Preferences
+        } else if !matches!(s.screen, Screen::Cards | Screen::Demo)
+            || self.composing(s)
+            || self.library.is_some()
+        {
+            Surface::Preview
+        } else {
+            Surface::Shelf
+        };
         if !self.screens.is_empty() {
             if displays != self.screens {
                 s.display_changed();
-            } else if setup == self.setup_layout && archive == self.archive_layout {
+            } else if self.layout == Some(layout) {
                 return;
             }
         }
-        self.setup_layout = setup;
-        self.archive_layout = archive;
+        self.layout = Some(layout);
         self.screens = displays.to_vec();
         let target = s.panel_point().and_then(|(x, y)| {
             #[cfg(target_os = "windows")]
@@ -320,28 +399,7 @@ impl Panel {
             .or_else(|| displays.first().copied())
         {
             let r = m.work_area;
-            let w = (r.w - 32.).clamp(
-                360.,
-                if archive {
-                    1160.
-                } else if setup {
-                    1000.
-                } else {
-                    1680.
-                },
-            );
-            // A setup decision gets its own centered card. The working panel
-            // sits above the dock; only narrow navigation needs an extra row.
-            let preferred = if archive {
-                760.
-            } else if setup {
-                460.
-            } else if w <= 745. {
-                360.
-            } else {
-                324.
-            };
-            let h = (r.h - 24.).clamp(300., preferred);
+            let (w, h) = layout.size(r.w, r.h);
             let (ww, wh) = ui.window_size();
             if (w - ww).abs() >= 1. || (h - wh).abs() >= 1. {
                 ui.set_window_size(w, h)
@@ -349,7 +407,12 @@ impl Panel {
             ui.set_window_position_on_monitor(
                 m,
                 (r.x + (r.w - w) / 2.).round(),
-                (r.y + if setup { (r.h - h) / 2. } else { r.h - h - 12. }).round(),
+                (r.y + if layout == Surface::Shelf {
+                    r.h - h - 12.
+                } else {
+                    (r.h - h) / 2.
+                })
+                .round(),
             );
         }
     }
@@ -400,6 +463,26 @@ impl Panel {
             return;
         }
         self.focused = focused;
+        if self.recorder.is_some() {
+            if !focused || s.recording_key().is_none() {
+                s.end_recording_key();
+                self.recorder = None;
+                ui.clear_focus();
+                ui.request_repaint();
+                return;
+            }
+            let (w, h) = ui.window_size();
+            ui.column()
+                .fill()
+                .bg(WASH)
+                .border(1, STROKE)
+                .rounded(WINDOW_RADIUS)
+                .p(if w < 540. || h < 352. { 10 } else { 18 })
+                .gap(8)
+                .overflow_hidden()
+                .children(|ui| self.draw_recorder(ui, s, w));
+            return;
+        }
         let screen = s.screen;
         let archive = s.in_archive();
         let archive_tag = self.archive_tag();
@@ -446,6 +529,7 @@ impl Panel {
             self.first_example_scope = None;
         }
         if self.last != Some(screen) {
+            self.focus_keep = screen == Screen::ConfirmReplace;
             ui.clear_focus();
             self.clearing = library::Clear::default();
             self.editing = false;
@@ -461,7 +545,11 @@ impl Panel {
                 self.first = 0;
             }
             self.prefs = if screen == Screen::Settings {
-                preferences::Draft::for_session(s)
+                let mut prefs = preferences::Draft::for_session(s);
+                if let Some(tab) = self.next_pref.take() {
+                    prefs.tab = tab;
+                }
+                prefs
             } else {
                 Default::default()
             };
@@ -469,6 +557,7 @@ impl Panel {
         }
         let actions = self.in_actions(s);
         if !actions {
+            self.action_query.clear();
             self.actions_scope = None;
         }
         // Read the exact chord before the activation guard removes modified
@@ -511,27 +600,66 @@ impl Panel {
         }
         let (w, h) = ui.window_size();
         let short = h < 352.;
+        let shelf = cards && w >= 1000.;
+        let management = (rules || templates && matches!(self.template_tag(), 40 | 41))
+            && management::shows_rail(w, h);
+        let read = !actions
+            && !s.picture_selected()
+            && w >= 850.
+            && h >= 440.
+            && matches!(
+                screen,
+                Screen::Preview | Screen::ConfirmReplace | Screen::Conflict
+            );
+        let template_trial = templates && self.template_tag() == 42 && w >= 860. && h >= 450.;
+        let full_page = filling
+            || management
+            || template_trial
+            || sheet.is_none()
+                && !editor
+                && !filling
+                && !rules
+                && !templates
+                && (read
+                    || actions
+                    || archive && screen == Screen::Cards
+                    || (screen == Screen::Start || first_example) && w >= 900. && h >= 490.
+                    || screen == Screen::Settings
+                        && preferences::hotkeys::full(w, h, self.prefs.tab));
         ui.column()
             .fill()
-            .p(if short {
+            .p(if full_page || shelf {
+                0
+            } else if short {
                 10
             } else if w >= 850. {
                 18
             } else {
                 12
             })
-            .gap(if short { 8 } else { 12 })
-            .bg(if screen == Screen::Start || first_example {
+            .gap(if full_page || shelf {
+                0
+            } else if short {
+                8
+            } else {
+                12
+            })
+            .bg(if full_page || screen == Screen::Start || first_example {
                 WHITE
             } else {
                 WASH
             })
-            .border(1, STROKE)
+            .border(1, if shelf { WHITE } else { STROKE })
+            .rounded(WINDOW_RADIUS)
             .overflow_hidden()
             .children(|ui| {
                 if filling {
                     let tag = self.fill.as_ref().unwrap().tag();
                     ui.key(("fill", tag), |ui| self.draw_fill(ui, s, w, ime));
+                    return;
+                }
+                if management {
+                    self.management(ui, s, w, ime);
                     return;
                 }
                 if rules {
@@ -563,13 +691,31 @@ impl Panel {
                     Screen::Cards if archive => ui.key(("archive", archive_tag), |ui| {
                         self.draw_archive(ui, s, w, ime)
                     }),
+                    Screen::Demo | Screen::Cards if shelf => {
+                        let mut style = ui.theme();
+                        style.control_height = 37.;
+                        style.font_size = 15.;
+                        style.radius = 10.;
+                        ui.with_theme(style, |ui| {
+                            ui.column()
+                                .fill()
+                                .px(20)
+                                .pt(13)
+                                .pb(9)
+                                .children(|ui| self.deck(ui, s, w, ime));
+                        });
+                    }
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
                     Screen::Preview if s.picture_selected() => self.picture_preview(ui, s, w, ime),
                     Screen::Preview if actions => {
                         ui.key("actions", |ui| self.action_preview(ui, s, w, ime, bypass))
                     }
+                    Screen::Preview if read => self.read_original(ui, s, w, ime),
                     Screen::Preview => self.preview(ui, s, w, ime),
                     Screen::Settings => self.settings(ui, s, w, ime),
+                    Screen::Conflict | Screen::ConfirmReplace if read => {
+                        self.read_conflict(ui, s, w, ime)
+                    }
                     Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
                     Screen::Clear => self.clear_history(ui, s),
                 });
@@ -585,7 +731,8 @@ impl Panel {
         {
             self.escape(ui, s)
         }
-        if s.screen != screen
+        if self.recorder.is_some()
+            || s.screen != screen
             || !s.visible
             || first_example != self.is_first_example(s)
             || editor != self.composing(s)
@@ -600,5 +747,27 @@ impl Panel {
             ui.request_repaint();
             s.wake()
         }
+    }
+}
+
+#[cfg(test)]
+mod geometry {
+    use super::Surface;
+
+    #[test]
+    fn only_the_shelf_spans_the_display_and_the_work_area_limits_all_windows() {
+        for w in [800., 1344., 1920., 2560., 3440.] {
+            assert_eq!(Surface::Shelf.size(w, 1080.), (w - 32., 324.));
+            assert_eq!(
+                Surface::Actions.size(w, 1080.),
+                ((w - 32.).min(1146.), 586.)
+            );
+            assert_eq!(
+                Surface::Library.size(w, 1080.),
+                ((w - 32.).min(1244.), 627.)
+            );
+        }
+        assert_eq!(Surface::Setup.size(800., 552.), (768., 528.));
+        assert_eq!(Surface::Shelf.size(392., 460.), (360., 360.));
     }
 }

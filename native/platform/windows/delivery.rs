@@ -424,7 +424,7 @@ fn run_receiver(binding: Binding) {
     host.bind(Binding::Panel, Some(Key::K)).unwrap();
     let shortcut = host.state.shortcuts[0].get().unwrap();
     host.state
-        .hot_key(shortcut.id, HOT_MODS | (u32::from(VK_K) << 16));
+        .hot_key(shortcut.id, MOD_CONTROL | MOD_ALT | (u32::from(VK_K) << 16));
     let invocation = rx
         .try_iter()
         .find_map(|event| match event {

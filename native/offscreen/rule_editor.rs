@@ -330,3 +330,189 @@ fn export_rule_editor() {
         assert_eq!(f.state().stats(), (0, 0, 0));
     }
 }
+
+fn workspace(w: f32, h: f32, flows: bool) -> Fixture {
+    let mut f = Fixture::new(w, h);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    f.click("资料库");
+    f.click(if flows {
+        "工作流"
+    } else {
+        "规则与流程"
+    });
+    f.click(if flows {
+        "新建工作流"
+    } else {
+        "新建规则"
+    });
+    f.button("模拟运行");
+    f
+}
+
+fn switch(f: &mut Fixture, label: &str) {
+    f.press(f.control(Role::Switch, label));
+    f.release();
+}
+
+fn paste_conditions(f: &mut Fixture) {
+    type_in(f, "规则名称", "Chrome 至 Obsidian 净化链接");
+    choose(f, "规则类型", InputKey::Down);
+    choose(f, "条件 1 · 字段", InputKey::Up);
+    choose(f, "条件 1 · 字段", InputKey::Up);
+    type_in(f, "条件 1 · 值", "Chrome");
+    f.click("添加条件");
+    choose(f, "条件 2 · 字段", InputKey::Up);
+    choose(f, "条件 2 · 字段", InputKey::Up);
+    type_in(f, "条件 2 · 值", "Obsidian");
+    f.click("添加条件");
+    choose(f, "条件 3 · 字段", InputKey::Up);
+    choose(f, "条件 3 · 内容类型", InputKey::Down);
+    switch(f, "命中后停止");
+}
+
+fn text_flow(f: &mut Fixture) {
+    type_in(f, "规则名称", "清理会议要点");
+    choose(f, "动作 1 · 操作", InputKey::Down);
+    f.click("动作 1 · 复制");
+    choose(f, "动作 2 · 操作", InputKey::Down);
+    f.click("动作 2 · 复制");
+    choose(f, "动作 3 · 操作", InputKey::Down);
+}
+
+fn copy_draft() -> Fixture {
+    let mut f = Fixture::new(1244., 627.);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    let s = f.shell.session.as_mut().unwrap();
+    s.show_settings();
+    let spec = Spec {
+        name: "清理会议要点".into(),
+        hook: Hook::Flow,
+        conditions: Default::default(),
+        stop: false,
+        steps: [
+            Transform::TrimLines,
+            Transform::RemoveEmpty,
+            Transform::Deduplicate,
+        ]
+        .into_iter()
+        .map(|step| Step::new(Op::Transform(step)))
+        .collect(),
+    };
+    s.change_rule(Change::Draft { id: None, spec }).unwrap();
+    let id = s.rules().entries[0].id;
+    let request = s
+        .simulate_rule(
+            Change::Publish(id),
+            &Sample {
+                text: "  一 \n\n一\n二".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+    let s = f.shell.session.as_mut().unwrap();
+    s.publish_rule(request).unwrap();
+    let mut spec = Spec {
+        name: "整理复制的会议要点".into(),
+        steps: vec![Step::new(Op::Workflow(Pin { id, revision: 1 }))],
+        ..Default::default()
+    };
+    spec.conditions.tests[0].field = Field::Contains;
+    spec.conditions.tests[0].value = "会议要点".into();
+    s.change_rule(Change::Draft { id: None, spec }).unwrap();
+    s.open(Invocation::default());
+    f.frame();
+    f.click("资料库");
+    f.click("规则与流程");
+    f.click("编辑草稿 · 整理复制的会议要点");
+    f
+}
+
+#[test]
+fn wide_scope_and_stop_save_only_a_draft_before_simulation() {
+    for (w, h) in [(1244., 627.), (1100., 540.)] {
+        let mut f = workspace(w, h, false);
+        paste_conditions(&mut f);
+        assert!(f.state().rules().entries.is_empty());
+        let stale = f.button("模拟运行");
+        f.click("模拟运行");
+        f.wait(|s| !s.updating_rules() && s.rules().entries.len() == 1);
+        f.frame();
+        assert!(!f.action(stale, Action::Click));
+        f.button("运行联测");
+        let record = &f.state().rules().entries[0];
+        assert!(!record.enabled && record.active.is_none());
+        let draft = record.draft.as_ref().unwrap();
+        assert!(draft.stop && draft.hook == Hook::Paste);
+        let checks = &draft.conditions.tests;
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0].field, Field::Source);
+        assert_eq!(checks[0].value, "Chrome");
+        assert_eq!(checks[1].field, Field::Target);
+        assert_eq!(checks[1].value, "Obsidian");
+        assert_eq!(checks[2].field, Field::Kind);
+        assert_eq!(checks[2].value, "link");
+        assert!(f.state().simulation().is_none());
+        assert_eq!(f.state().stats(), (0, 0, 0));
+    }
+}
+
+#[test]
+fn wide_flow_reorders_the_fixed_example_without_saving_it() {
+    let mut f = workspace(1244., 627., true);
+    text_flow(&mut f);
+    assert!(f.exposed("保留 2 行"));
+    f.click("动作 1 · 下移");
+    f.click("动作 2 · 下移");
+    assert!(f.exposed("保留 3 行"));
+    f.click("撤销修改");
+    assert!(f.exposed("保留 2 行"));
+    switch(&mut f, "动作 3 · 启用");
+    assert!(f.exposed("保留 3 行"));
+    switch(&mut f, "动作 3 · 启用");
+    let draft = save(&mut f);
+    assert_eq!(draft.hook, Hook::Flow);
+    assert_eq!(draft.steps[2].op, Op::Transform(Transform::Deduplicate));
+    assert!(
+        !serde_json::to_string(&draft)
+            .unwrap()
+            .contains("更新安装指南")
+    );
+}
+
+#[test]
+fn wide_copy_uses_its_pinned_flow_and_keeps_the_clipboard_lane_independent() {
+    let mut f = copy_draft();
+    assert!(f.exposed("历史副本") && f.exposed("系统剪贴板 · 不回写"));
+    assert!(f.exposed("会议要点\n更新安装指南\n整理会议记录\n更新安装指南"));
+    choose(&mut f, "动作 1 · 去向", InputKey::Down);
+    assert!(f.exposed("剪贴板候选 · 仅模拟"));
+    f.click("取消");
+    let record = &f.state().rules().entries[1];
+    assert_eq!(
+        record.draft.as_ref().unwrap().steps[0].route,
+        Route::History
+    );
+    assert!(record.active.is_none() && f.state().simulation().is_none());
+    assert_eq!(f.state().stats(), (0, 0, 0));
+    assert_eq!(f.board.0.lock().unwrap().generation, 1);
+}
+
+#[test]
+#[ignore = "export U06/U13/U17 to a new CLIPLOOM_EDITOR_ARTBOOK_REVIEW directory"]
+fn export_editor_artbook() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("CLIPLOOM_EDITOR_ARTBOOK_REVIEW").expect("set a new directory"),
+    );
+    std::fs::create_dir(&dir).unwrap();
+    let mut paste = workspace(1244., 627., false);
+    paste_conditions(&mut paste);
+    super::review::save(&mut paste, &dir, "u06");
+    let mut flow = workspace(1244., 627., true);
+    text_flow(&mut flow);
+    super::review::save(&mut flow, &dir, "u13");
+    let mut copy = copy_draft();
+    super::review::save(&mut copy, &dir, "u17");
+}

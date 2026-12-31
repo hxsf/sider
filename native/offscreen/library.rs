@@ -107,11 +107,17 @@ fn choose_next(f: &mut Fixture, label: &str) {
 }
 
 fn manage(f: &mut Fixture, w: f32) {
-    f.click(if w > 745. {
-        "设置分组"
+    if w >= 1000. {
+        f.click("更多操作");
+        f.press(f.control(Role::MenuItem, "设置分组"));
+        f.release();
     } else {
-        "管理这条记录"
-    });
+        f.click(if w > 745. {
+            "设置分组"
+        } else {
+            "管理这条记录"
+        });
+    }
 }
 
 fn group_first(f: &mut Fixture, w: f32) {

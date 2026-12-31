@@ -4,6 +4,7 @@ mod db;
 #[cfg(all(test, target_os = "macos"))]
 mod guest;
 mod keys;
+mod panel;
 use crate::rules::{book::Book, plan};
 use crate::{
     model::{History, Lease, now_ms},
@@ -251,6 +252,7 @@ impl Edit {
 
 pub(crate) enum Command {
     Discover,
+    SavePanel(Option<Key>),
     Enable(Settings),
     Retry,
     Unlock,
@@ -259,7 +261,11 @@ pub(crate) enum Command {
     Finish,
 }
 pub(crate) enum Response {
-    Inactive,
+    Inactive {
+        panel_key: Option<Key>,
+        unreadable: bool,
+    },
+    PanelSaved(bool),
     Loaded(State, bool),
     Committed(
         History,
@@ -423,6 +429,8 @@ struct Worker {
     database: Option<Database>,
     last_error: Option<Error>,
     suspended: bool,
+    // Memory-only equivalent for the isolated UI harness.
+    fixture_panel: Option<Option<Key>>,
 }
 impl Worker {
     fn new(directory: Option<PathBuf>) -> Self {
@@ -432,10 +440,14 @@ impl Worker {
             database: None,
             last_error: None,
             suspended: false,
+            fixture_panel: None,
         }
     }
     fn execute(&mut self, command: Command) -> Result<Response, Error> {
         match command {
+            // A preference failure is independent of library health. Never
+            // close an active database or change capture settings for it.
+            Command::SavePanel(key) => Ok(Response::PanelSaved(self.save_panel(key))),
             Command::Discover | Command::Enable(_) | Command::Retry | Command::Unlock => {
                 self.open(command)
             }
@@ -492,7 +504,7 @@ impl Worker {
             let Some(dir) = self.directory.clone() else {
                 // Synthetic, explicitly constructed offscreen fixtures only.
                 let Some(settings) = enable.clone() else {
-                    return Ok(Response::Inactive);
+                    return Ok(self.inactive(Some(Key::DEFAULT_PANEL)));
                 };
                 self.database = Some(Database::create(
                     None,
@@ -507,7 +519,7 @@ impl Worker {
                 if self.last_error.is_some() || unlock {
                     return Err(Error::Missing);
                 }
-                return Ok(Response::Inactive);
+                return Ok(self.inactive(Some(Key::DEFAULT_PANEL)));
             }
             if self.guard.is_none() {
                 private_directory(&dir)?;
@@ -562,8 +574,9 @@ impl Worker {
         let db = self.database.as_mut().ok_or(Error::Unavailable)?;
         if db.state().settings.recording == Recording::Off {
             let Some(settings) = enable else {
+                let fallback = db.state().settings.panel_key;
                 self.deactivate()?;
-                return Ok(Response::Inactive);
+                return Ok(self.inactive(fallback));
             };
             let mut next = db.state().clone();
             next.settings = settings;

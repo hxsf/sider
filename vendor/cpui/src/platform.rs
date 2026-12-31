@@ -5,6 +5,8 @@
 pub(crate) mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
+#[cfg(target_os = "macos")]
+pub(crate) use apple::round_panel;
 #[cfg(any(windows, test))]
 mod badge_icon;
 #[cfg(any(windows, target_os = "macos"))]
@@ -681,7 +683,11 @@ pub(crate) fn shortcut_char(c: char, physical: PhysicalKey, command: bool) -> ch
     let PhysicalKey::Code(code) = physical else {
         return c;
     };
-    match code {
+    ansi_alphanumeric(code).unwrap_or(c)
+}
+
+fn ansi_alphanumeric(code: KeyCode) -> Option<char> {
+    Some(match code {
         KeyCode::KeyA => 'a',
         KeyCode::KeyB => 'b',
         KeyCode::KeyC => 'c',
@@ -718,8 +724,38 @@ pub(crate) fn shortcut_char(c: char, physical: PhysicalKey, command: bool) -> ch
         KeyCode::Digit7 => '7',
         KeyCode::Digit8 => '8',
         KeyCode::Digit9 => '9',
-        _ => c,
-    }
+        _ => return None,
+    })
+}
+
+/// Physical positions used by the desktop hotkey APIs. A layout may turn
+/// Option + a letter into an accented character, or Shift + 1 into '!'.
+pub(crate) fn recorded_key(physical: PhysicalKey) -> Option<crate::KeyCode> {
+    use crate::{Key, KeyCode as Recorded};
+    use KeyCode::*;
+    let PhysicalKey::Code(code) = physical else {
+        return Some(Recorded::Char(char::REPLACEMENT_CHARACTER));
+    };
+    Some(Recorded::Char(match code {
+        ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight
+        | ShiftLeft | ShiftRight | Fn => return None,
+        Escape => return Some(Recorded::Named(Key::Escape)),
+        Tab => return Some(Recorded::Named(Key::Tab)),
+        Enter | NumpadEnter => return Some(Recorded::Named(Key::Enter)),
+        Space => return Some(Recorded::Named(Key::Space)),
+        Backquote => '`',
+        Minus => '-',
+        Equal => '=',
+        BracketLeft => '[',
+        BracketRight => ']',
+        Backslash => '\\',
+        Semicolon => ';',
+        Quote => '\'',
+        Comma => ',',
+        Period => '.',
+        Slash => '/',
+        _ => ansi_alphanumeric(code).unwrap_or(char::REPLACEMENT_CHARACTER),
+    }))
 }
 
 /// Lowercase key without modifiers (Option + S on macOS types ß but is still S).

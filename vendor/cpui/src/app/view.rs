@@ -222,6 +222,9 @@ pub(super) struct View {
     pub(super) held: bool,
     #[cfg(target_os = "macos")]
     presentation_retry: PresentationRetry,
+    /// Refresh the AppKit shadow only after presenting at the new geometry.
+    #[cfg(target_os = "macos")]
+    panel_resized: bool,
     /// Take the keyboard once shown.
     pub(super) focus_on_show: bool,
     /// Move to the middle before it first shows.
@@ -354,6 +357,8 @@ impl View {
             held: false,
             #[cfg(target_os = "macos")]
             presentation_retry: PresentationRetry::default(),
+            #[cfg(target_os = "macos")]
+            panel_resized: false,
             focus_on_show: false,
             center,
             maximize_button: None,
@@ -460,6 +465,12 @@ impl View {
         self.decorations && !(cfg!(windows) && transparent)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn isolated_panel(&self) -> bool {
+        self.key == Window::MAIN && !self.decorations && !self.options.resizable
+            && crate::isolation::enabled()
+    }
+
     /// Whether the window keeps the system's sizing frame outside its content: on Windows, one
     /// without decorations that the user may resize, unless it keeps alpha.
     pub(super) fn has_sizing_frame(&self, transparent: bool) -> bool {
@@ -530,12 +541,17 @@ impl View {
                     .with_fullsize_content_view(true)
                     .with_title_hidden(true);
             }
-            // The system would draw a shadow around what the first frame showed.
-            attributes = attributes.with_has_shadow(!transparent);
+            // The isolated panel supplies a stable, rounded alpha silhouette.
+            attributes = attributes.with_has_shadow(!transparent || self.isolated_panel());
         }
         #[cfg(windows)]
         {
-            use winit::platform::windows::WindowAttributesExtWindows;
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            if self.isolated_panel() && !transparent {
+                // DWM chooses the supported radius. No layered window or
+                // persistent region that could interfere with hidden restore.
+                attributes = attributes.with_corner_preference(CornerPreference::Round);
+            }
             // The window takes drops of its own, which also tell where the pointer is.
             attributes =
                 attributes.with_skip_taskbar(options.skip_taskbar).with_drag_and_drop(false);
@@ -762,6 +778,16 @@ impl View {
         // a frame that resizes it each time.
         let wait = !self.shown && resized && !self.held;
         self.held |= wait;
+        #[cfg(target_os = "macos")]
+        if self.transparent && self.isolated_panel() && output.drawn
+            && ((!self.shown && !wait && parent_shown)
+                || (self.shown && self.panel_resized && !resized))
+        {
+            // A failed draw keeps this pending. Ordinary text, hover and
+            // animation frames must not continuously invalidate the shadow.
+            self.panel_resized = false;
+            platform::round_panel(&window);
+        }
         if !self.shown && !wait && parent_shown {
             self.show(&window);
             if startup {
@@ -1037,6 +1063,10 @@ impl View {
 
     /// Follows a new size or scale of the window.
     fn resized(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.panel_resized = true;
+        }
         // Keep the layout while minimized.
         self.minimized = self.window().is_some_and(|window| {
             let size = window.inner_size();
@@ -1610,6 +1640,10 @@ impl View {
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
+                if self.ctx.input.recorder.is_some() {
+                    self.ctx.input.recorder = Some(recorder_mods(self.modifiers));
+                    self.redraw();
+                }
                 let command = match platform::apple_keys() {
                     true => self.modifiers.super_key(),
                     false => self.modifiers.control_key(),
@@ -1644,6 +1678,31 @@ impl View {
                             self.ctx.waker.wake();
                         }
                     }
+                }
+                // The previous isolated frame explicitly requested a local
+                // recorder. Never turn a recorded chord into paste or text.
+                if self.ctx.input.recorder.is_some() {
+                    if self.visible && self.shown && self.ctx.window_focused
+                        && !self.ctx.input.cancel && !is_synthetic && !event.repeat
+                    {
+                        let mods = recorder_mods(self.modifiers);
+                        self.ctx.input.recorder = Some(mods);
+                        if let Some(key) = platform::recorded_key(event.physical_key) {
+                            if cfg!(target_os = "linux") {
+                                let down = &mut self.ctx.input.recorded_down;
+                                down.retain(|k| *k != key);
+                                if event.state == ElementState::Pressed {
+                                    down.push(key);
+                                }
+                            }
+                            if event.state == ElementState::Pressed {
+                                self.ctx.input.push_shortcut(Shortcut { key, mods });
+                            }
+                        }
+                        self.touched = true;
+                        self.redraw();
+                    }
+                    return;
                 }
                 // The input method CPUI owns (X11) sees the key first and may consume it.
                 if !is_synthetic
@@ -1726,6 +1785,11 @@ impl View {
                 self.redraw();
             }
             WindowEvent::Focused(focused) => {
+                if !focused && self.ctx.input.recorder.is_some() {
+                    // A fast switch away and back still ends recording.
+                    self.ctx.input.cancel = true;
+                    self.redraw();
+                }
                 // A switch away cancels an in-flight dismissal even if the
                 // window already regained focus by the time AppKit is queried.
                 if !focused && crate::isolation::enabled() && self.visible && self.ctx.window_focused {
@@ -1973,6 +2037,11 @@ fn finish_file_dialog(pending: &mut Option<Arc<Id>>, request: &Arc<Id>) -> Optio
 fn frame_interval(millihertz: Option<u32>) -> Duration {
     let rate = millihertz.filter(|&mhz| mhz >= 20_000).unwrap_or(60_000);
     Duration::from_micros(1_000_000_000 / u64::from(rate))
+}
+
+fn recorder_mods(modifiers: ModifiersState) -> crate::Mods {
+    // Do not silently turn a Windows-key chord into one without it.
+    crate::Mods { cmd: modifiers.super_key(), ..platform::mods(modifiers) }
 }
 
 fn named_key(key: NamedKey) -> Option<Key> {

@@ -36,6 +36,7 @@ struct State {
     // System Accessibility consent may outlive an app session. It does not
     // by itself authorise target inspection for this session.
     send_enabled: Cell<bool>,
+    binding_capture: Cell<bool>,
     feedback_expired: Cell<bool>,
 }
 
@@ -60,6 +61,7 @@ impl State {
         let new = if active { old | bit } else { old & !bit };
         self.suspended.set(new);
         if old == 0 && new != 0 {
+            self.binding_capture.set(false);
             self.forget();
             (self.sink)(NativeEvent::Lock);
         } else if old != 0 && new == 0 {
@@ -68,9 +70,16 @@ impl State {
         }
     }
 
-    fn hotkey(&self, binding: Binding) {
+    fn hotkey(&self, binding: Binding, key: Key) {
+        if self.suspended.get() != 0 {
+            return;
+        }
+        if self.binding_capture.get() {
+            (self.sink)(NativeEvent::Recorded(key));
+            return;
+        }
         let enabled = self.send_enabled.get();
-        if self.suspended.get() != 0 || (binding == Binding::Direct && !enabled) {
+        if binding == Binding::Direct && !enabled {
             return;
         }
         // Do not replace an in-flight target or derive a second operation
@@ -142,6 +151,7 @@ impl Host for Desktop {
             serial: Cell::new(0),
             suspended: Cell::new(0),
             send_enabled: Cell::new(false),
+            binding_capture: Cell::new(false),
             feedback_expired: Cell::new(false),
         });
         ACTIVE.with(|slot| slot.replace(Rc::downgrade(&state)));
@@ -157,6 +167,14 @@ impl Host for Desktop {
     }
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
         self.state.keys.bind(binding, key)
+    }
+    fn binding_released(&self, key: Key) -> bool {
+        self.state.suspended.get() == 0 && self.state.keys.binding_released(key)
+    }
+    fn set_binding_capture(&mut self, active: bool) {
+        self.state
+            .binding_capture
+            .set(active && self.state.suspended.get() == 0);
     }
     fn tray_available(&self) -> bool {
         self.menu.available()

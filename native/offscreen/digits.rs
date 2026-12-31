@@ -214,3 +214,34 @@ fn export_digit_ui() {
         untouched(&f);
     }
 }
+
+#[test]
+fn wheel_and_trackpad_snap_to_visible_cards_without_writing_or_selecting_after_refresh() {
+    let mut f = ready(1312., true);
+    let ids = f.state().matching().to_vec();
+    f.ctx.input.pointer = Some((80., 135.));
+    f.frame();
+    let wheel = |f: &mut Fixture, notch: bool, x: f32, y: f32| {
+        f.ctx.input.scroll_notches = notch;
+        f.ctx.input.scroll_x = x;
+        f.ctx.input.scroll = y;
+        f.frame();
+    };
+    wheel(&mut f, true, 0., 18.);
+    assert_eq!(f.state().selected.entry(), Some(ids[1]));
+    wheel(&mut f, false, 40., 0.);
+    assert_eq!(f.state().selected.entry(), Some(ids[1]));
+    wheel(&mut f, false, 58., 0.);
+    assert_eq!(f.state().selected.entry(), Some(ids[2]));
+    f.frame();
+    chord(&mut f, '5');
+    assert_eq!(f.state().selected.entry(), Some(ids[6]));
+    wheel(&mut f, true, 0., -18.);
+    assert_eq!(f.state().selected.entry(), Some(ids[5]));
+    f.shell.session.as_mut().unwrap().refresh();
+    f.frame();
+    wheel(&mut f, true, 0., 18.);
+    assert!(f.state().selected.entry().is_none());
+    f.frame();
+    untouched(&f);
+}

@@ -48,28 +48,15 @@ fn unsigned(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(i)?;
     u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(i, value))
 }
-fn encode_key(key: Option<Key>) -> &'static str {
-    match key {
-        None => "",
-        Some(Key::V) => "V",
-        Some(Key::B) => "B",
-        Some(Key::K) => "K",
-        Some(Key::J) => "J",
-        Some(Key::H) => "H",
-        Some(Key::Y) => "Y",
-    }
+fn encode_key(key: Option<Key>) -> String {
+    key.map(Key::encode).unwrap_or_default()
 }
-fn decode_key(s: &str) -> Result<Option<Key>, Error> {
-    Ok(match s {
-        "" => None,
-        "V" => Some(Key::V),
-        "B" => Some(Key::B),
-        "K" => Some(Key::K),
-        "J" => Some(Key::J),
-        "H" => Some(Key::H),
-        "Y" => Some(Key::Y),
-        _ => return Err(Error::Invalid),
-    })
+fn decode_key(value: &str) -> Result<Option<Key>, Error> {
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        Key::decode(value).map(Some).ok_or(Error::Invalid)
+    }
 }
 
 fn raw_recording(r: Recording) -> i64 {

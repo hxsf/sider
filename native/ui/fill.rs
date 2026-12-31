@@ -3,6 +3,7 @@
 use super::{cards::prefix, *};
 use cliploom::{
     model::ViewKey,
+    platform::Payload,
     template::{
         catalog::Definition,
         pattern::{Field, parse},
@@ -14,16 +15,40 @@ use zeroize::Zeroize;
 
 const FIELD_BYTES: usize = 4 * 1024;
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+struct Presented {
+    request: u64,
+    revision: u64,
+    complete: bool,
+    copy: bool,
+    empty: bool,
+    paste: bool,
+    review: bool,
+}
+
+enum Decision {
+    Cancel,
+    Continue,
+    Copy,
+    Empty,
+    Paste,
+    Review,
+}
+
 pub(super) struct Fill {
     scope: u64,
     source: ViewKey,
+    upstream: Option<Arc<Payload>>,
+    uses_input: bool,
+    rule_field: bool,
+    rule_count: usize,
     choices: Vec<Arc<Definition>>,
     labels: Vec<(usize, String)>,
     choice: usize,
     fields: Vec<Field>,
     values: Vec<Option<String>>,
     request: Option<u64>,
-    presented: Option<u64>,
+    presented: Option<Presented>,
     error: Option<&'static str>,
     paste_blocked: bool,
 }
@@ -55,6 +80,7 @@ impl Fill {
         self.presented = None;
         match parse(&self.choices[self.choice].body) {
             Ok(pattern) => {
+                self.uses_input = pattern.needs_input();
                 self.fields = pattern.fields().to_vec();
                 self.values.resize(self.fields.len(), None);
                 self.update(s);
@@ -173,11 +199,12 @@ impl Fill {
     }
 
     fn preview(&self, ui: &mut Ui<'_>, s: &State) {
+        let tiny = ui.window_size().0 < 640. && ui.window_size().1 < 352.;
         let result = self.result(s);
         let text = result.filter(|p| p.ready()).and_then(|p| p.result.as_ref());
         ui.row()
             .w_fill()
-            .h(28)
+            .h(if tiny { 19 } else { 28 })
             .items_center()
             .gap(8)
             .children(|ui| {
@@ -205,7 +232,10 @@ impl Fill {
                     .text_color(WARN)
                     .w_fill();
             }
-            ui.text(shown).text_size(15).line_height(22).w_fill();
+            ui.text(shown)
+                .text_size(if tiny { 13 } else { 15 })
+                .line_height(if tiny { 18 } else { 22 })
+                .w_fill();
         } else if result.is_some_and(|p| p.pending) {
             hint(ui, "正在生成预览…");
         } else {
@@ -247,6 +277,13 @@ impl Panel {
         let mut page = Fill {
             scope: s.scope,
             source,
+            upstream: s
+                .preview()
+                .filter(|p| p.ready())
+                .and_then(|p| p.result.clone()),
+            uses_input: false,
+            rule_field: s.preview().is_some_and(|p| p.missing.is_some()),
+            rule_count: s.preview().map_or(0, |p| p.matched.len()),
             choices,
             labels,
             choice: 0,
@@ -309,6 +346,80 @@ impl Panel {
             ui.take_key(Key::Enter);
             ui.take_key(Key::Space);
         }
+
+        let h = ui.window_size().1;
+        let large = w >= 840. && h >= 415.;
+        let padding = if large {
+            0
+        } else if h < 352. {
+            10
+        } else {
+            12
+        };
+        let decision = ui
+            .column()
+            .fill()
+            .p(padding)
+            .gap(if large { 0 } else { 8 })
+            .children(|ui| {
+                let changed = if large {
+                    page.wide_form(ui, s, w, ime)?
+                } else {
+                    page.compact_form(ui, s, w, ime)?
+                };
+                if ui.take_isolated_paste() {
+                    page.paste_blocked = true;
+                }
+                page.decide(ui, s, w, large, ime || changed)
+            });
+        let Some(decision) = decision else { return };
+        if matches!(decision, Decision::Cancel) {
+            self.cancel_fill(ui, s);
+            return;
+        }
+        let previous = page.result(s).and_then(|p| p.result.clone());
+        match s.confirm_template() {
+            Ok(()) => {
+                self.fill = None;
+                self.actions_scope = Some(s.scope);
+                self.presented_action = None;
+                self.editing = false;
+                ui.clear_focus();
+                // Confirming a fill issues a new view key. An explicit output
+                // button may use it only for the exact same rendered value.
+                if let Some(value) = previous
+                    && let Some(p) = s.preview()
+                    && p.ready()
+                    && p.result
+                        .as_ref()
+                        .is_some_and(|now| Arc::ptr_eq(now, &value))
+                    && s.selected.ready() == Some(p.view)
+                {
+                    match decision {
+                        Decision::Continue | Decision::Cancel => (),
+                        Decision::Copy => Self::submit(s, Intent::Copy),
+                        Decision::Empty => {
+                            if let Err(e) = s.copy_to_empty(p.view) {
+                                s.message = Some(e.message())
+                            }
+                        }
+                        Decision::Paste => Self::submit(s, Intent::Paste),
+                        Decision::Review => s.review_paste(),
+                    }
+                }
+            }
+            Err(error) => {
+                page.presented = None;
+                page.error = Some(error);
+            }
+        }
+        ui.request_repaint();
+        s.wake();
+    }
+}
+
+impl Fill {
+    fn compact_form(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> Option<bool> {
         let narrow = w < 640.;
         let mut switched = false;
         ui.row()
@@ -319,7 +430,7 @@ impl Panel {
             .children(|ui| {
                 ui.text("套用模板").text_size(18).font_semibold();
                 switched = ui
-                    .select(&mut page.choice, &page.labels)
+                    .select(&mut self.choice, &self.labels)
                     .w_fill()
                     .aria_label("选择模板")
                     .disabled(ime)
@@ -327,10 +438,10 @@ impl Panel {
             });
         if switched {
             ui.clear_focus();
-            page.select(s);
+            self.select(s);
             ui.request_repaint();
             s.wake();
-            return;
+            return None;
         }
 
         let mut changed = false;
@@ -348,81 +459,436 @@ impl Panel {
             } else {
                 form.w((w * 0.4).clamp(272., 420.)).h_fill()
             };
-            form.children(|ui| changed = page.inputs(ui, ime, narrow));
+            form.children(|ui| {
+                changed = self.inputs(ui, ime, narrow);
+                if !narrow
+                    && self.uses_input
+                    && self.fields.len() <= 1
+                    && let Some(data) = &self.upstream
+                {
+                    hint(ui, "上一步内容");
+                    ui.text(prefix(&data.text, 1024))
+                        .mono()
+                        .text_size(13)
+                        .line_height(18)
+                        .text_color(MUTED)
+                        .w_fill();
+                }
+            });
             if changed {
-                page.update(s);
+                self.update(s);
                 ui.request_repaint();
             }
-            ui.key(("template-result", page.request), |ui| {
+            ui.key(("template-result", self.request), |ui| {
+                let tiny = narrow && ui.window_size().1 < 352.;
                 ui.scroll()
                     .fill()
                     .bg(WHITE)
                     .rounded(12)
                     .border(1, STROKE)
-                    .p(10)
-                    .gap(6)
-                    .children(|ui| page.preview(ui, s));
+                    .p(if tiny { 6 } else { 10 })
+                    .gap(if tiny { 3 } else { 6 })
+                    .children(|ui| self.preview(ui, s));
             });
         });
-        if ui.take_isolated_paste() {
-            page.paste_blocked = true;
-        }
-        let ready = page
-            .result(s)
-            .filter(|p| p.ready() || s.next_rule_field())
-            .map(|p| p.request);
-        let enabled = !changed && !ime && !s.busy() && ready.is_some();
-        let mut cancel = false;
-        let mut confirm = false;
+        Some(changed)
+    }
+
+    fn wide_form(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> Option<bool> {
+        let tall = ui.window_size().1 >= 512.;
+        let label = if self.rule_field {
+            "规则带入    /    补填必填项".to_string()
+        } else if self.rule_count > 0 {
+            format!("规则带入 {} 条    /    手动追加", self.rule_count)
+        } else {
+            "来源为本次处理结果".to_string()
+        };
         ui.row()
+            .h(if tall { 64 } else { 52 })
             .w_fill()
-            .h(40)
+            .px(22)
             .items_center()
             .gap(10)
             .children(|ui| {
-                ui.text(if page.paste_blocked {
-                    if narrow {
-                        "请直接输入"
-                    } else {
-                        "请直接输入，此处不读取系统剪贴板"
-                    }
-                } else if narrow {
-                    "仅本次填写"
-                } else {
-                    "仅本次使用，应用模板不会复制或粘贴"
-                })
-                .w_fill()
-                .truncate()
-                .text_size(13)
-                .text_color(MUTED);
-                cancel = ui.button("取消").outline().disabled(ime).clicked();
-                confirm = ui.key(("accept-template", ready), |ui| {
-                    ui.button("应用模板").primary().disabled(!enabled).clicked()
-                });
+                ui.image(logo()).size(30, 30);
+                ui.text("套用模板").font_bold().text_size(19);
+                ui.row().w_fill().h(32).drag_window();
+                ui.text(label).text_size(14).text_color(MUTED);
             });
-
-        // A queued press from an earlier result cannot confirm the output
-        // that has only just become ready in this pass.
-        let seen = page.presented == ready;
-        page.presented = ready;
-        if cancel {
-            self.cancel_fill(ui, s);
-        } else if confirm && enabled && seen {
-            match s.confirm_template() {
-                Ok(()) => {
-                    self.fill = None;
-                    self.actions_scope = Some(s.scope);
-                    self.presented_action = None;
-                    self.editing = false;
-                    ui.clear_focus();
+        line(ui);
+        let margin = if tall { 34 } else { 22 };
+        let mut switched = false;
+        let mut changed = false;
+        ui.row()
+            .fill()
+            .py(if tall { 21 } else { 12 })
+            .children(|ui| {
+                ui.column()
+                    .w((w * 0.469).floor())
+                    .h_fill()
+                    .px(margin)
+                    .gap(if tall { 16 } else { 9 })
+                    .children(|ui| {
+                        let mut theme = ui.theme();
+                        theme.font_size = if tall { 20. } else { 17. };
+                        theme.control_height = if tall { 42. } else { 36. };
+                        ui.with_theme(theme, |ui| {
+                            switched = ui
+                                .select(&mut self.choice, &self.labels)
+                                .w_fill()
+                                .aria_label("选择模板")
+                                .disabled(ime || self.rule_field)
+                                .changed();
+                        });
+                        if switched {
+                            return;
+                        }
+                        ui.scroll()
+                            .fill()
+                            .gap(if tall { 14 } else { 9 })
+                            .children(|ui| {
+                                changed = self.inputs(ui, ime, false);
+                                if self.uses_input {
+                                    ui.row().w_fill().gap(13).items_center().children(|ui| {
+                                        ui.text("内容").font_semibold().text_size(15);
+                                        chip(ui, "沿用上一步", TEAL, PALE);
+                                    });
+                                    if let Some(upstream) = &self.upstream {
+                                        ui.column()
+                                            .w_fill()
+                                            .rounded(9)
+                                            .border(1, STROKE)
+                                            .p(16)
+                                            .bg(WASH)
+                                            .children(|ui| {
+                                                let shown = prefix(&upstream.text, 4096);
+                                                ui.text(shown)
+                                                    .w_fill()
+                                                    .mono()
+                                                    .line_height(24)
+                                                    .text_size(15);
+                                                if shown.len() < upstream.text.len() {
+                                                    hint(ui, "仅展示前 4 KiB");
+                                                }
+                                            });
+                                    } else {
+                                        ui.text("由规则提供上一步内容，补齐字段后核对完整结果。")
+                                            .text_color(MUTED)
+                                            .w_fill();
+                                    }
+                                }
+                                ui.text(if self.rule_field {
+                                    "取消后回到待填状态。"
+                                } else {
+                                    "取消会清除本次填写的内容。"
+                                })
+                                .text_size(14)
+                                .text_color(MUTED)
+                                .w_fill();
+                            });
+                    });
+                if switched {
+                    return;
                 }
-                Err(error) => {
-                    page.presented = None;
-                    page.error = Some(error);
+                if changed {
+                    self.update(s);
+                    ui.request_repaint();
                 }
-            }
+                ui.column().w(1).h_fill().bg(STROKE);
+                ui.column()
+                    .fill()
+                    .px(margin)
+                    .gap(if tall { 18 } else { 10 })
+                    .children(|ui| {
+                        let result = self.result(s);
+                        let complete = result.is_some_and(Preview::ready);
+                        ui.row().w_fill().h(42).items_center().children(|ui| {
+                            ui.text("实时预览")
+                                .font_bold()
+                                .text_size(if tall { 21 } else { 18 });
+                            ui.spacer();
+                            let pending = result.is_some_and(|p| p.pending);
+                            let state = if pending {
+                                "生成中"
+                            } else if complete {
+                                "字段齐全"
+                            } else if s.next_rule_field() {
+                                "还有待填项"
+                            } else {
+                                "待填写"
+                            };
+                            chip(
+                                ui,
+                                state,
+                                if complete { TEAL } else { MUTED },
+                                if complete { PALE } else { WASH },
+                            );
+                        });
+                        ui.key(("filled", self.request), |ui| {
+                            ui.scroll()
+                                .fill()
+                                .bg(Color::hex(0xeff6f2))
+                                .rounded(13)
+                                .p(if tall { 23 } else { 16 })
+                                .gap(if tall { 17 } else { 11 })
+                                .children(|ui| {
+                                    if let Some(value) =
+                                        result.filter(|p| p.ready()).and_then(|p| p.result.as_ref())
+                                    {
+                                        let shown = prefix(&value.text, 16 * 1024);
+                                        ui.text(shown)
+                                            .w_fill()
+                                            .text_size(16)
+                                            .line_height(24)
+                                            .text_color(TEAL);
+                                        if value.text.len() > shown.len() {
+                                            ui.text("仅预览前 16 KiB，操作使用全文。")
+                                                .text_color(WARN)
+                                                .w_fill();
+                                        } else {
+                                            let definition = &self.choices[self.choice];
+                                            let note = if definition.id == 0
+                                                && definition.revision == 1
+                                                && !self.rule_field
+                                            {
+                                                "输出为 Markdown 源文本。"
+                                            } else {
+                                                "预览与复制内容一致。"
+                                            };
+                                            ui.text(note).w_fill().text_color(MUTED).text_size(14);
+                                        }
+                                    } else if s.next_rule_field() {
+                                        ui.text("还有未填写的步骤，点「继续处理」回到动作页。")
+                                            .w_fill()
+                                            .text_color(WARN);
+                                    } else if result.is_some_and(|p| p.pending) {
+                                        hint(ui, "正在生成预览…");
+                                    } else {
+                                        let missing = self
+                                            .fields
+                                            .iter()
+                                            .zip(&self.values)
+                                            .any(|(field, v)| field.required && v.is_none());
+                                        let error = self
+                                            .error
+                                            .or_else(|| result.and_then(|p| p.error.as_deref()));
+                                        let note = if missing && self.error.is_none() {
+                                            "请填写必填项并核对结果"
+                                        } else {
+                                            error.unwrap_or("请先核对输入内容")
+                                        };
+                                        ui.text(note).w_fill().text_color(if missing {
+                                            MUTED
+                                        } else {
+                                            WARN
+                                        });
+                                    }
+                                    line(ui);
+                                    ui.row().w_fill().gap(16).items_center().children(|ui| {
+                                        hint(ui, "目标");
+                                        ui.text(s.target_name().map_or_else(
+                                            || "仅复制".into(),
+                                            |name| cards::display_name(name, 32),
+                                        ))
+                                        .font_medium()
+                                        .w_fill()
+                                        .truncate()
+                                        .text_color(MUTED);
+                                    });
+                                });
+                        });
+                        let warning = if self.paste_blocked {
+                            "请直接输入，此处不读取系统剪贴板。"
+                        } else {
+                            "本次填写值不会自动写入模板或规则。"
+                        };
+                        ui.text(warning).text_size(14).text_color(MUTED).w_fill();
+                    });
+            });
+        if switched {
+            ui.clear_focus();
+            self.select(s);
             ui.request_repaint();
             s.wake();
+            return None;
+        }
+        Some(changed)
+    }
+
+    fn decide(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &State,
+        w: f32,
+        large: bool,
+        blocked: bool,
+    ) -> Option<Decision> {
+        let ready = self
+            .result(s)
+            .filter(|p| p.ready() || s.next_rule_field())
+            .map(|p| Presented {
+                request: p.request,
+                revision: p.view.revision,
+                complete: p.ready(),
+                copy: s.anchor_ready() && !s.destination_pending(),
+                empty: s.may_fill_empty() && !s.destination_pending(),
+                paste: s.target_available() && !s.updating_rules(),
+                review: s.paste_review_required(),
+            });
+        let seen = self.presented == ready;
+        self.presented = ready;
+        let enabled = !blocked && !s.busy() && ready.is_some();
+        let complete = enabled && ready.is_some_and(|r| r.complete) && ui.window_focused();
+        let narrow = w < 600.;
+        let tall = large && ui.window_size().1 >= 512.;
+        let left = if large { if tall { 34 } else { 22 } } else { 0 };
+        let mut decision = None;
+        if large {
+            ui.row().w_fill().px(left).children(line);
+        }
+        ui.row()
+            .w_fill()
+            .px(left)
+            .h(if tall {
+                94
+            } else if large {
+                70
+            } else {
+                40
+            })
+            .gap(if narrow { 5 } else { 12 })
+            .items_center()
+            .children(|ui| {
+                let cancel = ui.button("取消").outline().disabled(blocked);
+                if (if large {
+                    cancel.w(105)
+                } else if narrow {
+                    cancel.small()
+                } else {
+                    cancel
+                })
+                .clicked()
+                {
+                    decision = Some(Decision::Cancel);
+                    return;
+                }
+                if !large && !narrow {
+                    ui.text(if self.paste_blocked {
+                        "请直接输入，不读系统剪贴板"
+                    } else {
+                        "仅本次填写"
+                    })
+                    .text_color(MUTED)
+                    .w_fill()
+                    .truncate()
+                    .text_size(13);
+                } else {
+                    ui.spacer();
+                }
+                ui.key(("template-choice", ready), |ui| {
+                    let apply = ui
+                        .button("继续处理")
+                        .aria_label("应用模板")
+                        .tooltip("仅追加这一步，不复制或粘贴")
+                        .outline()
+                        .disabled(!enabled);
+                    if (if large {
+                        apply.w(164)
+                    } else if narrow {
+                        apply.small()
+                    } else {
+                        apply
+                    })
+                    .clicked()
+                    {
+                        decision = Some(Decision::Continue);
+                        return;
+                    }
+                    if s.next_rule_field() || s.destination_pending() {
+                        return;
+                    }
+                    let empty = s.may_fill_empty();
+                    let copy_label = if empty {
+                        "替换剪贴板并复制"
+                    } else {
+                        "复制到剪贴板"
+                    };
+                    let copy = ui
+                        .button(if narrow && !empty {
+                            "复制"
+                        } else {
+                            copy_label
+                        })
+                        .aria_label(copy_label)
+                        .tooltip(if empty {
+                            "仅在剪贴板仍为空时复制"
+                        } else {
+                            "只复制当前预览结果"
+                        })
+                        .disabled(!complete || !(empty || s.anchor_ready()));
+                    let can_paste = s.target_available() && !empty;
+                    let copy = if can_paste {
+                        copy.outline()
+                    } else {
+                        copy.primary()
+                    };
+                    if (if large {
+                        copy.w(170)
+                    } else if narrow {
+                        copy.small()
+                    } else {
+                        copy
+                    })
+                    .clicked()
+                    {
+                        decision = Some(if empty {
+                            Decision::Empty
+                        } else {
+                            Decision::Copy
+                        });
+                        return;
+                    }
+                    if can_paste {
+                        let review = s.paste_review_required();
+                        let target = s.target_name().unwrap_or("原窗口");
+                        let name = |limit| {
+                            if review {
+                                "预览粘贴规则".to_owned()
+                            } else {
+                                format!("粘贴至 {}", cards::display_name(target, limit))
+                            }
+                        };
+                        let label = name(if large || w >= 720. { 9 } else { 5 });
+                        let full = name(80);
+                        let short = if review { "预览规则" } else { "粘贴" };
+                        let paste = ui
+                            .button(if narrow { short } else { label.as_str() })
+                            .aria_label(&full)
+                            .tooltip(&full)
+                            .primary()
+                            .disabled(!complete || !s.anchor_ready() || s.updating_rules());
+                        if (if large {
+                            paste.w(204)
+                        } else if narrow {
+                            paste.small()
+                        } else {
+                            paste
+                        })
+                        .clicked()
+                        {
+                            decision = Some(if review {
+                                Decision::Review
+                            } else {
+                                Decision::Paste
+                            });
+                        }
+                    }
+                });
+            });
+        match decision {
+            Some(Decision::Cancel) => decision,
+            _ if enabled && seen => decision,
+            _ => None,
         }
     }
 }

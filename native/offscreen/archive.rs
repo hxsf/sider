@@ -35,10 +35,15 @@ fn started(w: f32, h: f32, local: bool) -> Fixture {
 }
 
 fn offer(f: &mut Fixture, data: Payload) {
+    offer_from(f, data, Origin::Unknown);
+}
+
+fn offer_from(f: &mut Fixture, data: Payload, origin: Origin) {
     let count = f.state().count();
     let mut b = f.board.0.lock().unwrap();
     b.generation += 1;
     b.own = false;
+    b.origin = origin;
     b.data = data;
     drop(b);
     (f.signal)(NativeEvent::Changed);
@@ -436,6 +441,140 @@ fn the_browser_identifies_the_rule_version_and_only_exposes_stored_content() {
     assert!(f.state().in_archive() && f.state().visible);
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn last_action(w: f32, h: f32) -> Fixture {
+    let mut f = started(w, h, true);
+    f.shell.session.as_mut().unwrap().set_images(true);
+    f.wait(|s| s.primed() && !s.is_saving());
+    let mut publish = |source: &str, payload: Payload| {
+        offer_from(&mut f, payload, Origin::Verified(source.into()));
+    };
+    publish("设计稿", Payload::plain("#006D60"));
+    publish(
+        "VS Code",
+        Payload::plain(r#"{"theme":"forest","padding":16}"#),
+    );
+    publish("备忘录", Payload::plain("出发前的清单\n车票、证件和充电器"));
+    publish("截图", super::pictures::landscape(640, 360));
+    publish(
+        "Chrome",
+        Payload::plain("https://example.com/guide?id=42&utm_source=newsletter#install"),
+    );
+    f.toggle();
+    f.key(InputKey::Space);
+    f.click("清理跟踪参数");
+    f.wait(|s| s.output_text() == Some("https://example.com/guide?id=42#install"));
+    f.click("复制结果");
+    f.wait(|s| !s.visible && !s.busy());
+    enter(&mut f);
+    f.click("查看第 1 条");
+    assert!(f.exposed("上次手动动作") && f.exposed("清理跟踪参数"));
+    assert_eq!(f.state().stats(), (5, 1, 0));
+    f
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn only_the_original_event_can_reuse_or_clear_its_manual_steps() {
+    let mut f = last_action(1244., 627.);
+    let old = f.button("从动作创建规则");
+    f.click("查看第 3 条");
+    assert!(f.state().last_manual_rule().is_none());
+    assert!(!f.exposed("上次手动动作") && !f.action(old, Action::Click));
+    f.click("查看第 1 条");
+    let before = f.state().stats();
+    f.click("清除动作");
+    assert!(f.state().last_manual_rule().is_none());
+    assert!(!f.exposed("上次手动动作") && f.exposed("newsletter"));
+    f.click("规则与流程");
+    assert_eq!(f.state().screen, Screen::Settings);
+    assert!(f.state().last_manual_rule().is_none() && f.state().rules().entries.is_empty());
+    assert_eq!(f.state().stats(), before);
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn create_rule_opens_an_unsaved_draft_without_copying_the_url() {
+    let mut f = last_action(1250., 760.);
+    let expected = f.state().last_manual_rule().unwrap();
+    f.click("从动作创建规则");
+    assert_eq!(f.state().screen, Screen::Settings);
+    assert!(f.state().target_name().is_none() && !f.exposed("newsletter"));
+    assert!(f.state().rules().entries.is_empty());
+    f.click("保存草稿");
+    f.wait(|s| !s.is_saving() && s.rules().entries.len() == 1);
+    let draft = &f.state().rules().entries[0];
+    assert!(draft.draft.as_ref() == Some(&expected) && draft.active.is_none() && !draft.enabled);
+    assert_eq!(f.state().stats(), (5, 1, 0));
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn last_action_editor_expires_immediately_when_its_configuration_is_forgotten() {
+    let mut f = last_action(1160., 760.);
+    f.click("从动作创建规则");
+    let save = f.button("保存草稿");
+    f.shell.session.as_mut().unwrap().forget_last_manual_rule();
+    f.frame();
+    assert!(!f.action(save, Action::Click));
+    assert!(!f.exposed("Chrome") && !f.exposed("合成验收接收端长名称测试"));
+    assert!(f.state().rules().entries.is_empty());
+    assert_eq!(f.state().stats(), (5, 1, 0));
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn a_compact_archive_can_reach_the_action_and_leave_without_changing_the_clipboard() {
+    for (w, h) in [(768., 525.), (360., 360.)] {
+        let mut f = last_action(w, h);
+        f.ctx.input.pointer = Some((w / 2., h * 0.75));
+        f.ctx.input.scroll = 480.;
+        f.frame();
+        f.click("清除动作");
+        assert!(f.state().last_manual_rule().is_none());
+        f.click("返回列表");
+        assert!(f.state().in_archive() && f.exposed("查看第 1 条"));
+        assert_eq!(f.state().stats(), (5, 1, 0));
+    }
+}
+
+#[test]
+fn sidebar_opens_real_management_pages_and_retires_the_record_action() {
+    for (section, destination) in [
+        ("管理模板", "新建模板"),
+        ("规则与流程", "新建规则"),
+        ("隐私与权限", "只采集来源已核实的内容"),
+        ("偏好设置", "录制面板快捷键"),
+    ] {
+        let mut f = started(1244., 627., true);
+        offer(&mut f, Payload::plain("试用记录"));
+        enter(&mut f);
+        let stale = f.button("复制纯文本");
+        f.click(section);
+        assert_eq!(f.state().screen, Screen::Settings);
+        assert!(f.exposed(destination), "missing destination for {section}");
+        assert!(!f.action(stale, Action::Click) && f.state().target_name().is_none());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
+fn starring_a_list_row_and_filtering_by_favorites_never_selects_or_submits_it() {
+    let mut f = ready(1244., 627.);
+    let selected = f.state().selected.entry().unwrap();
+    let second = f.state().matching()[1];
+    f.click("收藏第 2 条");
+    f.wait(|s| !s.is_saving() && s.row(second).is_some_and(|r| r.favorite));
+    assert_eq!(f.state().selected.entry(), Some(selected));
+    f.click("筛选");
+    f.click("收藏");
+    assert_eq!(f.state().matching(), &[second]);
+    assert!(f.state().selected.ready().is_none());
+    f.click("剪贴历史");
+    assert_eq!(f.state().matching().len(), RECORDS.len());
+    assert_eq!(f.state().stats(), (RECORDS.len(), 0, 0));
+}
+
 #[test]
 #[cfg(any(windows, target_os = "macos"))]
 #[ignore = "exports isolated archive panels into a fresh CLIPLOOM_ARCHIVE_REVIEW directory"]
@@ -445,7 +584,20 @@ fn export_archive_ui() {
         std::env::var_os("CLIPLOOM_ARCHIVE_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    let mut f = last_action(1244., 627.);
+    wait_image(&mut f, false);
+    save(&mut f, &dir, "u05");
+    let mut f = last_action(360., 360.);
+    save(&mut f, &dir, "narrow-action");
+    f.ctx.input.pointer = Some((160., 240.));
+    f.ctx.input.scroll = 480.;
+    f.frame();
+    save(&mut f, &dir, "narrow-action-scrolled");
+    let mut f = last_action(768., 525.);
+    save(&mut f, &dir, "compact-action");
     for (name, w, h) in [
+        ("large", 1250., 760.),
+        ("reference", 1244., 627.),
         ("wide", 1160., 760.),
         ("middle", 960., 580.),
         ("compact", 768., 525.),

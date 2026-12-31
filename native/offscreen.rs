@@ -17,6 +17,7 @@ use std::{
 };
 
 struct Contents {
+    origin: Origin,
     generation: u64,
     unversioned_empty: bool,
     data: Payload,
@@ -78,7 +79,7 @@ impl Clipboard for Board {
         }
         Ok(Meta {
             generation: state.generation,
-            origin: Origin::Unknown,
+            origin: state.origin.clone(),
             own: state.own,
             sensitive: false,
             text: !state.data.text.is_empty(),
@@ -122,6 +123,7 @@ pub(super) struct Desktop {
 impl Host for Desktop {
     fn start(sink: Sink) -> Result<Self, Fault> {
         let board = Arc::new(Board(Mutex::new(Contents {
+            origin: Origin::Unknown,
             generation: 1,
             unversioned_empty: false,
             data: Payload::plain("synthetic before consent"),
@@ -398,7 +400,7 @@ fn first_run_demo_and_settings_never_request_the_preexisting_body() {
             assert_eq!(f.state().query, "备份");
         }
         f.click("偏好设置");
-        for label in ["允许发送按键", "直接增强快捷键"] {
+        for label in ["允许发送按键", "录制直接增强快捷键"] {
             assert!(
                 f.ctx
                     .accessibility()
@@ -420,22 +422,18 @@ fn first_run_demo_and_settings_never_request_the_preexisting_body() {
 }
 
 #[test]
-fn first_run_picker_handles_escape_before_the_panel_without_consent() {
+fn first_run_recorder_can_cancel_without_starting_collection() {
     for (w, h) in [(1000., 460.), (768., 460.), (360., 300.)] {
         let mut f = Fixture::new(w, h);
-        let picker = f.control(Role::ComboBox, "面板快捷键");
-        f.press(picker);
-        f.release();
-        assert!(f.exposed("未绑定"));
+        f.click("录制面板快捷键");
+        assert_eq!(f.state().recording_key(), Some(Binding::Panel));
         f.key(InputKey::Escape);
-        assert!(f.state().visible && !f.exposed("未绑定"));
-        f.key(InputKey::Down);
-        assert_eq!(f.state().panel_key, Some(Key::B));
+        assert!(f.state().visible && f.state().recording_key().is_none());
+        assert_eq!(f.state().panel_key, Some(Key::DEFAULT_PANEL));
         f.key(InputKey::Escape);
         assert!(!f.state().visible);
         f.toggle();
-        assert!(f.state().visible && !f.exposed("未绑定"));
-        assert_eq!(f.state().panel_key, Some(Key::B));
+        assert!(f.state().visible && f.state().recording_key().is_none());
         assert_eq!(f.state().recording, Recording::Off);
         assert_eq!(f.state().stats(), (0, 0, 0));
         assert_eq!(f.board.0.lock().unwrap().generation, 1);
@@ -852,6 +850,8 @@ fn repeated_reopen_and_search_at_history_limit() {
 
 mod actions;
 mod archive;
+#[cfg(any(target_os = "macos", windows))]
+mod artboard;
 mod compose;
 mod digits;
 mod fill;
@@ -862,6 +862,8 @@ mod load;
 mod merge;
 #[cfg(any(target_os = "macos", windows))]
 mod pictures;
+mod read;
+mod recorder;
 mod reuse;
 mod review;
 mod rule_editor;

@@ -901,6 +901,21 @@ impl<'a> Ui<'a> {
         std::mem::take(&mut self.ctx.input.isolated_paste)
     }
 
+    /// Reserve this focused, isolated window's keyboard for a shortcut
+    /// recorder until the next frame. Returns held modifiers, a local X11
+    /// key still awaiting release (other hosts verify it), and up to two
+    /// non-repeated physical presses (two means ambiguous). The Super key
+    /// occupies the Command bit on all platforms for this API only.
+    /// Tab and plain Enter continue to navigate the recorder's own controls.
+    pub fn record_shortcut(&mut self) -> Option<(crate::Mods, bool, &[Shortcut])> {
+        if !crate::isolation::enabled() || !self.ctx.window_focused || self.ctx.input.cancel {
+            return None;
+        }
+        let input = &mut self.ctx.input;
+        input.request_recorder = true;
+        Some((input.recorder.unwrap_or_default(), !input.recorded_down.is_empty(), &input.recorded))
+    }
+
     /// Reads the clipboard's text (the X11 clipboard on Linux), `None` if it holds none. Text
     /// copied earlier in this frame is returned, though it is written only after the frame, and
     /// an image copied then leaves none.

@@ -1,0 +1,441 @@
+//! The rail shows the eligible actions for the available value. An automatic
+//! prefix is read-only. Undo and draft creation apply to manual steps alone.
+use super::*;
+use cliploom::rules::Op;
+use cpui::CursorIcon;
+
+fn action_row(ui: &mut Ui<'_>, label: &str, ax: &str, selected: bool, enabled: bool) -> bool {
+    let shade = if selected { PALE } else { WHITE };
+    let h = if ui.window_size().1 >= 525. { 42 } else { 34 };
+    let (click, row) = ui
+        .row()
+        .h(h)
+        .w_fill()
+        .rounded(9)
+        .items_center()
+        .px(5)
+        .bg(shade)
+        .hover(|v| v.bg(if selected || !enabled { shade } else { WASH }))
+        .children_with_response(|ui| {
+            let mut skin = ui.theme();
+            skin.font_size_sm = if h >= 40 { 16. } else { 14. };
+            skin.control_height_sm = (h - 2) as f32;
+            if selected {
+                skin.foreground = TEAL;
+            }
+            if selected && !enabled {
+                ui.text(label)
+                    .text_size(skin.font_size_sm)
+                    .font_bold()
+                    .text_color(TEAL);
+                ui.spacer();
+                glyph(ui, I::Check, 18., TEAL);
+                return false;
+            }
+            let mut clicked = false;
+            ui.with_theme(skin, |ui| {
+                clicked = ui
+                    .button(label)
+                    .aria_label(ax)
+                    .small()
+                    .ghost()
+                    .disabled(!enabled)
+                    .clicked();
+            });
+            if selected {
+                ui.spacer();
+                glyph(ui, I::Check, 18., TEAL);
+            }
+            clicked
+        });
+    if row.hovered() && enabled {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    enabled && (click || row.clicked())
+}
+
+fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
+    if !p.automatic {
+        return;
+    }
+    ui.text("规则带入").font_bold().text_size(16);
+    if p.matched.is_empty() {
+        hint(
+            ui,
+            if p.bypass {
+                "本次已跳过"
+            } else if p.pending {
+                "正在核对…"
+            } else {
+                "本次没有命中规则"
+            },
+        );
+        return;
+    }
+    for (i, name) in p.matched.iter().enumerate() {
+        let pin = p.matched_pins.get(i).copied();
+        let title = pin
+            .and_then(|pin| s.rules().pinned(pin))
+            .map(|spec| {
+                spec.steps
+                    .iter()
+                    .filter(|step| step.enabled)
+                    .map(|step| match step.op {
+                        Op::Transform(action) => action.title(),
+                        Op::Template(_) => "套用模板",
+                        Op::Workflow(_) => "调用流程",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            })
+            .unwrap_or_else(|| "自动处理".into());
+        ui.column()
+            .w_fill()
+            .p(12)
+            .gap(7)
+            .bg(Color::hex(0xedf7f3))
+            .rounded(10)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    ui.text(format!("{:02}    {title}", i + 1))
+                        .text_size(15)
+                        .font_bold()
+                        .text_color(TEAL)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&title);
+                    if let Some(pin) = pin {
+                        chip(ui, &format!("v{}", pin.revision), TEAL, PALE);
+                    }
+                });
+                ui.text(format!("来自「{name}」"))
+                    .text_size(13)
+                    .text_color(MUTED)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(name);
+            });
+    }
+    ui.text("自动步骤只可在规则管理中修改。")
+        .text_size(13)
+        .text_color(MUTED)
+        .w_fill();
+    line(ui);
+}
+
+fn contains(query: &str, label: &str) -> bool {
+    query.is_empty() || label.to_ascii_lowercase().contains(query)
+}
+
+pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &mut Option<Edit>) {
+    let Some(p) = s.preview() else { return };
+    let q = query.trim().to_ascii_lowercase();
+    let selected = p.steps.last().copied();
+    let kind = p
+        .result
+        .as_ref()
+        .and_then(|data| Panel::suggestion(&data.text));
+    let actionable = !s.busy() && s.selected.ready() == Some(p.view) && !p.frozen;
+    let allowed = actionable && p.ready() && !p.bypass && !s.mask_reset_required();
+    let add = allowed && p.steps.len() < MAX_STEPS;
+    let fields = p.missing.is_some();
+    let stamp = (p.request, p.view.revision, p.pending);
+    let controls = |ui: &mut Ui<'_>, edit: &mut Option<Edit>| {
+        if q.is_empty() {
+            rule_prefix(ui, s, p);
+        }
+        ui.text(if !q.is_empty() {
+            "搜索结果"
+        } else if p.automatic {
+            "手动追加"
+        } else {
+            match kind {
+                Some(Action::CleanLink) => "链接动作",
+                Some(Action::PrettyJson) => "JSON 动作",
+                _ => "文本动作",
+            }
+        })
+        .text_size(if p.automatic { 16 } else { 13 })
+        .font_semibold()
+        .text_color(if p.automatic { INK } else { MUTED });
+        let mut found = false;
+        let mut item = |title: &str, ax: &str, active: bool, enabled: bool, event: Edit| {
+            if !contains(&q, title) && !contains(&q, ax) {
+                return;
+            }
+            found = true;
+            if ui.key((ax, stamp), |ui| action_row(ui, title, ax, active, enabled)) {
+                *edit = Some(event);
+            }
+        };
+        use Action::*;
+        let json = kind == Some(PrettyJson) && selected != Some(Template);
+        let link = kind == Some(CleanLink);
+        if link && !p.automatic {
+            item(
+                CleanLink.title(),
+                CleanLink.title(),
+                selected == Some(CleanLink),
+                add && selected != Some(CleanLink),
+                Edit::Add(CleanLink),
+            );
+        }
+        if json {
+            for op in [CompactJson, PrettyJson] {
+                item(
+                    op.title(),
+                    op.title(),
+                    selected == Some(op),
+                    add,
+                    Edit::Add(op),
+                );
+            }
+        }
+        if !s.demo {
+            let template = if fields {
+                "填写必填项"
+            } else {
+                "套用模板"
+            };
+            item(
+                template,
+                template,
+                selected == Some(Template),
+                actionable && (add || fields) && !s.updating_templates(),
+                Edit::Template,
+            );
+            let long = p
+                .result
+                .as_ref()
+                .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
+            item(
+                "临时编辑",
+                "编辑副本",
+                false,
+                allowed && !long,
+                Edit::Compose,
+            );
+            if s.is_saved()
+                && !s.transient_output()
+                && (s.is_draft() || !p.steps.is_empty() && !p.bypass)
+            {
+                item(
+                    "另存到历史",
+                    "另存到历史",
+                    false,
+                    s.can_save_copy(),
+                    Edit::SaveCopy,
+                );
+            }
+        }
+        if link && p.automatic && !q.is_empty() {
+            item(
+                CleanLink.title(),
+                CleanLink.title(),
+                selected == Some(CleanLink),
+                add && selected != Some(CleanLink),
+                Edit::Add(CleanLink),
+            );
+        }
+        if p.steps.is_empty() && p.result.as_ref().is_some_and(|data| data.html.is_some()) {
+            item(
+                Markdown.title(),
+                Markdown.title(),
+                false,
+                add,
+                Edit::Add(Markdown),
+            );
+        }
+        let mut extra = |ui: &mut Ui<'_>| {
+            for op in [
+                Trim,
+                TrimLines,
+                RemoveEmpty,
+                Deduplicate,
+                JoinLines,
+                Upper,
+                Lower,
+                PrettyJson,
+                CompactJson,
+            ] {
+                if json && matches!(op, PrettyJson | CompactJson) || !contains(&q, op.title()) {
+                    continue;
+                }
+                found = true;
+                if ui.key((op, stamp), |ui| {
+                    action_row(ui, op.title(), op.title(), selected == Some(op), add)
+                }) {
+                    *edit = Some(Edit::Add(op));
+                }
+            }
+        };
+        if q.is_empty() && (link || json || p.automatic) {
+            ui.collapsible("更多文字动作").children(extra);
+        } else {
+            extra(ui);
+        }
+        if !found {
+            ui.text("没有匹配的动作").w_fill().text_color(MUTED);
+        }
+    };
+    ui.key(("choices", &q, p.steps.len()), |ui| {
+        ui.scroll()
+            .fill()
+            .gap(if tall { 5 } else { 3 })
+            .children(|ui| controls(ui, edit));
+    });
+    if !p.steps.is_empty() {
+        line(ui);
+        let manual = if p.steps.len() >= MAX_STEPS {
+            "已达上限"
+        } else {
+            "手动追加"
+        };
+        ui.row().w_fill().h(26).items_center().children(|ui| {
+            ui.text(format!("{manual}   {} 步", p.steps.len()))
+                .text_color(MUTED)
+                .text_size(13)
+                .font_medium();
+            ui.spacer();
+            if ui.key(("reset", stamp), |ui| {
+                ui.button("清空步骤")
+                    .small()
+                    .icon(I::RotateCcw)
+                    .aria_label("清空步骤")
+                    .tooltip("清空手动步骤")
+                    .ghost()
+                    .icon_only()
+                    .disabled(!actionable)
+                    .clicked()
+            }) {
+                *edit = Some(Edit::Reset);
+            }
+        });
+        ui.row()
+            .w_fill()
+            .h(32)
+            .items_center()
+            .gap(4)
+            .children(|ui| {
+                let text = p
+                    .steps
+                    .iter()
+                    .map(|a| a.title())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                let template = (selected == Some(Action::Template))
+                    .then(|| {
+                        let spec = s.manual_rule().ok()?;
+                        let Op::Template(pin) = spec.steps.last()?.op else {
+                            return None;
+                        };
+                        cliploom::rules::plan::definition(pin, s.templates())
+                    })
+                    .flatten();
+                ui.text(
+                    template
+                        .as_ref()
+                        .map_or_else(|| selected.unwrap().title(), |d| d.name.as_str()),
+                )
+                .font_medium()
+                .w_fill()
+                .truncate()
+                .tooltip(text);
+                if ui.key(("undo", stamp), |ui| {
+                    ui.button("移除")
+                        .aria_label("撤销一步")
+                        .tooltip("仅移除最后一个手动步骤")
+                        .link()
+                        .small()
+                        .disabled(!actionable)
+                        .clicked()
+                }) {
+                    *edit = Some(Edit::Undo);
+                }
+            });
+        if !s.demo && !p.frozen && !p.bypass {
+            let mut skin = ui.theme();
+            skin.accent = PALE;
+            skin.accent_foreground = TEAL;
+            skin.accent_hover = Color::hex(0xc9eae0);
+            skin.accent_active = Color::hex(0xb9e4d7);
+            ui.with_theme(skin, |ui| {
+                if ui.key(("rule", stamp), |ui| {
+                    ui.button("用手动步骤建规则")
+                        .aria_label("存为规则")
+                        .w_fill()
+                        .primary()
+                        .tooltip("仅带入动作配置，不保存样本和填写值")
+                        .disabled(!allowed)
+                        .clicked()
+                }) {
+                    *edit = Some(Edit::Rule);
+                }
+            });
+        }
+    }
+    if ui
+        .button("返回卡片")
+        .aria_label("返回")
+        .tooltip("返回卡片，放弃本次预览")
+        .outline()
+        .w_fill()
+        .clicked()
+    {
+        *edit = Some(Edit::Back);
+    }
+}
+
+pub(super) fn draw_filtered(
+    ui: &mut Ui<'_>,
+    p: &Preview,
+    query: &str,
+    editable: bool,
+    edit: &mut Option<Edit>,
+) {
+    use Action::*;
+    let q = query.trim().to_ascii_lowercase();
+    let add = editable && p.ready() && !p.bypass && p.steps.len() < MAX_STEPS;
+    let mut found = false;
+    for step in [
+        CleanLink,
+        CompactJson,
+        PrettyJson,
+        Markdown,
+        Trim,
+        TrimLines,
+        RemoveEmpty,
+        Deduplicate,
+        Upper,
+        Lower,
+        JoinLines,
+    ] {
+        if !contains(&q, step.title())
+            || step == CleanLink
+                && (p.steps.last() == Some(&CleanLink)
+                    || !p
+                        .result
+                        .as_ref()
+                        .is_some_and(|data| Panel::suggestion(&data.text) == Some(CleanLink)))
+            || step == Markdown
+                && !(p.steps.is_empty()
+                    && p.result.as_ref().is_some_and(|data| data.html.is_some()))
+        {
+            continue;
+        }
+        found = true;
+        if ui
+            .button(step.title())
+            .w_fill()
+            .small()
+            .outline()
+            .disabled(!add)
+            .clicked()
+        {
+            *edit = Some(Edit::Add(step));
+        }
+    }
+    if !found {
+        hint(ui, "没有匹配的动作");
+    }
+}
