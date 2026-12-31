@@ -213,9 +213,16 @@ fn export_read_ui() {
     for (prefix, w, h) in [("reference", 1026., 519.), ("compact", 850., 440.)] {
         let mut f = original(w, h, Payload::plain(SOURCE), true);
         save(&mut f, &dir, &format!("{prefix}-u23"));
-        let mut f = changed(w, h);
+        let mut f = if prefix == "reference" {
+            changed(932., 471.)
+        } else {
+            changed(w, h)
+        };
         save(&mut f, &dir, &format!("{prefix}-u04"));
         f.click("仍要替换…");
+        if prefix == "reference" {
+            f.surface = Offscreen::new(920., 507., 1.).unwrap().with_buffers(3);
+        }
         save(&mut f, &dir, &format!("{prefix}-u26"));
         assert_eq!(f.state().stats(), (2, 0, 0));
     }

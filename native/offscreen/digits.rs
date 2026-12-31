@@ -245,3 +245,27 @@ fn wheel_and_trackpad_snap_to_visible_cards_without_writing_or_selecting_after_r
     f.frame();
     untouched(&f);
 }
+
+#[test]
+fn an_ultrawide_shelf_keeps_card_ten_accessible_without_reusing_another_number() {
+    let mut f = ready(2528., true);
+    f.toggle();
+    f.publish("wide 10");
+    f.publish("wide 11");
+    f.toggle();
+    let ids = f.state().matching().to_vec();
+    assert_eq!(ids.len(), 11);
+    assert!(f.exposed(&format!("{} 选中", Shortcut::command('9'))));
+    chord(&mut f, '9');
+    assert_eq!(f.state().selected.entry(), Some(ids[8]));
+    chord(&mut f, '0');
+    assert_eq!(f.state().selected.entry(), Some(ids[8]));
+    f.key(InputKey::Right);
+    assert_eq!(f.state().selected.entry(), Some(ids[9]));
+    f.key(InputKey::Right);
+    assert_eq!(f.state().selected.entry(), Some(ids[10]));
+    f.frame();
+    chord(&mut f, '1');
+    assert_eq!(f.state().selected.entry(), Some(ids[1]));
+    untouched(&f);
+}

@@ -176,3 +176,60 @@ fn library_sections_keep_workflows_separate_and_settings_return_to_the_same_sess
     );
     assert_eq!(f.state().stats(), (0, 0, 0));
 }
+
+#[test]
+fn u01_keeps_the_control_groups_and_five_card_columns_at_the_design_size() {
+    // Cliploom-UX.pdf p. 1. The panel is at (64, 492) on a 1440×1000
+    // artboard. Compare local logical coordinates, allowing font differences.
+    let mut f = shelf(1312., 324., true);
+    f.ctx.input.pointer = None;
+    f.frame();
+    let tree = f.ctx.accessibility();
+    for (label, x, y, w, h) in [
+        // AccessKit exposes the editable area within the 297pt field. The
+        // leading magnifier and the trailing inset are outside this node.
+        ("搜索文字或来源", 54., 15., 254., 37.),
+        ("历史", 346., 15., 74., 37.),
+        ("资料库", 1054., 14., 103., 37.),
+        ("偏好设置", 1169., 14., 122., 37.),
+        ("预览  Space", 628., 278., 117., 36.),
+        ("动作", 763., 278., 117., 36.),
+        ("复制纯文本", 896., 278., 117., 36.),
+        ("以纯文本粘贴到 Obsidian", 1027., 278., 261., 36.),
+    ] {
+        let role = if label == "搜索文字或来源" {
+            Role::TextInput
+        } else {
+            Role::Button
+        };
+        let id = f.control(role, label);
+        let r = tree
+            .nodes
+            .iter()
+            .find(|(key, _)| *key == id)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(
+            (r.x0 - x).abs() <= 8.
+                && (r.y0 - y).abs() <= 4.
+                && (r.width() - w).abs() <= 4.
+                && (r.height() - h).abs() <= 4.,
+            "{label} drifted from U01: {r:?}"
+        );
+    }
+    // Sample only flat fills, away from typography and antialiased edges.
+    let image = f.surface.snapshot();
+    let pixel = |x: usize, y: usize| image.pixels[y * image.width as usize + x] & 0xff_ffff;
+    for col in 0..5 {
+        let x = 21 + 256 * col;
+        assert_eq!(pixel(x + 5, 161), 0xffffff, "card {}", col + 1);
+        assert_eq!(pixel(x + 250, 161), 0xf5f8f5, "gap after card {}", col + 1);
+    }
+    assert_eq!(pixel(25, 33), 0xffffff);
+    assert_eq!(pixel(312, 33), 0xffffff);
+    assert_eq!(pixel(362, 33), 0x153c38);
+    assert_eq!(pixel(1070, 296), 0x006d60);
+    assert_eq!(f.state().stats(), (5, 0, 0));
+}
