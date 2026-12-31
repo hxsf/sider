@@ -2,31 +2,33 @@
 
 Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找回文字和截图、保留文字格式、清理网址，也能把常用步骤做成模板和规则。默认由你核对后复制，到目标窗口按系统粘贴键。
 
-**B22 日用试用版 · 0.5.0-alpha.12**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
+**B23 日用试用版 · 0.5.0-alpha.13**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
 
-[日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
+[B23 界面与验证](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
 
-![Mac 客机中在快捷面板直接输入拼音，选词时保留原卡片。](docs/m1/assets/mac-b22-composition.png)
+![B23 在 macOS 27 客机显示五条测试记录，面板沿工作区底边展开。](docs/m1/assets/mac-b23-shelf.png)
 
 ## 选择平台
 
-| 平台 | 试用包 | 呼出面板 | 在目标窗口粘贴 |
+| 平台 | 试用包 | 默认呼出面板 | 在目标窗口粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B22.zip`，打开 Cliploom.app | **Control + Option + V** | **Command + V** |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B22.zip`，运行 Cliploom.exe | **Ctrl + Alt + V** | **Ctrl + V** |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B23.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B23.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
+
+**升级后以设置页的键位为准。** 已保存的旧组合会保留。首次设置可点「设置面板快捷键」。日后打开「偏好设置」，在「呼出底部面板」一行点「重新录制」。按下组合，全部松开后点「保存快捷键」。面板键在这台设备上保留，即使没有开启历史。详见[录制与停用快捷键](docs/m1/README.md#录制与停用快捷键)。
 
 ## 第一次使用
 
-1. 可先点「试用示例」。准备好后，选「开启本次记录」或「在本机保留历史」。两种方式都从新的复制开始。
-2. 要保存截图，进入「偏好设置 → 本机历史」，勾选「记录静态图片」。等显示「正在记录」，按 Esc 收起，再复制一段文字或一张图片。
-3. 呼出面板，点选卡片或按卡片上的编号选中。例如，Mac 按 **Command + 2**、Windows 按 **Ctrl + 2** 选中当前页第 2 张。**选卡不会复制或粘贴。** 按空格预览后，点「复制纯文本」「保留格式 → 复制富文本」或「复制图片」。
-4. 在快捷面板中，普通复制核验成功且有入口可重开时，面板会自动收起。想连续复制几条，点「资料库」或文件夹图标，**复制后资料库保持打开**。确认目标位置，再按系统粘贴键。
+1. 想先体验，点「用示例试试」，小窗口点「试用示例」。准备好后选「开启本次记录」或「在本机保留历史」。等显示「正在记录」，按 Esc 收起，复制一段文字。
+2. 呼出面板，点选卡片，按空格预览。Mac 可直接输入拼音搜索。聚焦搜索框可用 Mac 的 **⌘F** 或 Windows 的 **Ctrl + F**。卡片多时，把指针放在卡片区，左右滑动触控板或滚动鼠标滚轮。
+3. 核对后点「复制原文」或「复制纯文本」，回到目标文档按系统粘贴键。快捷面板核验复制成功且可以重新打开时会自动收起。要接着取用多条记录，点「资料库」，复制后资料库会保持打开。
+4. 要退出，点面板底部的「… → 退出 Cliploom」，也可从 Mac 菜单栏或 Windows 托盘退出。**收起面板后，应用仍在运行。**
 
-Mac 快捷面板支持直接输入拼音。也可以按 **Command + F** 或 **Ctrl + F** 搜索。按回车选中搜索结果，按空格核对内容。
+想保留网页格式，可在预览中选择「保留格式 → 复制富文本」。要记录截图，进入「偏好设置 → 全部设置 → 本机历史」，勾选「记录静态图片」，再复制图片。小窗口没有「全部设置」按钮时直接选相应分类。
 
-只想处理当前文字又不想恢复记录时，在已暂停的快捷面板点「仅用一次剪贴板文字」。核对预览后可以手动处理和复制，文字及其编辑结果不会另存到历史。
+只想处理当前文字又不想恢复记录时，在已暂停的快捷面板点「仅用一次剪贴板文字」。核对预览后可手动处理和复制，文字和编辑结果不会另存到历史。
 
-需要经常整理网址时，到「偏好设置 → 规则与流程」新建默认的「整理网页链接」规则。保留「仅历史」，保存草稿、联测通过后发布。这样新网址在历史里会去掉跟踪参数，系统剪贴板仍保留原网址。Windows 的剪贴板回写需在本机历史模式下另行确认。
+需要经常整理网址时，到「资料库 → 自动规则 → 新建规则」，保留「整理网页链接」和「仅历史」，保存草稿、联测通过后发布。新网址会在历史里去掉跟踪参数，系统剪贴板仍保留原网址。Windows 的剪贴板回写需在本机历史模式下另行确认。
 
 |选择|保留范围|
 |---|---|
@@ -43,7 +45,9 @@ Mac 快捷面板支持直接输入拼音。也可以按 **Command + F** 或 **Ct
 - **Windows ARM64**　Tiny11 客机上验证了 B18 新库重开后保留已遮盖的记录和收藏。系统刚启动时，若面板确认剪贴板为空，请重新选中卡片，核对「替换剪贴板并复制」按钮所指的内容再操作。
 - **已有本机历史**　首次保存图片会升级数据库格式。库里还有图片时，请继续使用支持图片的版本。
 
-详见 [B22 输入与搜索](docs/m1/input.md)、[B19 原位合并](docs/m1/merge.md)、[B18 选卡与遮盖恢复](docs/m1/quick-validation.md)、[B17 资料库](docs/m1/archive-validation.md)、[B16 图片与富文本](docs/m1/media-validation.md)、[B15 规则](docs/m1/rules-validation.md)和 [B11 至 B14 日用实测](docs/m1/daily-validation.md)。Windows 版本由 Mac 交叉构建，原生 MSVC、独立 Windows 真机和 x64 仍待验证。Linux X11 的临时记录实验路径本轮未复测。
+![B22 历史截图，Mac 客机中在快捷面板直接输入拼音，选词时保留原卡片。](docs/m1/assets/mac-b22-composition.png)
+
+以往记录见 [B22 输入与搜索](docs/m1/input.md)、[B19 原位合并](docs/m1/merge.md)、[B18 选卡与遮盖恢复](docs/m1/quick-validation.md)、[B17 资料库](docs/m1/archive-validation.md)、[B16 图片与富文本](docs/m1/media-validation.md)、[B15 规则](docs/m1/rules-validation.md)和 [B11 至 B14 日用实测](docs/m1/daily-validation.md)。Windows 版本由 Mac 交叉构建，原生 MSVC、独立 Windows 真机和 x64 仍待验证。Linux X11 的临时记录实验路径本轮未复测。
 
 ## 源码构建与自检
 
