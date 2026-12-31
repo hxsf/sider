@@ -648,9 +648,9 @@ impl Panel {
         } else if cfg!(target_os = "linux") {
             "X11 无可靠来源 · 标为未知"
         } else if cfg!(target_os = "macos") {
-            "前台应用仅供推测 · 无法核实则标为未知"
+            "显示读取时的前台应用名，无名称时显示「未知」"
         } else {
-            "剪贴板所有者仅供推测 · 无法核实则标为未知"
+            "显示剪贴板所有者的应用名，无名称时显示「未知」"
         };
         let sender = if !s.has_platform() {
             "当前桌面不可用"

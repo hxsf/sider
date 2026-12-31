@@ -1059,12 +1059,7 @@ fn metadata(ui: &mut Ui<'_>, row: &Entry, s: &State, height: f32, width: f32) {
                 return;
             }
             let source = cards::source(row);
-            let description = if matches!(row.origin, Origin::Verified(_)) {
-                format!("{source}   来源已确认")
-            } else {
-                source
-            };
-            let text = format!("{description}     /     {}", kind(row).0);
+            let text = format!("{source}     /     {}", kind(row).0);
             ui.text(&text)
                 .w_fill()
                 .truncate()
@@ -1186,8 +1181,8 @@ fn entry(
                 theme.spacing = 3.;
                 theme.radius = 7.;
                 let letter = match &row.origin {
-                    Origin::Verified(name) | Origin::Inferred(name) => {
-                        cards::display_name(name, 1).chars().next()
+                    Origin::Verified(_) | Origin::Inferred(_) | Origin::Manual => {
+                        cards::source(row).chars().next()
                     }
                     _ if icon == I::Palette => Some('色'),
                     _ if icon == I::Braces => Some('码'),

@@ -2,7 +2,9 @@
 //! workers own the shared clipboard adapter. Neither layer can mint a paste ticket.
 use std::sync::Arc;
 
+mod application;
 mod key;
+pub use application::application_name;
 pub use key::Key;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

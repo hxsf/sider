@@ -494,7 +494,9 @@ impl Workers {
                                 Origin::Manual => "手动录入",
                                 _ => "",
                             };
+                            let label = row.origin.application_name();
                             if fold_search(name).contains(&needle)
+                                || label != name && fold_search(label).contains(&needle)
                                 || *matches
                                     .entry((row.protected, Arc::as_ptr(&row.data)))
                                     .or_insert_with(|| {

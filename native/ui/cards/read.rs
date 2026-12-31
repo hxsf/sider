@@ -34,11 +34,7 @@ fn context(s: &State, row: &Entry) -> String {
         return "示例内容 · 不写入系统".to_owned();
     }
     let app = |name: &str| display_name(&application_label(name), 16);
-    let origin = match &row.origin {
-        Origin::Verified(name) => format!("来源  {}", app(name)),
-        Origin::Inferred(name) => format!("推测来源  {}", app(name)),
-        _ => source(row),
-    };
+    let origin = display_name(&source(row), 16);
     let target = s
         .target_name()
         .filter(|_| s.target_available())

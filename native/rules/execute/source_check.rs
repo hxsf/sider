@@ -108,7 +108,7 @@ impl Trial {
         } else if b.missing.is_some() && a.missing.is_none() {
             "命中顺序改变，新到达的模板需要单独补填。"
         } else if other.selected == Some(Truth::Unknown) {
-            "推测来源按未知处理，取反仍是未知。普通规则只在明确命中时执行。"
+            "未核实的来源按未知处理，取反仍是未知。普通规则只在明确命中时执行。"
         } else if history && system {
             "命中的规则有变化，历史和剪贴板候选都不同。清空模拟来源可查看详情。"
         } else if history {
@@ -122,7 +122,7 @@ impl Trial {
         } else if a.matched != b.matched {
             "命中的规则有变化。清空模拟来源可查看详情。"
         } else {
-            "推测来源按未知处理。本样本的执行结果不变。"
+            "未核实的来源按未知处理。本样本的执行结果不变。"
         };
         SourceCheck {
             sample,

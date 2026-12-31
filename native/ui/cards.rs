@@ -1815,6 +1815,10 @@ fn classify(text: &str) -> (Kind, I, &'static str, Color) {
     }
 }
 pub(super) fn display_name(name: &str, max: usize) -> String {
+    short_name(name, max, "未知应用")
+}
+
+fn short_name(name: &str, max: usize, fallback: &str) -> String {
     // Do not allow control or bidi override characters in an OS-supplied label.
     let mut printable = name.chars().filter(|c| {
         !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
@@ -1824,7 +1828,7 @@ pub(super) fn display_name(name: &str, max: usize) -> String {
         label.push('…')
     }
     if label.trim().is_empty() {
-        "未知应用".to_string()
+        fallback.to_string()
     } else {
         label
     }
@@ -1862,48 +1866,11 @@ pub(super) fn entry_summary(row: &Entry) -> String {
     )
 }
 pub(super) fn source(row: &Entry) -> String {
-    match &row.origin {
-        Origin::Verified(s) => display_name(s, 32),
-        Origin::Inferred(s) => format!("推测 · {}", display_name(s, 24)),
-        Origin::Manual => "手动录入".to_string(),
-        Origin::Unknown => "来源未知".to_string(),
-    }
+    short_name(row.origin.application_name(), 24, "未知")
 }
-/// Short, human-readable application labels. Matching and filtering always
-/// use the original name and its source evidence, not this presentation.
+
 pub(super) fn application_label(original: &str) -> String {
-    let raw = original.trim();
-    let short = match raw {
-        "com.apple.Terminal" => "终端",
-        "com.apple.Safari" => "Safari",
-        "com.apple.Notes" => "备忘录",
-        "com.apple.TextEdit" => "文本编辑",
-        "com.apple.Preview" => "预览",
-        "com.apple.finder" => "访达",
-        "com.apple.screencaptureui" | "com.apple.screenshot.launcher" => "截图",
-        "com.google.Chrome" | "chrome.exe" => "Chrome",
-        "com.microsoft.VSCode" | "Code.exe" => "VS Code",
-        "com.microsoft.Word" | "WINWORD.EXE" => "Word",
-        "com.microsoft.Excel" | "EXCEL.EXE" => "Excel",
-        "com.microsoft.edgemac" | "msedge.exe" => "Edge",
-        "com.tinyspeck.slackmacgap" => "Slack",
-        "md.obsidian" => "Obsidian",
-        "notepad.exe" | "Notepad.exe" => "记事本",
-        "explorer.exe" => "文件资源管理器",
-        "SnippingTool.exe" | "ScreenClippingHost.exe" => "截图",
-        "powershell.exe" | "PowerShell.exe" | "pwsh.exe" => "PowerShell",
-        _ => raw
-            .strip_suffix(".exe")
-            .or_else(|| raw.strip_suffix(".EXE"))
-            .unwrap_or_else(|| {
-                if raw.matches('.').count() >= 2 {
-                    raw.rsplit('.').next().unwrap_or(raw)
-                } else {
-                    raw
-                }
-            }),
-    };
-    display_name(short, 24)
+    display_name(cliploom::platform::application_name(original), 24)
 }
 
 // This label is measured in full-width glyphs. Short ASCII application
@@ -1936,10 +1903,13 @@ fn monogram(ui: &mut Ui<'_>, name: &str, tint: Color) {
         });
 }
 
-fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color, width: f32) {
+fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color) {
+    let caption = source(row);
     match &row.origin {
-        Origin::Verified(name) | Origin::Inferred(name) => {
-            let caption = application_label(name);
+        Origin::Manual => {
+            ui.image(logo()).size(24, 24);
+        }
+        Origin::Verified(_) | Origin::Inferred(_) if caption != "未知" => {
             let bg = match caption.as_str() {
                 "Chrome" | "Safari" => Color::hex(0x3568bc),
                 "VS Code" | "Word" => Color::hex(0x256da3),
@@ -1957,18 +1927,6 @@ fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color, width: f32) 
                 }
             };
             monogram(ui, &caption, bg);
-            let inferred = matches!(row.origin, Origin::Inferred(_));
-            let full = source(row);
-            ui.text(caption)
-                .font_medium()
-                .w_fill()
-                .truncate()
-                .text_size(14)
-                .tooltip(&full)
-                .aria_description(full);
-            if inferred && width >= 205. && !row.protected {
-                ui.text("推测").text_color(MUTED).text_size(12);
-            }
         }
         _ => {
             ui.row()
@@ -1977,13 +1935,14 @@ fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color, width: f32) 
                 .center()
                 .rounded(7)
                 .children(|ui| glyph(ui, icon, 15., WHITE));
-            ui.text(source(row))
-                .w_fill()
-                .truncate()
-                .text_size(14)
-                .font_medium();
         }
     }
+    ui.text(&caption)
+        .w_fill()
+        .truncate()
+        .text_size(14)
+        .font_medium()
+        .tooltip(&caption);
 }
 
 // Prefer whole parameters to hard wrapping in the middle of a word.
@@ -2138,7 +2097,7 @@ fn card(
                         .items_center()
                         .h(24)
                         .children(|ui| {
-                            origin_badge(ui, row, icon, tint, width);
+                            origin_badge(ui, row, icon, tint);
                             if row.protected {
                                 glyph(ui, I::ShieldCheck, 16., TEAL);
                             }

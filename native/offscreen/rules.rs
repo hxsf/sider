@@ -200,8 +200,8 @@ fn source_comparison_is_visible_on_both_tabs_and_only_the_sample_can_publish() {
         simulation(&mut f);
         assert!(f.exposed("按样本 · 所选规则已执行"));
         assert!(f.exposed("来源未核实时 · 无法判定，跳过所选规则"));
-        assert!(f.exposed("推测来源按未知处理") && f.exposed("样本通过"));
-        for text in ["按样本 ·", "来源未核实时 ·", "推测来源按未知处理"] {
+        assert!(f.exposed("未核实的来源按未知处理") && f.exposed("样本通过"));
+        for text in ["按样本 ·", "来源未核实时 ·", "未核实的来源按未知处理"] {
             assert!(
                 f.ctx.accessibility().nodes.iter().any(|(_, n)| {
                     [n.label(), n.value()]

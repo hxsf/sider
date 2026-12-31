@@ -868,6 +868,7 @@ mod reuse;
 mod review;
 mod rule_editor;
 mod search;
+mod sources;
 mod templates;
 
 mod rules;
