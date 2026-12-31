@@ -1489,7 +1489,7 @@ impl View {
                 let input = &mut self.ctx.input;
                 input.touch = false;
                 match state {
-                    ElementState::Pressed => (input.pressed, input.down) = (true, true),
+                    ElementState::Pressed => input.push_primary_press(),
                     ElementState::Released => (input.released, input.down) = (true, false),
                 }
                 if crate::isolation::enabled() {

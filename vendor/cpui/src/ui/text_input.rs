@@ -817,7 +817,12 @@ impl Widget for TextInput<'_> {
             // A click inside the same input while a composition is active abandons the preedit:
             // the OS IME keeps composing at the old caret while the rendered underline would jump
             // to the new click offset. Clear the preedit so both sides start fresh.
-            if ctx.input.pressed && ctx.hot == Some(id) && !ctx.input.preedit.is_empty() {
+            let abandon = ctx.input.pressed && ctx.hot == Some(id) && !ctx.input.preedit.is_empty();
+            // A first syllable can arrive after the press but before redraw.
+            // In that case the pointer did not move an existing composition.
+            #[cfg(target_os = "macos")]
+            let abandon = abandon && !(crate::isolation::enabled() && ctx.input.pressed_before_preedit);
+            if abandon {
                 #[cfg(target_os = "macos")]
                 if crate::isolation::enabled() {
                     ctx.cancel_native_preedit = true;

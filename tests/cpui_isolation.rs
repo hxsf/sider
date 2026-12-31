@@ -258,6 +258,66 @@ fn the_first_search_preedit_takes_focus_but_only_the_commit_edits_the_query() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_search_click_followed_by_the_first_preedit_in_one_frame_preserves_that_preedit() {
+    let (mut ctx, mut surface, mut app) = idle_search();
+    let field = input_node(&ctx);
+    let bounds = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(id, _)| *id == field)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    ctx.input.pointer = Some((
+        ((bounds.x0 + bounds.x1) / 2.) as f32,
+        ((bounds.y0 + bounds.y1) / 2.) as f32,
+    ));
+    ctx.input.push_primary_press();
+    // The input method starts *after* the mouse was pressed, before redraw.
+    ctx.input.preedit.push('h');
+    ctx.input.preedit_cursor = Some((1, 1));
+    frame(&mut ctx, &mut surface, &mut app);
+    assert_eq!(ctx.accessibility().focus, field);
+    assert!(!app.submitted && app.query.is_empty());
+    assert!(
+        !ctx.input.preedit.is_empty(),
+        "new composition was discarded"
+    );
+    assert_eq!(ctx.input.preedit_cursor, Some((1, 1)));
+    ctx.input.down = false;
+    ctx.input.released = true;
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(ctx.input.preedit == "h");
+    // Reversed order, also without an intermediate redraw: abandon an
+    // existing composition when moving the caret in this very same field.
+    ctx.input.preedit.push_str("ui");
+    ctx.input.preedit_cursor = Some((3, 3));
+    ctx.input.push_primary_press();
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(ctx.input.preedit.is_empty() && ctx.input.preedit_cursor.is_none());
+    assert!(app.query.is_empty() && !app.submitted);
+    ctx.input.down = false;
+    ctx.input.released = true;
+    frame(&mut ctx, &mut surface, &mut app);
+
+    // The release may arrive before the same redraw as well.
+    ctx.input.push_primary_press();
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.input.preedit.push_str("bei");
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(ctx.input.preedit == "bei" && app.query.is_empty());
+    ctx.input.preedit.clear();
+    ctx.input.text.push('备');
+    ctx.input.push_key(Key::Enter);
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(app.query == "备" && !app.submitted && app.keys.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_replaced_search_or_dialog_cannot_take_another_targets_preedit() {
     let (mut ctx, mut surface, mut app) = idle_search();
     app.number += 1;

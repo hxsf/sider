@@ -830,6 +830,9 @@ pub struct Input {
     /// Preedit was visible last frame or an IME event arrived before redraw.
     /// Never retain the candidate text itself for this check.
     pub(crate) composition_pending: bool,
+    /// A later preedit in the same pass belongs to the new caret.
+    #[cfg(target_os = "macos")]
+    pub(crate) pressed_before_preedit: bool,
     /// The keys added with [`push_key`](Input::push_key), each with the length `text` had then.
     key_text: Vec<(Key, usize)>,
     /// Text and keys held back for a later pass, as in `text` and `key_text`.
@@ -863,6 +866,16 @@ impl FocusInputPhase {
 }
 
 impl Input {
+    /// Record a primary press in event order, before any new composition
+    /// arriving between this press and the next layout.
+    pub fn push_primary_press(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.pressed_before_preedit = self.preedit.is_empty();
+        }
+        (self.pressed, self.down) = (true, true);
+    }
+
     /// Adds an editing key pressed after the text typed so far.
     ///
     /// Keys and text apply in the order they arrived: Backspace and then `x` replace the
@@ -1077,6 +1090,10 @@ impl Input {
             self.held_focus.paste = false;
         }
         (self.pressed, self.released, self.cancel) = (false, false, false);
+        #[cfg(target_os = "macos")]
+        {
+            self.pressed_before_preedit = false;
+        }
         self.secondary = false;
         (self.middle_pressed, self.middle_released) = (false, false);
         (self.back, self.forward) = (false, false);
