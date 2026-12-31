@@ -99,6 +99,7 @@ pub fn now_ms() -> u64 {
 /// Unknown is not a positive match. An inferred deny is still sufficient to refuse.
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Policy {
+    pub images: bool,
     pub strict: bool,
     pub excluded: Vec<String>,
     pub mask: Option<String>,
@@ -121,7 +122,17 @@ impl Policy {
                 return Err(Fault::Denied);
             }
         }
-        if !meta.text {
+        if meta.image.is_some() {
+            if meta.text || meta.html {
+                return Err(Fault::Invalid);
+            }
+            if !self.images {
+                return Err(Fault::Unsupported);
+            }
+            if self.mask.is_some() {
+                return Err(Fault::Sensitive);
+            }
+        } else if !meta.text {
             return Err(Fault::Unsupported);
         }
         Ok(())
@@ -129,6 +140,9 @@ impl Policy {
 
     pub fn protect(&self, mut data: Payload) -> Result<Payload, Fault> {
         data.validate()?;
+        if data.image.is_some() && (!self.images || self.mask.is_some()) {
+            return Err(Fault::Sensitive);
+        }
         if let Some(pattern) = self.mask.as_deref() {
             // A protected representation must not retain unfiltered markup, or a
             // secondary representation from which the original can be recovered.
@@ -150,7 +164,13 @@ impl Policy {
     }
 }
 impl Payload {
-    fn validate(&self) -> Result<(), Fault> {
+    pub(crate) fn validate(&self) -> Result<(), Fault> {
+        if let Some(pic) = &self.image {
+            if !self.text.is_empty() || self.html.is_some() {
+                return Err(Fault::Invalid);
+            }
+            return pic.validate();
+        }
         if self.text.len() > FORMAT_LIMIT
             || self.html.as_ref().is_some_and(|s| s.len() > FORMAT_LIMIT)
         {
@@ -168,10 +188,13 @@ impl Payload {
         Self {
             text: text.into(),
             html: None,
+            image: None,
         }
     }
     pub fn size(&self) -> usize {
-        self.text.len() + self.html.as_ref().map_or(0, String::len)
+        self.text.len()
+            + self.html.as_ref().map_or(0, String::len)
+            + self.image.as_ref().map_or(0, |pic| pic.bytes.len())
     }
 }
 
@@ -208,7 +231,7 @@ impl Entry {
         if self.applied.len() > 64 || self.applied.iter().any(|p| p.id == 0 || p.revision == 0) {
             return Err(Fault::Invalid);
         }
-        if self.protected && self.data.html.is_some() {
+        if self.protected && (self.data.html.is_some() || self.data.image.is_some()) {
             return Err(Fault::Sensitive);
         }
         if let Origin::Verified(s) | Origin::Inferred(s) = &self.origin
@@ -300,6 +323,7 @@ impl History {
                     row.protected,
                     row.data.text.as_str(),
                     row.data.html.as_deref(),
+                    row.data.image.as_deref(),
                 );
                 let data = contents
                     .entry(key)
@@ -373,6 +397,10 @@ impl History {
                 }
             }
         } else {
+            // Check single-item admission before evicting any previous record.
+            if bytes > HISTORY_BYTES {
+                return Err(Fault::TooLarge);
+            }
             // The session-only budget is per observation, including repeats.
             while self.rows.len() >= HISTORY_LIMIT || self.size + bytes > HISTORY_BYTES {
                 if let Some(old) = self.rows.pop_back() {

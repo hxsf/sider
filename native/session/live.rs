@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Live {
     checking: Option<(u64, Lease)>,
     pending: Option<Rewrite>,
+    observations: std::collections::VecDeque<usize>,
     user_generation: Option<u64>,
     ongoing: Option<(u64, Arc<AtomicBool>)>,
     note: Option<&'static str>,
@@ -53,6 +54,7 @@ impl<H: Host> Session<H> {
     pub(super) fn stop_active_rules(&mut self) {
         self.cancel_rewrite();
         self.live.checking = None;
+        self.live.observations.clear();
         self.live.note = None;
     }
     pub(super) fn checking_manual(&self) -> bool {
@@ -73,9 +75,23 @@ impl<H: Host> Session<H> {
     pub(super) fn observed_copy(&mut self, generation: u64, snap: Snapshot) {
         self.local.capture = Some(generation);
         self.live.note = None;
-        if !self.rules().entries.is_empty() {
+        // Later text shares this FIFO while an image is being checked. It
+        // cannot jump ahead of an earlier observation on the fast path.
+        let ordered = snap.data.image.is_some() || !self.live.observations.is_empty();
+        if ordered || !self.rules().entries.is_empty() {
             let mut env = self.environment();
-            if env.enabled(Hook::Copy) || env.enabled(Hook::Block) {
+            if ordered || env.enabled(Hook::Copy) || env.enabled(Hook::Block) {
+                let size = snap.data.size();
+                if !self.is_saved() && size > HISTORY_BYTES {
+                    self.capture_issue = Some(Fault::TooLarge);
+                    self.live.note = Some("图片超过本次记录的 8 MiB 上限，已跳过");
+                    return;
+                }
+                if self.live.observations.iter().sum::<usize>() + size > 24 * 1024 * 1024 {
+                    self.capture_issue = Some(Fault::Busy);
+                    self.live.note = Some("已有大图待处理，已跳过本条");
+                    return;
+                }
                 let Ok(lease) = self.monitored_lease() else {
                     return;
                 };
@@ -102,7 +118,9 @@ impl<H: Host> Session<H> {
                     .is_err()
                 {
                     self.capture_issue = Some(Fault::Busy);
-                    self.live.note = Some("规则处理繁忙，这一条未保存");
+                    self.live.note = Some("处理繁忙，这一条未保存");
+                } else {
+                    self.live.observations.push_back(size);
                 }
                 return;
             }
@@ -212,17 +230,21 @@ impl<H: Host> Session<H> {
                 protected,
                 deadline,
             } => {
+                self.live.observations.pop_front();
                 if self.recording != Recording::On {
                     return;
                 }
                 let latest = self.local.capture == Some(generation);
                 let Some(history) = out.history else {
                     if latest {
-                        self.live.note = Some(if out.blocked {
-                            "已按规则跳过保存"
-                        } else {
-                            "规则没有完成，这一条未保存"
-                        });
+                        self.live.note =
+                            Some(if out.error.as_deref() == Some("未能解码图片") {
+                                "图片格式不支持或数据不完整，已跳过"
+                            } else if out.blocked {
+                                "已按规则跳过保存"
+                            } else {
+                                "规则没有完成，这一条未保存"
+                            });
                     }
                     return;
                 };

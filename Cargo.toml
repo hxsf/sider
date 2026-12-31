@@ -1,6 +1,6 @@
 [package]
 name = "cliploom"
-version = "0.5.0-alpha.5"
+version = "0.5.0-alpha.6"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -26,6 +26,8 @@ getrandom = "0.4"
 serde = {version = "=1.0.230", features = ["derive"]}
 serde_json = "=1.0.157"
 regex = "=1.13.2"
+png = "=0.18.1"
+crc32fast = "=1.5.6"
 rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -41,8 +43,9 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "AuthSession", "SecBase", "SecItem", "SecKeychain"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFData", "CFString", "CFNumber"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFDictionary", "CFData", "CFString", "CFNumber"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std", "NSArray", "NSData", "NSString", "NSNotification", "NSDistributedNotificationCenter",
     "NSObject", "NSRunLoop", "NSThread", "NSDate", "NSDictionary", "NSKeyValueObserving"

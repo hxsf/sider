@@ -14,6 +14,8 @@ enum Edit {
 impl Panel {
     pub(super) fn in_actions(&self, s: &State) -> bool {
         s.screen == Screen::Preview
+            && !s.rich_output()
+            && !s.picture_selected()
             && s.preview()
                 .is_some_and(|p| p.automatic || self.actions_scope == Some(s.scope))
     }
@@ -59,6 +61,9 @@ impl Panel {
     }
 
     pub(super) fn action_entry(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) -> bool {
+        if s.picture_selected() || s.rich_output() {
+            return true;
+        }
         let label = if cfg!(target_os = "macos") {
             "动作  ⌘K"
         } else {
@@ -88,6 +93,9 @@ impl Panel {
     }
 
     pub(super) fn open_actions(&mut self, ui: &mut Ui<'_>, s: &mut State, first: Option<Action>) {
+        if s.picture_selected() || s.rich_output() {
+            return;
+        }
         if s.screen != Screen::Preview {
             s.open_preview();
         }

@@ -132,6 +132,7 @@ impl<H: Host> Session<H> {
 
     fn settings(&self) -> Settings {
         Settings {
+            images: self.policy.images,
             recording: self.recording,
             panel_key: self.panel_key,
             strict: self.policy.strict,
@@ -379,6 +380,7 @@ impl<H: Host> Session<H> {
                 self.local.mode = Mode::Saved;
                 self.local.next_expiry = Some(Instant::now() + Duration::from_secs(60));
                 self.history = history;
+                self.policy.images = settings.images;
                 self.policy.strict = settings.strict;
                 self.policy.excluded = settings.excluded;
                 if initial_enable.is_none() {
@@ -647,6 +649,7 @@ impl<H: Host> Session<H> {
         // callbacks queued before the command. The worker still owns the
         // last committed state and reports any failure to persist the edit.
         self.history.remove(id);
+        self.images.prune(&self.history);
         if self.is_saved() {
             self.edit_library(Edit::Delete(id))
         } else {

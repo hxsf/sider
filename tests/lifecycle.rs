@@ -78,6 +78,7 @@ impl Clipboard for Device {
         self.0.headers.fetch_add(1, SeqCst);
         let (generation, own) = *self.0.contents.lock().unwrap();
         Ok(Meta {
+            image: None,
             generation,
             own,
             text: true,

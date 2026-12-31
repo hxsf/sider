@@ -247,6 +247,7 @@ impl Test {
             },
             Field::Target => target.map_or(Truth::Unknown, |name| app(name, &self.value)),
             Field::Kind => classify(data, &self.value),
+            Field::Contains | Field::Regex if data.image.is_some() => Truth::Unknown,
             Field::Contains if data.text.len() > FORMAT_LIMIT => Truth::Unknown,
             Field::Contains => data.text.contains(&self.value).into(),
             Field::Regex => regex_match(&self.value, &data.text),
@@ -435,6 +436,7 @@ mod tests {
     #[test]
     fn text_search_is_literal_and_kinds_can_coexist_without_inspecting_markup() {
         let data = Payload {
+            image: None,
             text: "aXb".into(),
             html: Some("<b>other</b>".into()),
         };

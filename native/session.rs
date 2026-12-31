@@ -5,6 +5,7 @@ mod compose;
 pub use compose::EDIT_LIMIT;
 mod library;
 mod live;
+mod pictures;
 mod rules;
 mod templates;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
@@ -106,6 +107,7 @@ pub struct Session<H: Host> {
     date: String,
     automation: rules::Automation,
     live: live::Live,
+    images: pictures::Pictures,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -187,6 +189,7 @@ impl<H: Host> Session<H> {
             date: crate::template::local_date(),
             automation: Default::default(),
             live: Default::default(),
+            images: Default::default(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -410,7 +413,12 @@ impl<H: Host> Session<H> {
         self.target.as_ref().map(|t| t.app.as_str())
     }
     pub fn target_available(&self) -> bool {
-        self.target.is_some() && self.send_enabled && self.can_send() && !self.demo
+        self.target.is_some()
+            && self.send_enabled
+            && self.can_send()
+            && !self.demo
+            && !self.picture_selected()
+            && !self.rich_output()
     }
     pub fn mask_reset_required(&self) -> bool {
         self.mask_reset_required
@@ -497,6 +505,8 @@ impl<H: Host> Session<H> {
     }
     pub fn can_replace(&self) -> bool {
         self.workers.replace
+            && !self.picture_selected()
+            && !self.rich_output()
             && self.conflict.as_ref().is_some_and(|c| {
                 c.observed.is_some()
                     && Some(c.key) == self.selected.ready()
@@ -536,6 +546,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.images.clear();
         self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
@@ -687,6 +698,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.images.clear();
         self.stop_active_rules();
         self.discard_simulation();
         self.discard_draft();
@@ -751,6 +763,7 @@ impl<H: Host> Session<H> {
             self.unbind_direct();
         }
         if state == Recording::Off {
+            self.policy.images = false;
             self.history.clear();
             self.send_enabled = false;
             if let Some(h) = self.host.as_mut() {
@@ -886,7 +899,7 @@ impl<H: Host> Session<H> {
         }
         if let Some(last) = self.last_receipt.take() {
             self.message = Some(match last {
-                Receipt::Copied => "上次已复制纯文本 · 当前内容请重新核对",
+                Receipt::Copied => "上次已复制 · 当前内容请重新核对",
                 Receipt::CopiedNotSent => "上次已复制但未发送 · 当前内容请重新核对",
                 Receipt::Dispatched => "上次已发出粘贴请求 · 请核对原窗口",
                 _ => last.summary(),
@@ -918,6 +931,12 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn cards(&mut self) {
+        if self.screen == Screen::Preview
+            && self.picture_selected()
+            && self.selected.ready().is_some()
+        {
+            self.selected.select(self.selected.entry());
+        }
         self.discard_draft();
         self.discard_preview();
         if self.screen == Screen::Preview {
@@ -1028,6 +1047,9 @@ impl<H: Host> Session<H> {
         let p = self.field.take()?;
         let proof = p.proof?;
         let row = self.history.get(p.entry)?;
+        if row.data.image.is_some() {
+            return None;
+        }
         if self.policy.allows(&proof).is_err()
             || proof.own
             || proof.generation != p.generation
@@ -1222,6 +1244,12 @@ impl<H: Host> Session<H> {
             }
         };
         let entry = self.row(view.entry).ok_or(Fault::Expired)?;
+        if entry.data.image.is_some() && (intent != Intent::Copy || !self.can_copy_image()) {
+            return Err(Fault::Denied);
+        }
+        if self.rich_output() && (intent != Intent::Copy || !self.can_keep_format()) {
+            return Err(Fault::Denied);
+        }
         let expiry = if self.history.is_persistent() && !entry.favorite {
             let remaining = entry
                 .created_ms
@@ -1526,6 +1554,7 @@ impl<H: Host> Session<H> {
     }
 
     fn reconcile_history(&mut self) {
+        self.images.prune(&self.history);
         if self
             .operation
             .as_ref()
@@ -1809,7 +1838,7 @@ impl<H: Host> Session<H> {
                 self.receive_storage(reply);
             } else if let Ok(message) = self.workers.messages.try_recv() {
                 self.receive(message);
-            } else {
+            } else if !self.receive_picture() {
                 break;
             }
             if i == 15 || start.elapsed() >= Duration::from_millis(2) {

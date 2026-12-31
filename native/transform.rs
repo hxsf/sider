@@ -295,6 +295,12 @@ pub(crate) fn render(step: &Instruction, last: &Payload) -> Result<Render, Strin
     Ok(out)
 }
 
+/// Offer raw-format output only for the same bounded static subset as the
+/// offline converter. Other fragments remain available as approved text.
+pub(crate) fn can_keep_markup(html: &str) -> bool {
+    html.len() <= 64 * 1024 && markdown::convert(html).is_ok()
+}
+
 #[cfg(test)]
 mod binding_tests {
     use super::*;

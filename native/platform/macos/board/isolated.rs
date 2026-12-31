@@ -45,6 +45,109 @@ fn named_fixture() -> Private {
 
 #[test]
 #[ignore = "requires macOS and CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only"]
+fn named_pasteboard_static_images() {
+    use super::unpublished::{image_item, png, tiff};
+    use crate::engine::{Intent, Verified, execute_io};
+
+    autoreleasepool(|_| {
+        let private = named_fixture();
+        let board = private.adapter();
+        let allow: Permit = Arc::new(|| true);
+        let deny: Permit = Arc::new(|| false);
+        for (kind, raw) in [(ImageKind::Png, png()), (ImageKind::Tiff, tiff(1))] {
+            let item = image_item(kind, &raw);
+            private.publish_items(&[&item]);
+            let before = board.capture_metadata().unwrap();
+            assert_eq!(before.image, Some(kind));
+            assert!(!before.own && !before.text && !before.html && !before.sensitive);
+            let payload = board.read(&before, &allow).unwrap();
+            assert!(payload.text.is_empty() && payload.html.is_none());
+            assert!(payload.image.as_ref().unwrap().bytes.as_ref() == raw);
+            for mode in [WriteMode::Rule, WriteMode::ReplaceOld] {
+                assert_eq!(
+                    board.write(before.generation, &payload, mode, &allow),
+                    Written::Rejected(Fault::Unsupported)
+                );
+            }
+            assert_eq!(
+                board.write(before.generation, &payload, WriteMode::User, &deny),
+                Written::Rejected(Fault::Expired)
+            );
+            assert!(matches!(
+                execute_io(
+                    &*board,
+                    before.generation,
+                    Intent::Paste,
+                    Some(&payload),
+                    &allow
+                ),
+                Verified::Failed(Fault::Unsupported)
+            ));
+            assert_eq!(private.generation(), Some(before.generation));
+
+            let Verified::Written(after) = execute_io(
+                &*board,
+                before.generation,
+                Intent::Copy,
+                Some(&payload),
+                &allow,
+            ) else {
+                panic!("static image copy was not confirmed")
+            };
+            let own = board.capture_metadata().unwrap();
+            assert_eq!(own.generation, after);
+            assert_ne!(after, before.generation);
+            assert!(own.own && !own.text && !own.html && !own.sensitive);
+            assert_eq!(own.image, Some(kind));
+            // The test can inspect its own publication. The production
+            // verification path above uses only generation and type names.
+            let native = private.pasteboard().pasteboardItems().unwrap();
+            assert_eq!(native.len(), 1);
+            let ty = NSString::from_str(image_type(kind).unwrap());
+            let bytes = native.objectAtIndex(0).dataForType(&ty).unwrap();
+            assert!(bytes.to_vec() == raw);
+
+            // Repeating the same bytes externally must not inherit ownership.
+            let external = image_item(kind, &raw);
+            private.publish_items(&[&external]);
+            assert!(!board.capture_metadata().unwrap().own);
+            assert_eq!(board.read(&own, &allow).err(), Some(Fault::Changed));
+            assert_eq!(
+                board.write(after, &payload, WriteMode::User, &allow),
+                Written::Rejected(Fault::Changed)
+            );
+        }
+
+        let mixed = image_item(ImageKind::Tiff, &tiff(1));
+        assert!(mixed.setData_forType(&NSData::with_bytes(&png()), ns_string!("public.png")));
+        private.publish_items(&[&mixed]);
+        let chosen = board.capture_metadata().unwrap();
+        assert_eq!(chosen.image, Some(ImageKind::Png));
+        assert_eq!(
+            board.read(&chosen, &allow).unwrap().image.unwrap().kind,
+            ImageKind::Png
+        );
+
+        private.publish(b"caption", Some((PNG, b"not an image")));
+        let text = board.capture_metadata().unwrap();
+        assert!(text.text && text.image.is_none());
+        assert!(board.read(&text, &allow).unwrap() == Payload::plain("caption"));
+
+        let hidden = image_item(ImageKind::Png, &png());
+        assert!(hidden.setData_forType(
+            &NSData::with_bytes(b"1"),
+            ns_string!("org.nspasteboard.ConcealedType")
+        ));
+        private.publish_items(&[&hidden]);
+        let denied = board.capture_metadata().unwrap();
+        assert!(denied.sensitive);
+        assert_eq!(board.read(&denied, &allow).err(), Some(Fault::Sensitive));
+        assert_eq!(private.generation(), Some(denied.generation));
+    });
+}
+
+#[test]
+#[ignore = "requires macOS and CLIPLOOM_TEST_MACOS_PASTEBOARD=named-only"]
 fn named_pasteboard_roundtrip() {
     autoreleasepool(|_| {
         let private = named_fixture();
@@ -54,6 +157,7 @@ fn named_pasteboard_roundtrip() {
         let data = Payload {
             text: "合成样本\n🧪".into(),
             html: Some("<em>合成样本 🧪</em>".into()),
+            image: None,
         };
         private.publish(b"seed", None);
         let start = board.capture_metadata().unwrap();

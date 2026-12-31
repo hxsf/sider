@@ -28,6 +28,7 @@ pub(crate) struct Settings {
     // Do not store the user's masking literal. On a later launch require
     // renewed configuration before any capture can resume.
     pub mask: bool,
+    pub images: bool,
 }
 #[derive(Clone)]
 pub(crate) struct State {
@@ -156,7 +157,10 @@ impl Edit {
                 generation,
                 ..
             } => {
-                if state.settings.recording != Recording::On {
+                if state.settings.recording != Recording::On
+                    || data.image.is_some()
+                        && (!state.settings.images || state.settings.mask || protected)
+                {
                     return Err(Error::Cancelled);
                 }
                 let id = h.record(data, origin, protected, applied)?;
@@ -173,6 +177,7 @@ impl Edit {
                     || source.is_some_and(|id| h.get(id).is_none())
                     || state.settings.mask && !protected
                     || data.html.is_some()
+                    || data.image.is_some()
                 {
                     return Err(Error::Refused(Fault::Expired));
                 }

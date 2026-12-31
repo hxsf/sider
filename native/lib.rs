@@ -3,6 +3,7 @@ mod capture_protocol;
 pub mod engine;
 pub mod instance;
 pub mod model;
+pub mod picture;
 pub mod platform;
 pub mod rules;
 pub mod runtime;

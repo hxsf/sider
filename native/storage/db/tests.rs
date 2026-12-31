@@ -6,6 +6,7 @@ const ID: &str = "0123456789abcdef0123456789abcdef";
 const SENTINEL: &str = "cliploom-local-only-9810436";
 fn settings() -> Settings {
     Settings {
+        images: false,
         recording: Recording::On,
         panel_key: Some(Key::B),
         strict: false,
@@ -54,6 +55,7 @@ fn append(db: &mut Database, body: &str) -> u64 {
         .history
         .insert(
             Payload {
+                image: None,
                 text: body.into(),
                 html: Some("<b>demo</b>".into()),
             },
@@ -324,5 +326,93 @@ fn a_legacy_library_can_reopen_rules_and_ordered_processing_references() {
             .unwrap(),
         0
     );
+    db.finish().unwrap();
+}
+
+#[test]
+fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_reference() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let legacy = append(&mut db, SENTINEL);
+    let payload = crate::picture::fixture();
+    let bytes = payload.size();
+    let mut next = db.state.clone();
+    next.settings.images = true;
+    let a = next
+        .history
+        .insert(payload.clone(), Origin::Unknown, false)
+        .unwrap();
+    db.save(next, || true).unwrap();
+    let mut next = db.state.clone();
+    let b = next
+        .history
+        .insert(payload.clone(), Origin::Inferred("gallery".into()), false)
+        .unwrap();
+    next.history.set_favorite(b, true).unwrap();
+    db.save(next, || true).unwrap();
+    assert_eq!(
+        db.db
+            .query_row("SELECT count(*) FROM pictures", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    db.finish().unwrap();
+    tmp.check_files();
+    let files = fs::read(tmp.file()).unwrap();
+    let raw = &payload.image.as_ref().unwrap().bytes;
+    assert!(!files.windows(raw.len()).any(|b| b == raw.as_ref()));
+    let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty && db.state.settings.images);
+    assert!(db.state.history.get(a).unwrap().data.as_ref() == &payload);
+    assert!(db.state.history.get(b).unwrap().favorite);
+    let mut next = db.state.clone();
+    next.settings.images = false;
+    next.history.remove(a);
+    db.save(next, || true).unwrap();
+    assert_eq!(
+        db.db
+            .query_row("SELECT length(encoded) FROM pictures", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        bytes as i64
+    );
+    db.finish().unwrap();
+    let (mut db, _) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!db.state.settings.images);
+    assert!(
+        db.state
+            .history
+            .get(b)
+            .unwrap()
+            .data
+            .image
+            .as_ref()
+            .unwrap()
+            .render(320)
+            .is_ok()
+    );
+    let mut next = db.state.clone();
+    next.history.remove(b);
+    db.save(next, || true).unwrap();
+    assert_eq!(
+        db.db
+            .query_row("SELECT count(*) FROM pictures", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(db.state.history.get(legacy).is_some());
     db.finish().unwrap();
 }

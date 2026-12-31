@@ -311,6 +311,7 @@ impl Client {
     fn inspect(&self, stamp: Stamp) -> Result<Meta, Fault> {
         let own = stamp.owner == self.window;
         let mut meta = Meta {
+            image: None,
             generation: stamp.generation,
             origin: Origin::Unknown,
             sensitive: false,
@@ -367,7 +368,11 @@ impl Clipboard for Client {
         if text.is_empty() || text.contains('\0') {
             return Err(Fault::Invalid);
         }
-        Ok(Payload { text, html: None })
+        Ok(Payload {
+            text,
+            html: None,
+            image: None,
+        })
     }
 
     fn write(&self, expected: u64, payload: &Payload, mode: WriteMode, permit: &Permit) -> Written {

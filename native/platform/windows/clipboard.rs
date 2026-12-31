@@ -10,16 +10,48 @@ use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, Se
 use windows_sys::Win32::System::{
     DataExchange::*,
     Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-    Ole::{CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
+    Ole::{CF_DIB, CF_DIBV5, CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT},
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use super::{focus, wire};
+use crate::picture::{IMAGE_BYTES, ImageKind};
 use crate::platform::{
     Clipboard, FORMAT_LIMIT, Fault, Meta, Origin, Payload, Permit, WriteMode, Written,
 };
 
 const TEXT: u32 = CF_UNICODETEXT as u32;
+const DIB: u32 = CF_DIB as u32;
+const DIB_V5: u32 = CF_DIBV5 as u32;
+
+fn image_format(kind: ImageKind, png: Option<u32>) -> Option<u32> {
+    match kind {
+        ImageKind::Png => png,
+        ImageKind::DibV5 => Some(DIB_V5),
+        ImageKind::Dib => Some(DIB),
+        ImageKind::Tiff => None,
+    }
+}
+
+fn offered(
+    html_id: u32,
+    png: Option<u32>,
+    published: Option<u32>,
+    available: impl Fn(u32) -> bool,
+) -> (bool, bool, Option<ImageKind>) {
+    let text = available(TEXT);
+    let html = available(html_id);
+    if text || html {
+        return (text, html, None);
+    }
+    let image = [ImageKind::Png, ImageKind::DibV5, ImageKind::Dib]
+        .into_iter()
+        .find(|&kind| {
+            image_format(kind, png)
+                .is_some_and(|id| published.is_none_or(|original| original == id) && available(id))
+        });
+    (false, false, image)
+}
 // Windows may synthesize ANSI/OEM text and add the associated locale. No
 // other format can be replaced automatically by our one plain-text output.
 const PLAIN: [u32; 4] = [TEXT, CF_TEXT as u32, CF_OEMTEXT as u32, CF_LOCALE as u32];
@@ -162,11 +194,14 @@ impl Drop for Lease {
 struct Block(HGLOBAL);
 impl Block {
     fn new(bytes: &[u8]) -> Result<Self, Fault> {
-        if bytes.len() > FORMAT_LIMIT {
+        Self::bounded(bytes, FORMAT_LIMIT)
+    }
+    fn bounded(bytes: &[u8], limit: usize) -> Result<Self, Fault> {
+        if bytes.len() > limit {
             return Err(Fault::TooLarge);
         }
-        // SAFETY: bytes.len() includes the terminator. We initialize the whole
-        // block under GlobalLock and unlock before offering it to the system.
+        // SAFETY: Text includes its terminator. Images have an exact binary
+        // length. Initialize under GlobalLock and unlock before publication.
         unsafe {
             let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
             if handle.is_null() {
@@ -203,10 +238,11 @@ impl Drop for Block {
 fn read_format(
     _lease: &Lease,
     format: u32,
+    limit: usize,
     recheck: impl FnOnce() -> Result<(), Fault>,
 ) -> Result<Vec<u8>, Fault> {
-    // SAFETY: only CF_UNICODETEXT and the registered HTML Format are passed.
-    // Both are HGLOBAL formats. No pointer outlives the lock or clipboard lease.
+    // SAFETY: Only known HGLOBAL formats, never CF_BITMAP's GDI handle.
+    // No pointer outlives the lock or clipboard lease.
     unsafe {
         let handle = GetClipboardData(format);
         if handle.is_null() {
@@ -218,7 +254,7 @@ fn read_format(
         if len == 0 {
             return Err(Fault::Invalid);
         }
-        if len > FORMAT_LIMIT {
+        if len > limit {
             return Err(Fault::TooLarge);
         }
         let data = GlobalLock(handle).cast::<u8>();
@@ -238,6 +274,8 @@ pub(super) struct Board {
     rule_epoch: AtomicU64,
     rule_read: Mutex<RuleRead>,
     html: u32,
+    png: Option<u32>,
+    published_image: AtomicU64,
     markers: Vec<u32>,
 }
 
@@ -249,6 +287,8 @@ impl Board {
             rule_epoch: AtomicU64::new(0),
             rule_read: Mutex::default(),
             html: registered("HTML Format")?,
+            png: registered("PNG").ok(),
+            published_image: AtomicU64::new(0),
             markers: MARKERS
                 .iter()
                 .map(|s| registered(s))
@@ -262,6 +302,25 @@ impl Board {
             // Revocation must never make the UI wait on a reader or writer.
             self.rule_epoch.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    /// A one-shot reader has a fresh Board. For a grant bound to the
+    /// parent's own publication, retain the exact requested format instead
+    /// of choosing a Windows-synthesized alternative. Metadata still checks
+    /// the actual owner, generation and availability of this representation.
+    #[cfg(not(test))]
+    pub(super) fn for_reader(window: HWND, expected: &Meta) -> Result<Self, Fault> {
+        let board = Self::new(window)?;
+        if expected.own
+            && let Some(kind) = expected.image
+        {
+            let format = image_format(kind, board.png).ok_or(Fault::Unsupported)?;
+            board.published_image.store(
+                (expected.generation << 32) | u64::from(format),
+                Ordering::Release,
+            );
+        }
+        Ok(board)
     }
 
     fn rule_source(&self, generation: u64, lease: Option<&Lease>) -> Option<RuleSource> {
@@ -330,8 +389,29 @@ impl Board {
         Ok(())
     }
 
-    fn prepare(&self, payload: &Payload) -> Result<(Block, Option<Block>), Fault> {
-        if payload.text.contains('\0') || payload.html.as_ref().is_some_and(|s| s.contains('\0')) {
+    fn formats(&self, generation: u64, own: bool) -> (bool, bool, Option<ImageKind>) {
+        // Windows can synthesize V5 from an ordinary DIB and vice versa.
+        // For our own exact generation, verify the format we actually wrote.
+        let stamp = self.published_image.load(Ordering::Acquire);
+        let published = (own && stamp >> 32 == generation).then_some(stamp as u32);
+        offered(self.html, self.png, published, |id| unsafe {
+            IsClipboardFormatAvailable(id) != 0
+        })
+    }
+
+    fn prepare(&self, payload: &Payload) -> Result<(u32, Block, Option<Block>), Fault> {
+        if let Some(image) = &payload.image {
+            if !payload.text.is_empty() || payload.html.is_some() {
+                return Err(Fault::Invalid);
+            }
+            image.validate()?;
+            let format = image_format(image.kind, self.png).ok_or(Fault::Unsupported)?;
+            return Ok((format, Block::bounded(&image.bytes, IMAGE_BYTES)?, None));
+        }
+        if payload.text.is_empty()
+            || payload.text.contains('\0')
+            || payload.html.as_ref().is_some_and(|s| s.contains('\0'))
+        {
             return Err(Fault::Invalid);
         }
         if payload.text.len() > FORMAT_LIMIT
@@ -354,7 +434,7 @@ impl Board {
             .as_deref()
             .map(|s| Block::new(&wire::encode_fragment(s)))
             .transpose()?;
-        Ok((text, html))
+        Ok((TEXT, text, html))
     }
 }
 
@@ -368,9 +448,14 @@ impl Board {
         if expected.sensitive {
             return Err(Fault::Sensitive);
         }
-        if !expected.text {
-            return Err(Fault::Unsupported);
-        }
+        let (format, limit) = match (expected.text, expected.html, expected.image) {
+            (true, _, None) => (TEXT, FORMAT_LIMIT),
+            (false, false, Some(kind)) => (
+                image_format(kind, self.png).ok_or(Fault::Unsupported)?,
+                IMAGE_BYTES,
+            ),
+            _ => return Err(Fault::Unsupported),
+        };
         self.verify(expected.generation, permit)?;
         let lease = Lease::open(holder)?;
         let owner = unsafe { GetClipboardOwner() };
@@ -383,22 +468,33 @@ impl Board {
             if self.sensitive() {
                 return Err(Fault::Sensitive);
             }
-            if unsafe { GetClipboardOwner() } != owner {
+            if unsafe { GetClipboardOwner() } != owner
+                || self.formats(expected.generation, expected.own)
+                    != (expected.text, expected.html, expected.image)
+            {
                 return Err(Fault::Changed);
             }
             self.verify(expected.generation, permit)
         };
-        let fetch = |format| {
+        let fetch = |format, limit| {
             check()?;
-            read_format(&lease, format, check)
+            read_format(&lease, format, limit, check)
         };
-        let text = fetch(TEXT)?;
-        let html = expected.html.then(|| fetch(self.html)).transpose()?;
-        self.verify(expected.generation, permit)?;
+        let primary = fetch(format, limit)?;
+        let html = expected
+            .html
+            .then(|| fetch(self.html, FORMAT_LIMIT))
+            .transpose()?;
+        check()?;
         if !lease.close() {
             return Err(Fault::Unknown);
         }
-        let text = wire::decode_text(&text).ok_or(Fault::Invalid)?;
+        if let Some(kind) = expected.image {
+            let image = Payload::picture(kind, primary)?;
+            self.verify(expected.generation, permit)?;
+            return Ok(image);
+        }
+        let text = wire::decode_text(&primary).ok_or(Fault::Invalid)?;
         if text.len() > FORMAT_LIMIT {
             return Err(Fault::TooLarge);
         }
@@ -407,7 +503,11 @@ impl Board {
             .map(|bytes| wire::decode_fragment(bytes).ok_or(Fault::Invalid))
             .transpose()?;
         self.verify(expected.generation, permit)?;
-        Ok(Payload { text, html })
+        Ok(Payload {
+            text,
+            html,
+            image: None,
+        })
     }
 }
 
@@ -419,7 +519,7 @@ impl Board {
         permit: &Permit,
         rule: Option<RuleSource>,
     ) -> Written {
-        let (text, html) = match self.prepare(payload) {
+        let (format, primary, html) = match self.prepare(payload) {
             Ok(blocks) => blocks,
             Err(fault) => return Written::Rejected(fault),
         };
@@ -457,7 +557,7 @@ impl Board {
         // now leaves a partial result. It never grants the next format.
         let allowed = || unsafe { GetClipboardOwner() == window } && self.authorized(permit);
         if !allowed()
-            || !text.publish(TEXT)
+            || !primary.publish(format)
             || html.is_some_and(|block| !allowed() || !block.publish(self.html))
         {
             // EmptyClipboard may already have removed the previous contents.
@@ -472,6 +572,12 @@ impl Board {
                     && unsafe { GetClipboardOwner() } == window
                     && sequence() == Some(after) =>
             {
+                let stamp = if payload.image.is_some() {
+                    (after << 32) | u64::from(format)
+                } else {
+                    0
+                };
+                self.published_image.store(stamp, Ordering::Release);
                 Written::Complete(after)
             }
             _ => Written::Unknown,
@@ -505,13 +611,15 @@ impl Clipboard for Board {
         // The clipboard owner can be an intermediary, so its image name is
         // evidence for exclusion, never proof for a positive source rule.
         let origin = focus::window_name(owner).map_or(Origin::Unknown, Origin::Inferred);
+        let (text, html, image) = self.formats(generation, own);
         let meta = Meta {
             generation,
             own,
             origin,
             sensitive: self.sensitive(),
-            text: unsafe { IsClipboardFormatAvailable(TEXT) != 0 },
-            html: unsafe { IsClipboardFormatAvailable(self.html) != 0 },
+            text,
+            html,
+            image,
             // Metadata alone cannot prove that all offered formats are eager.
             complete: false,
         };
@@ -531,6 +639,7 @@ impl Clipboard for Board {
         let before = if fresh
             && expected.text
             && !expected.html
+            && expected.image.is_none()
             && !expected.own
             && !expected.sensitive
             && permit()
@@ -569,9 +678,6 @@ impl Clipboard for Board {
                 .lock()
                 .map_err(|_| Fault::Unavailable)
                 .and_then(|mut state| state.take(expected));
-            if payload.html.is_some() {
-                return Written::Rejected(Fault::Unsupported);
-            }
             match source {
                 Ok(source) => Some(source),
                 Err(fault) => return Written::Rejected(fault),
@@ -579,15 +685,18 @@ impl Clipboard for Board {
         } else {
             None
         };
+        if mode != WriteMode::User && (payload.image.is_some() || payload.html.is_some()) {
+            return Written::Rejected(Fault::Unsupported);
+        }
         self.publish_checked(Some(expected), payload, permit, rule)
     }
     fn inspect_empty_destination(&self, permit: &Permit) -> bool {
         self.confirms_empty_start(permit)
     }
     fn fill_empty(&self, data: &Payload, permit: &Permit) -> Written {
-        if data.html.is_some() {
-            return Written::Rejected(Fault::Unsupported);
-        }
+        // prepare() validates either text with optional HTML or one image.
+        // publish_checked(None, ..) reproves an empty, unversioned board
+        // under the same exclusive lease immediately before clearing it.
         self.publish_checked(None, data, permit, None)
     }
 
@@ -614,6 +723,27 @@ pub(super) fn seed(window: HWND, text: &str) -> u64 {
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+
+    #[test]
+    fn image_metadata_preserves_text_priority_and_checks_the_actual_publication() {
+        const HTML: u32 = 0xc001;
+        const PNG: u32 = 0xc002;
+        let select = |ids: &[u32], own| offered(HTML, Some(PNG), own, |id| ids.contains(&id));
+        assert_eq!(select(&[TEXT, HTML, PNG, DIB], None), (true, true, None));
+        assert_eq!(select(&[TEXT, DIB_V5], None), (true, false, None));
+        assert_eq!(select(&[HTML, DIB], None), (false, true, None));
+        assert_eq!(select(&[DIB, DIB_V5, PNG], None).2, Some(ImageKind::Png));
+        assert_eq!(select(&[DIB, DIB_V5], None).2, Some(ImageKind::DibV5));
+        assert_eq!(select(&[DIB], None).2, Some(ImageKind::Dib));
+        assert_eq!(select(&[DIB, DIB_V5], Some(DIB)).2, Some(ImageKind::Dib));
+        assert_eq!(select(&[DIB_V5], Some(PNG)).2, None);
+        assert_eq!(select(&[2], None).2, None); // CF_BITMAP is not an HGLOBAL.
+        assert_eq!(image_format(ImageKind::Tiff, Some(PNG)), None);
+        assert_eq!(image_format(ImageKind::Png, None), None);
+        for id in [DIB, DIB_V5, PNG] {
+            assert!(plain_formats(&[TEXT, id]).is_none());
+        }
+    }
 
     #[test]
     fn only_the_plain_text_family_can_be_rewritten() {
@@ -731,6 +861,7 @@ mod tests {
             let payload = Payload {
                 text: "两行\r\n🦀".into(),
                 html: Some("<b>两行🦀</b>".into()),
+                image: None,
             };
             assert_eq!(
                 board.write(start, &payload, WriteMode::User, &deny),
@@ -747,8 +878,14 @@ mod tests {
             assert!(matches!(board.read(&meta, &deny), Err(Fault::Expired)));
             assert!(board.read(&meta, &allow).unwrap() == payload);
             assert!(board.can_replace());
+            for mode in [WriteMode::Rule, WriteMode::ReplaceOld] {
+                assert_eq!(
+                    board.write(after, &payload, mode, &allow),
+                    Written::Rejected(Fault::Unsupported)
+                );
+            }
             assert_eq!(
-                board.write(start, &payload, WriteMode::ReplaceOld, &allow),
+                board.write(start, &Payload::plain("a"), WriteMode::ReplaceOld, &allow),
                 Written::Rejected(Fault::Changed)
             );
             assert_eq!(sequence(), Some(after));
@@ -767,6 +904,7 @@ mod tests {
             let data = Payload {
                 text: "first format".into(),
                 html: Some("<b>second format</b>".into()),
+                image: None,
             };
             let before = board.metadata().unwrap().generation;
             assert_eq!(

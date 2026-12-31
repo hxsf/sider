@@ -18,8 +18,10 @@ use std::{
 
 struct Contents {
     generation: u64,
+    unversioned_empty: bool,
     data: Payload,
     expected_mode: WriteMode,
+    expected_representation: Option<Payload>,
     own: bool,
     held: bool,
 }
@@ -32,31 +34,76 @@ impl Clipboard for Board {
         true
     }
 
+    fn inspect_empty_destination(&self, permit: &Permit) -> bool {
+        let state = self.0.lock().unwrap();
+        state.unversioned_empty
+            && state.data.text.is_empty()
+            && state.data.html.is_none()
+            && state.data.image.is_none()
+            && permit()
+    }
+
+    fn fill_empty(&self, data: &Payload, permit: &Permit) -> Written {
+        let mut state = self.0.lock().unwrap();
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        if !state.unversioned_empty
+            || !state.data.text.is_empty()
+            || state.data.html.is_some()
+            || state.data.image.is_some()
+        {
+            return Written::Rejected(Fault::Changed);
+        }
+        // A successful test must select the special copy path and the exact
+        // requested representation. A versioned write cannot stand in for it.
+        assert_eq!(state.expected_mode, WriteMode::User);
+        assert!(
+            state
+                .expected_representation
+                .take()
+                .is_some_and(|expected| expected == *data)
+        );
+        state.unversioned_empty = false;
+        state.data = data.clone();
+        state.generation += 1;
+        state.own = true;
+        Written::Complete(state.generation)
+    }
+
     fn metadata(&self) -> Result<Meta, Fault> {
         let state = self.0.lock().unwrap();
+        if state.unversioned_empty {
+            return Err(Fault::Unavailable);
+        }
         Ok(Meta {
             generation: state.generation,
             origin: Origin::Unknown,
             own: state.own,
             sensitive: false,
-            text: true,
+            text: !state.data.text.is_empty(),
             html: state.data.html.is_some(),
+            image: state.data.image.as_ref().map(|picture| picture.kind),
             complete: false,
         })
     }
 
     fn read(&self, expected: &Meta, permit: &Permit) -> Result<Payload, Fault> {
         let state = self.0.lock().unwrap();
-        assert!(permit() && state.generation == expected.generation);
+        assert!(!state.unversioned_empty && permit() && state.generation == expected.generation);
         Ok(state.data.clone())
     }
 
     fn write(&self, generation: u64, data: &Payload, mode: WriteMode, permit: &Permit) -> Written {
         let mut state = self.0.lock().unwrap();
-        assert!(permit() && state.generation == generation);
+        assert!(!state.unversioned_empty && permit() && state.generation == generation);
         assert_eq!(mode, state.expected_mode);
         state.expected_mode = WriteMode::User;
-        assert!(data.html.is_none());
+        if let Some(expected) = state.expected_representation.take() {
+            assert!(*data == expected, "unexpected clipboard formats or content");
+        } else {
+            assert!(data.html.is_none() && data.image.is_none());
+        }
         state.data = data.clone();
         state.generation += 1;
         state.own = true;
@@ -76,8 +123,10 @@ impl Host for Desktop {
     fn start(sink: Sink) -> Result<Self, Fault> {
         let board = Arc::new(Board(Mutex::new(Contents {
             generation: 1,
+            unversioned_empty: false,
             data: Payload::plain("synthetic before consent"),
             expected_mode: WriteMode::User,
+            expected_representation: None,
             own: false,
             held: false,
         })));
@@ -94,7 +143,8 @@ impl Host for Desktop {
         true
     }
     fn current_generation(&self) -> Option<u64> {
-        Some(self.board.0.lock().unwrap().generation)
+        let state = self.board.0.lock().unwrap();
+        (!state.unversioned_empty).then_some(state.generation)
     }
     fn send_available(&self) -> bool {
         true
@@ -284,9 +334,12 @@ impl Fixture {
     }
 
     fn toggle(&mut self) {
-        let generation = self.board.0.lock().unwrap().generation;
+        let generation = {
+            let state = self.board.0.lock().unwrap();
+            (!state.unversioned_empty).then_some(state.generation)
+        };
         (self.signal)(NativeEvent::Panel(Invocation {
-            generation: Some(generation),
+            generation,
             target: self.state().send_enabled.then(|| Target {
                 token: 1,
                 app: "合成验收接收端长名称测试".into(),
@@ -299,10 +352,12 @@ impl Fixture {
         let count = self.state().count();
         let mut state = self.board.0.lock().unwrap();
         state.generation += 1;
+        state.unversioned_empty = false;
         state.own = false;
         state.data = Payload {
             text: text.into(),
             html: Some("<p>synthetic</p>".into()),
+            image: None,
         };
         drop(state);
         (self.signal)(NativeEvent::Changed);
@@ -799,6 +854,8 @@ mod actions;
 mod compose;
 mod fill;
 mod library;
+#[cfg(any(target_os = "macos", windows))]
+mod pictures;
 mod review;
 mod rule_editor;
 mod templates;

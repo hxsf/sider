@@ -370,6 +370,7 @@ fn publish_copy(sample: &str) {
             let data = Payload {
                 text: sample.into(),
                 html: None,
+                image: None,
             };
             let allow: Permit = Arc::new(|| true);
             let Written::Complete(written) = board.write(before, &data, WriteMode::User, &allow)

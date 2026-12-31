@@ -302,20 +302,20 @@ impl Panel {
             let star = (!s.demo && s.is_saved() && !s.library_blocked())
                 .then_some(!s.busy() && !s.is_saving());
             ui.row().fill().gap(12).children(|ui| {
-                for (i, &id) in s
-                    .matching()
-                    .iter()
-                    .enumerate()
-                    .skip(self.first)
-                    .take(columns)
-                {
-                    if let Some(row) = s.row(id) {
+                for i in self.first..count.min(self.first + columns) {
+                    let id = s.matching()[i];
+                    if let Some(row) = s.row(id).cloned() {
                         let on = s.selected.entry() == Some(id);
                         let repeat = if s.demo { 1 } else { s.repeat_count(id) };
+                        let bitmap = row
+                            .data
+                            .image
+                            .as_ref()
+                            .and_then(|_| self.pictures.bitmap(s, id, false));
                         let result = ui.key(id, |ui| {
                             card(
                                 ui,
-                                row,
+                                &row,
                                 cw,
                                 on,
                                 i + 1,
@@ -323,6 +323,7 @@ impl Panel {
                                     demo: s.demo,
                                     star,
                                     repeat,
+                                    bitmap,
                                 },
                             )
                         });
@@ -412,10 +413,11 @@ impl Panel {
                 s.move_selection(1)
             } else if ui.key_pressed(Key::Space) && enabled {
                 s.open_preview()
-            } else if enabled && Self::actions_shortcut(ui) {
+            } else if enabled && !s.picture_selected() && Self::actions_shortcut(ui) {
                 self.open_actions(ui, s, None);
             } else if ui.key_pressed(Key::Enter)
                 && enabled
+                && !s.picture_selected()
                 && s.target_available()
                 && s.anchor_ready()
             {
@@ -496,6 +498,8 @@ impl Panel {
             (e.message().into(), WARN)
         } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
             ("请重新选择要使用的记录".into(), MUTED)
+        } else if s.picture_selected() && s.may_fill_empty() {
+            (pictures::copy_note(s).into(), MUTED)
         } else if s.recording == Recording::Paused {
             ("记录已暂停".into(), WARN)
         } else if w <= 745.
@@ -516,6 +520,8 @@ impl Panel {
                 .into(),
                 MUTED,
             )
+        } else if s.picture_selected() {
+            (pictures::copy_note(s).into(), MUTED)
         } else if s.target_available() && (746.0..1100.0).contains(&w) {
             ("纯文本".into(), INK)
         } else if s.target_available() {
@@ -832,6 +838,10 @@ impl Panel {
     }
 
     fn actions(&mut self, ui: &mut Ui<'_>, s: &mut State, enabled: bool, w: f32) {
+        if s.picture_selected() || s.rich_output() {
+            Self::copy_representation(ui, s, enabled);
+            return;
+        }
         if s.demo {
             if ui
                 .button("模拟复制")
@@ -979,6 +989,7 @@ impl Panel {
         let plain = &row.data.text;
         let (kind, _, label, _) = classify(prefix(plain, 512));
         let title = match (s.demo, kind) {
+            _ if s.rich_output() => "富文本副本",
             _ if s.is_draft() => "临时副本",
             (true, _) => "示例预览",
             (_, Kind::Link) => "链接预览",
@@ -989,6 +1000,15 @@ impl Panel {
         self.title(ui, s, title);
         if s.screen != Screen::Preview || !s.visible || s.editing_copy() || self.fill.is_some() {
             return;
+        }
+        if row.data.html.is_some() && !s.demo && !s.is_draft() && !row.protected {
+            if Self::format_switch(ui, s, w, ime) {
+                return;
+            }
+            if s.rich_output() {
+                self.rich_preview(ui, s, w, ime, &row);
+                return;
+            }
         }
         let target = s.target_name().filter(|_| s.target_available());
         let mut enter_actions = !ime && !s.busy() && Self::actions_shortcut(ui);
@@ -1105,8 +1125,12 @@ impl Panel {
         msg: &str,
     ) {
         let enabled = !s.busy()
-            && s.preview()
-                .is_some_and(|p| p.ready() && s.selected.ready() == Some(p.view));
+            && if s.picture_selected() {
+                s.selected.ready().is_some()
+            } else {
+                s.preview()
+                    .is_some_and(|p| p.ready() && s.selected.ready() == Some(p.view))
+            };
         let stacked = w < 640.;
         let msg = if s.demo || s.busy() {
             msg
@@ -1150,6 +1174,7 @@ impl Panel {
             if ui.key_pressed(Key::Space) {
                 s.cards()
             } else if enabled
+                && !s.picture_selected() && !s.rich_output()
                 && ui.key_pressed(Key::Enter)
                 // A worker reply can arrive between collecting input and
                 // drawing this frame. Require the previous visible result.
@@ -1179,7 +1204,7 @@ impl Panel {
         if !matches!(s.screen, Screen::Conflict | Screen::ConfirmReplace) {
             return;
         }
-        let can = s.can_replace();
+        let can = !s.picture_selected() && !s.rich_output() && s.can_replace();
         if can {
             ui.request_repaint_after(Duration::from_secs(1))
         }
@@ -1208,7 +1233,12 @@ impl Panel {
                 })
                 .w_fill()
                 .text_color(MUTED);
-                if let Some(output) = s.output_text() {
+                if let Some(row) = s.selected_row().filter(|row| row.data.image.is_some()) {
+                    ui.text(entry_summary(row))
+                        .w_fill()
+                        .truncate()
+                        .font_medium();
+                } else if let Some(output) = s.output_text() {
                     ui.text(prefix(output, 100))
                         .w_fill()
                         .truncate()
@@ -1261,6 +1291,7 @@ pub(super) fn prefix(text: &str, max: usize) -> &str {
 
 #[derive(Clone, Copy)]
 enum Kind {
+    Picture,
     Link,
     Json,
     Color(Color),
@@ -1305,7 +1336,7 @@ fn display_name(name: &str, max: usize) -> String {
     }
 }
 
-fn age(row: &Entry) -> String {
+pub(super) fn age(row: &Entry) -> String {
     let age = if row.created_ms == 0 {
         row.seen.elapsed().as_secs()
     } else {
@@ -1330,7 +1361,13 @@ pub(super) fn summary(text: &str) -> &str {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("空白文字")
 }
-fn source(row: &Entry) -> String {
+pub(super) fn entry_summary(row: &Entry) -> String {
+    row.data.image.as_ref().map_or_else(
+        || summary(&row.data.text).to_owned(),
+        |picture| pictures::description(picture),
+    )
+}
+pub(super) fn source(row: &Entry) -> String {
     match &row.origin {
         Origin::Verified(s) => display_name(s, 32),
         Origin::Inferred(s) => format!("推测 · {}", display_name(s, 24)),
@@ -1342,6 +1379,7 @@ struct CardInfo {
     demo: bool,
     star: Option<bool>,
     repeat: usize,
+    bitmap: Option<cpui::Bitmap>,
 }
 struct CardHit {
     hit: bool,
@@ -1356,10 +1394,24 @@ fn card(
     index: usize,
     info: CardInfo,
 ) -> CardHit {
-    let CardInfo { demo, star, repeat } = info;
+    let CardInfo {
+        demo,
+        star,
+        repeat,
+        bitmap,
+    } = info;
     let mut toggle = false;
     let text = prefix(&row.data.text, 512);
-    let (kind, icon, label, tint) = classify(text);
+    let (kind, icon, label, tint) = if let Some(picture) = &row.data.image {
+        (
+            Kind::Picture,
+            I::Image,
+            picture.kind.label(),
+            Color::hex(0x7051a4),
+        )
+    } else {
+        classify(text)
+    };
     let ((), response) = ui
         .column()
         .w(width)
@@ -1421,6 +1473,11 @@ fn card(
                     }
                 });
             match kind {
+                Kind::Picture => {
+                    if let Some(picture) = &row.data.image {
+                        pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
+                    }
+                }
                 Kind::Color(c) => {
                     ui.column().fill().bg(c).rounded(9).p(12).children(|ui| {
                         ui.spacer();
@@ -1499,6 +1556,8 @@ fn card(
                 .children(|ui| {
                     ui.text(if !demo && let Some(name) = &row.group {
                         format!("{label} · {}", display_name(name, 16))
+                    } else if let Some(image) = &row.data.image {
+                        format!("{label} · {}×{}", image.width, image.height)
                     } else if row.data.html.is_some() && !demo {
                         format!("{label} · 富文本")
                     } else {

@@ -82,6 +82,7 @@ pub struct Meta {
     pub own: bool,
     pub text: bool,
     pub html: bool,
+    pub image: Option<crate::picture::ImageKind>,
     /// false for unchecked, delayed or unsupported representations.
     pub complete: bool,
 }
@@ -89,6 +90,7 @@ pub struct Meta {
 pub struct Payload {
     pub text: String,
     pub html: Option<String>,
+    pub image: Option<Arc<crate::picture::Picture>>,
 }
 pub const FORMAT_LIMIT: usize = 2 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

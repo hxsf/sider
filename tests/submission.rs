@@ -35,6 +35,7 @@ struct Trace {
     generation: u64,
     text: String,
     own: bool,
+    unexpected_html: bool,
     reads: usize,
     writes: Vec<(u64, WriteMode)>,
     restores: usize,
@@ -84,12 +85,13 @@ impl Clipboard for Fake {
     fn metadata(&self) -> Result<Meta, Fault> {
         let s = self.state();
         Ok(Meta {
+            image: None,
             generation: s.generation,
             origin: Origin::Verified("Fixture".into()),
             sensitive: false,
             own: s.own,
             text: true,
-            html: false,
+            html: s.own && s.unexpected_html,
             complete: true,
         })
     }
@@ -1012,4 +1014,15 @@ fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_m
             );
         }
     }
+}
+
+#[test]
+fn same_generation_with_unexpected_markup_cannot_confirm_a_plain_write_or_dispatch() {
+    let mut r = Rig::open("one");
+    r.host.state().unexpected_html = true;
+    r.submit(Intent::Paste);
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::Unknown));
+    assert_eq!(r.app.verified_writes(), 0);
+    assert!(r.host.state().sends.is_empty());
 }

@@ -53,6 +53,7 @@ impl Draft {
             .map(String::from)
             .collect();
         Some(Policy {
+            images: previous.images,
             strict: self.strict,
             excluded,
             mask,
@@ -305,6 +306,31 @@ impl Panel {
                 s.retry_library();
             }
             return;
+        }
+        if cfg!(any(windows, target_os = "macos")) && s.recording != Recording::Off {
+            let mut pictures = s.images_enabled();
+            let blocked = s.mask_reset_required() || s.policy.mask.is_some();
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                if ui
+                    .checkbox(&mut pictures, "记录静态图片")
+                    .aria_label("记录静态图片")
+                    .disabled(busy || blocked && !s.images_enabled())
+                    .changed()
+                {
+                    s.set_images(pictures);
+                }
+                ui.text(if blocked {
+                    "启用遮盖词时不记录图片"
+                } else if saved {
+                    "单张最多 12 MiB，存图后请使用支持图片的版本"
+                } else {
+                    "仅本次，单张最多 8 MiB"
+                })
+                .text_size(12)
+                .text_color(MUTED)
+                .w_fill()
+                .line_clamp(2);
+            });
         }
         let size = s.history_bytes();
         let amount = if size >= 1024 * 1024 {
@@ -740,6 +766,7 @@ mod tests {
     #[test]
     fn policy_edits_preserve_unshown_literal_until_explicitly_disabled() {
         let p = Policy {
+            images: false,
             strict: true,
             excluded: vec!["App".into()],
             mask: Some("private".into()),

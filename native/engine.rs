@@ -25,7 +25,7 @@ pub fn read_allowed(
     if !permit() {
         return Err(Fault::Expired);
     }
-    if meta.html != body.html.is_some() {
+    if meta.html != body.html.is_some() || meta.image != body.image.as_ref().map(|p| p.kind) {
         return Err(Fault::Changed);
     }
     let after = board.capture_metadata()?;
@@ -33,6 +33,7 @@ pub fn read_allowed(
         || after.own != meta.own
         || after.text != meta.text
         || after.html != meta.html
+        || after.image != meta.image
     {
         return Err(Fault::Changed);
     }
@@ -168,6 +169,9 @@ pub(crate) fn direct_input(
     let original = permit.clone();
     let bounded: Permit = Arc::new(move || Instant::now() < expires && original());
     let meta = board.capture_metadata()?;
+    if meta.image.is_some() {
+        return Err(Fault::Unsupported);
+    }
     if !bounded() {
         return Err(Fault::Expired);
     }
@@ -331,7 +335,7 @@ pub fn execute_io(
         if meta.sensitive {
             return Verified::Failed(Fault::Sensitive);
         }
-        if meta.own || !meta.text {
+        if meta.own || !meta.text || meta.image.is_some() {
             return Verified::Failed(Fault::Changed);
         }
         if data.is_none_or(|d| d.html.is_some()) {
@@ -348,15 +352,11 @@ pub fn execute_io(
             Verified::Failed(Fault::Unsupported)
         };
     };
-    if data.text.is_empty()
-        || data.text.len() > FORMAT_LIMIT
-        || data.text.contains('\0')
-        || data
-            .html
-            .as_ref()
-            .is_some_and(|s| s.len() > FORMAT_LIMIT || s.contains('\0'))
-    {
-        return Verified::Failed(Fault::Invalid);
+    if data.image.is_some() && intent != Intent::Copy {
+        return Verified::Failed(Fault::Unsupported);
+    }
+    if let Err(e) = data.validate() {
+        return Verified::Failed(e);
     }
     let mode = match intent {
         Intent::Replace => WriteMode::ReplaceOld,
@@ -376,13 +376,11 @@ pub(crate) fn execute_empty_copy(
     let Some(data) = data else {
         return Verified::Failed(Fault::Invalid);
     };
-    if intent != Intent::Copy
-        || data.html.is_some()
-        || data.text.is_empty()
-        || data.text.len() > FORMAT_LIMIT
-        || data.text.contains('\0')
-    {
-        return Verified::Failed(Fault::Invalid);
+    if intent != Intent::Copy {
+        return Verified::Failed(Fault::Unsupported);
+    }
+    if let Err(e) = data.validate() {
+        return Verified::Failed(e);
     }
     if !permit() {
         return Verified::Failed(Fault::Expired);
@@ -396,7 +394,13 @@ fn verify_publication(board: &dyn Clipboard, data: &Payload, result: Written) ->
         Written::Unknown => Verified::Unknown,
         Written::Complete(ours) => match board.metadata() {
             Ok(m) if m.generation != ours => Verified::Replaced,
-            Ok(m) if m.own && m.text && !m.sensitive && (data.html.is_none() || m.html) => {
+            Ok(m)
+                if m.own
+                    && !m.sensitive
+                    && m.text == data.image.is_none()
+                    && m.image == data.image.as_ref().map(|p| p.kind)
+                    && m.html == data.html.is_some() =>
+            {
                 Verified::Written(ours)
             }
             _ => Verified::Unknown,
@@ -420,7 +424,7 @@ impl Receipt {
     }
     pub fn summary(&self) -> &'static str {
         match self {
-            Self::Copied => "已复制纯文本 · 粘贴前请核对",
+            Self::Copied => "已复制 · 粘贴前请核对",
             Self::Dispatched => "已发出粘贴请求 · 请核对原窗口",
             Self::CopiedNotSent => "已复制，未发送 · 请核对内容与目标",
             Self::SendUnknown => "发送状态未知 · 请检查原窗口",

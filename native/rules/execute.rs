@@ -245,6 +245,23 @@ impl Environment {
             slot: 0,
             result: Outcome::empty(),
         };
+        if let Some(image) = &input.data.image {
+            // Images are never sent to text transforms, forms or automatic
+            // system output. A source-based exclusion must still run.
+            if hook != Hook::Copy || !self.policy.images || self.policy.mask.is_some() {
+                job.result.fail("当前不接受图片");
+            } else {
+                job.result.history = Some(input.data.clone());
+                self.exclusions(input, proposal, &mut job.result);
+                if !live() {
+                    return None;
+                }
+                if !job.result.blocked && image.render(320).is_err() {
+                    job.result.fail("未能解码图片")
+                }
+            }
+            return live().then_some(job.result);
+        }
         let mut system = input.data.clone();
         let mut history = input.data.clone();
         let mut wants_system = false;
@@ -406,6 +423,7 @@ impl Environment {
             return wrong("模拟版本已变化");
         };
         let protected = match self.policy.protect(Payload {
+            image: None,
             text: sample.text.clone(),
             html: sample.html.clone(),
         }) {

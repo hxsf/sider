@@ -6,6 +6,7 @@ mod cards;
 mod compose;
 mod fill;
 mod library;
+mod pictures;
 mod preferences;
 mod rule_editor;
 mod rules;
@@ -120,6 +121,7 @@ pub struct Panel {
     preedit: bool,
     field: Option<(u64, usize, usize)>,
     first: usize,
+    pictures: pictures::Visible,
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
     presented_action: Option<cliploom::model::ViewKey>,
@@ -152,6 +154,10 @@ impl Panel {
             self.prefs.tab as u64
         } else if self.is_first_example(s) {
             1
+        } else if s.screen == Screen::Preview && s.picture_selected() {
+            3
+        } else if s.screen == Screen::Preview && s.rich_output() {
+            4
         } else if self.in_actions(s) {
             2
         } else {
@@ -243,13 +249,21 @@ impl Panel {
                     .text_size(if narrow { 15 } else { 18 })
                     .font_semibold();
                 ui.row().w_fill().h(32).drag_window();
-                if s.screen == Screen::Preview && !s.demo && s.preview().is_some() {
+                if s.screen == Screen::Preview
+                    && !s.demo
+                    && !s.rich_output()
+                    && !s.picture_selected()
+                    && s.preview().is_some()
+                {
                     self.compose_tools(ui, s);
                 }
                 self.top_buttons(ui, s);
             });
     }
     fn submit(s: &mut State, intent: Intent) {
+        if intent != Intent::Copy && (s.picture_selected() || s.rich_output()) {
+            return;
+        }
         if intent == Intent::Paste && s.paste_review_required() {
             s.review_paste();
             return;
@@ -264,7 +278,10 @@ impl Panel {
         let displays = ui.monitors();
         let setup = s.screen == Screen::Start
             || self.is_first_example(s)
-            || ((self.in_actions(s) || self.managing_rules(s) || self.managing_templates(s))
+            || ((self.in_actions(s)
+                || self.managing_rules(s)
+                || self.managing_templates(s)
+                || s.screen == Screen::Preview && (s.picture_selected() || s.rich_output()))
                 && ui.window_size().0 >= 900.);
         if !self.screens.is_empty() {
             if displays != self.screens {
@@ -313,6 +330,13 @@ impl Panel {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let scope = self.scope(s);
+        self.pictures.begin();
+        self.draw_page(ui, s);
+        self.pictures.finish(s.visible && self.scope(s) == scope);
+    }
+
+    fn draw_page(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         #[cfg(target_os = "macos")]
         if ui.input().cancel {
             // A click discarded across a missed frame may have been Back.
@@ -501,6 +525,7 @@ impl Panel {
                         ui.key("first-example", |ui| self.first_example(ui, s, w))
                     }
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
+                    Screen::Preview if s.picture_selected() => self.picture_preview(ui, s, w, ime),
                     Screen::Preview if actions => {
                         ui.key("actions", |ui| self.action_preview(ui, s, w, ime, bypass))
                     }

@@ -7,6 +7,8 @@ use crate::transform::{Action, Instruction, MAX_STEPS, Preview, Work};
 pub(super) struct Actions {
     pub(super) plan: Vec<Instruction>,
     pub(super) trying: bool,
+    pub(super) rich: bool,
+    pub(super) rich_allowed: bool,
     pub(super) auto: Option<crate::transform::Automatic>,
     pub(super) filling_rule: Option<crate::rules::Missing>,
     pub(super) shown: Option<Preview>,
@@ -27,6 +29,9 @@ impl<H: Host> Session<H> {
         .then_some(current)
     }
     pub fn output_text(&self) -> Option<&str> {
+        if self.picture_selected() {
+            return None;
+        }
         if self.actions.shown.is_some() {
             let p = self.preview()?;
             if !p.ready() {
@@ -46,7 +51,7 @@ impl<H: Host> Session<H> {
         } else {
             &self.history.get(view.entry).ok_or(Fault::Expired)?.data
         };
-        Ok(if data.html.is_none() {
+        Ok(if data.html.is_none() || self.rich_output() {
             data.clone()
         } else {
             Arc::new(Payload::plain(data.text.clone()))
@@ -54,6 +59,8 @@ impl<H: Host> Session<H> {
     }
 
     pub(super) fn discard_preview(&mut self) {
+        self.actions.rich = false;
+        self.actions.rich_allowed = false;
         self.actions.trying = false;
         self.actions.auto = None;
         self.actions.filling_rule = None;
@@ -111,6 +118,19 @@ impl<H: Host> Session<H> {
         }
         self.discard_preview();
         self.screen = Screen::Preview;
+        if self.picture_selected() {
+            self.release_target();
+            self.wake();
+            return;
+        }
+        self.actions.rich_allowed = cfg!(any(windows, target_os = "macos"))
+            && self.selected_row().is_some_and(|e| {
+                !e.protected
+                    && e.data
+                        .html
+                        .as_deref()
+                        .is_some_and(crate::transform::can_keep_markup)
+            });
         self.rebuild_preview(false)
     }
 
@@ -158,6 +178,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn can_transform(&self) -> bool {
         self.screen == Screen::Preview
+            && !self.rich_output()
             && !self.editing_copy()
             && !self.busy()
             && self

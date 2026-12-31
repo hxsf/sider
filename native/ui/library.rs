@@ -253,7 +253,7 @@ impl Sheet {
                         close = true;
                         return;
                     };
-                    ui.text(cards::summary(&row.data.text))
+                    ui.text(cards::entry_summary(row))
                         .w_fill()
                         .truncate()
                         .font_semibold()

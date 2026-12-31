@@ -12,19 +12,23 @@ fn main() {
         std::process::exit(i32::from(!cliploom::platform::capture_child()));
     }
     if args.len() != 1
-        || args[0] != "--isolated"
+        || (args[0] != "--isolated" && args[0] != "--isolated-pictures")
         || std::env::var("CLIPLOOM_DISPOSABLE_DESKTOP").as_deref() != Ok("1")
     {
         println!("SKIP desktop_windows (requires a disposable session and two explicit opt-ins)");
         return;
     }
-    isolated::run();
+    if args[0] == "--isolated-pictures" {
+        isolated::pictures();
+    } else {
+        isolated::run();
+    }
 }
 
 #[cfg(windows)]
 mod isolated {
     use cliploom::platform::{
-        Clipboard, Desktop, Fault, Host, Payload, Permit, WriteMode, Written,
+        Clipboard, Desktop, Fault, Host, Meta, Payload, Permit, WriteMode, Written,
     };
     use std::{
         process::{Command, Stdio},
@@ -207,6 +211,190 @@ mod isolated {
         );
     }
 
+    // This branch uses the same executable for both ends of the authenticated
+    // one-shot read. Only synthetic clipboard owners are used as sources.
+    fn read_once(board: &Arc<dyn Clipboard>, meta: &Meta) -> Result<Payload, Fault> {
+        let (reader, expected) = (board.clone(), meta.clone());
+        pump(thread::spawn(move || {
+            let permit: Permit = Arc::new(|| true);
+            reader.read(&expected, &permit)
+        }))
+    }
+
+    fn png() -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[255, 0, 0, 128, 0, 0, 255, 255])
+            .unwrap();
+        writer.finish().unwrap();
+        data
+    }
+
+    fn dib(v5: bool) -> Vec<u8> {
+        let (header, bits) = if v5 { (124usize, 32usize) } else { (40, 24) };
+        let stride = (257 * bits).div_ceil(32) * 4;
+        let size = stride * 100;
+        assert!(size > 64 * 1024);
+        let mut data = vec![0; header + size];
+        let mut put =
+            |at: usize, value: u32| data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        put(0, header as u32);
+        put(4, 257);
+        put(8, 100);
+        put(12, (bits as u32) << 16 | 1);
+        put(20, size as u32);
+        if v5 {
+            put(16, 3);
+            put(40, 0xff0000);
+            put(44, 0xff00);
+            put(48, 0xff);
+            put(52, 0xff000000);
+            put(56, 0x7352_4742);
+            put(108, 4);
+        }
+        for row in data[header..].chunks_exact_mut(stride) {
+            for pixel in row[..257 * (bits / 8)].chunks_exact_mut(bits / 8) {
+                pixel.copy_from_slice(&[20, 110, 160, 192][..bits / 8]);
+            }
+        }
+        data
+    }
+
+    // Independent of the adapter writer: this also permits malformed input
+    // that a validated Payload could never produce. An empty slice offers a
+    // delayed marker. Retrieving that body would trip the owner callback.
+    fn native_sample(owner: &Owner, formats: &[(u32, &[u8])]) {
+        use windows_sys::Win32::{
+            Foundation::GlobalFree,
+            System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+        };
+        // SAFETY: Only our synthetic bytes are published. HGLOBAL ownership
+        // transfers on a successful SetClipboardData, never before.
+        unsafe {
+            assert_ne!(OpenClipboard(owner.0), 0);
+            assert_ne!(EmptyClipboard(), 0);
+            for &(format, bytes) in formats {
+                if bytes.is_empty() {
+                    SetClipboardData(format, null_mut());
+                } else {
+                    let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
+                    assert!(!handle.is_null());
+                    let target = GlobalLock(handle).cast::<u8>();
+                    if target.is_null() {
+                        GlobalFree(handle);
+                        panic!("fixture lock failed");
+                    }
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+                    GlobalUnlock(handle);
+                    if SetClipboardData(format, handle).is_null() {
+                        GlobalFree(handle);
+                        panic!("fixture publication failed");
+                    }
+                }
+                assert_ne!(IsClipboardFormatAvailable(format), 0);
+            }
+            assert_ne!(CloseClipboard(), 0);
+            assert!(GetClipboardOwner() == owner.0);
+        }
+    }
+
+    pub(super) fn pictures() {
+        use cliploom::picture::{IMAGE_BYTES, ImageKind};
+        let host = Desktop::start(Arc::new(|_| {})).unwrap();
+        let board = host.clipboard();
+        let owner = Owner::new();
+        let grant: Permit = Arc::new(|| true);
+        let png_id = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        assert_ne!(png_id, 0);
+        let png_bytes = png();
+        native_sample(&owner, &[(png_id, &png_bytes)]);
+        let meta = board.metadata().unwrap();
+        assert!(unsafe { GetClipboardOwner() } == owner.0 && !meta.own);
+        assert_eq!(meta.image, Some(ImageKind::Png));
+        let from_owner = read_once(&board, &meta).expect("read external PNG");
+        assert!(from_owner.image.as_ref().unwrap().bytes.as_ref() == png_bytes);
+
+        for (kind, format, mut data) in [
+            (ImageKind::Png, png_id, from_owner),
+            (
+                ImageKind::Dib,
+                8,
+                Payload::picture(ImageKind::Dib, dib(false)).unwrap(),
+            ),
+            (
+                ImageKind::DibV5,
+                17,
+                Payload::picture(ImageKind::DibV5, dib(true)).unwrap(),
+            ),
+        ] {
+            let mut current = board.metadata().unwrap();
+            for _ in 0..2 {
+                let status = board.write(current.generation, &data, WriteMode::User, &grant);
+                let Written::Complete(generation) = status else {
+                    panic!("manual image publication failed: {status:?}");
+                };
+                current = board.metadata().unwrap();
+                assert!(
+                    current.own
+                        && current.generation == generation
+                        && !current.text
+                        && !current.html
+                );
+                assert_eq!(current.image, Some(kind));
+                assert_ne!(unsafe { IsClipboardFormatAvailable(format) }, 0);
+                let reply = read_once(&board, &current).expect("image reader");
+                assert!(reply == data, "retained representation changed");
+                data = reply;
+            }
+            for mode in [WriteMode::Rule, WriteMode::ReplaceOld] {
+                assert!(matches!(
+                    board.write(current.generation, &data, mode, &grant),
+                    Written::Rejected(_)
+                ));
+            }
+            assert_eq!(board.metadata().unwrap().generation, current.generation);
+            println!(
+                "PASS image={} bytes={} manual_roundtrip=true",
+                kind.label(),
+                data.size()
+            );
+        }
+
+        let text: Vec<_> = "synthetic text"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        CALLS.store(0, SeqCst);
+        native_sample(&owner, &[(TEXT, &text), (png_id, &[])]);
+        let mixed = board.metadata().unwrap();
+        assert!(unsafe { GetClipboardOwner() } == owner.0);
+        assert!(mixed.text && mixed.image.is_none());
+        let value = read_once(&board, &mixed).expect("read mixed text");
+        assert!(value == Payload::plain("synthetic text"));
+        assert_eq!(CALLS.load(SeqCst), 0);
+        println!("PASS mixed text preferred image_reads=0");
+
+        for (data, fault) in [
+            (vec![1, 2, 3, 4], Fault::Invalid),
+            (vec![0; IMAGE_BYTES + 1], Fault::TooLarge),
+        ] {
+            native_sample(&owner, &[(png_id, &data)]);
+            let before = board.metadata().unwrap();
+            assert!(unsafe { GetClipboardOwner() } == owner.0);
+            assert_eq!(before.image, Some(ImageKind::Png));
+            assert_eq!(read_once(&board, &before).err(), Some(fault));
+            assert_eq!(board.metadata().unwrap().generation, before.generation);
+            println!("PASS rejected image={fault:?}");
+        }
+        owner.offer(false, false);
+        println!("PASS desktop_windows isolated-pictures");
+    }
+
     pub(super) fn run() {
         let child = Command::new(std::env::current_exe().unwrap())
             .arg("--m0-read-once")
@@ -224,6 +412,7 @@ mod isolated {
         let deny: Permit = Arc::new(|| false);
         for n in [1, 480_000] {
             let data = Payload {
+                image: None,
                 text: "🌱".repeat(n),
                 html: Some(format!("<b>{}</b>", "四".repeat(n))),
             };

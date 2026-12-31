@@ -4,6 +4,7 @@
 //! to the bounded I/O worker, never to a CPUI event handler.
 use super::ownership::Ownership;
 use super::*;
+use crate::picture::{IMAGE_BYTES, ImageKind};
 use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::ProtocolObject,
@@ -18,6 +19,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const PLAIN: &str = "public.utf8-plain-text";
 const HTML: &str = "public.html";
+const PNG: &str = "public.png";
+const TIFF: &str = "public.tiff";
+
+fn image_type(kind: ImageKind) -> Result<&'static str, Fault> {
+    match kind {
+        ImageKind::Png => Ok(PNG),
+        ImageKind::Tiff => Ok(TIFF),
+        _ => Err(Fault::Unsupported),
+    }
+}
+
+// Keep text captures on their existing provider path. Do not ask a web
+// selection or rich-text copy to render a possibly expensive attachment.
+fn image_kind(types: &[String]) -> Option<ImageKind> {
+    let has = |name| types.iter().any(|t| t == name);
+    if has(PLAIN) || has(HTML) {
+        None
+    } else if has(PNG) {
+        Some(ImageKind::Png)
+    } else if has(TIFF) {
+        Some(ImageKind::Tiff)
+    } else {
+        None
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Board {
@@ -134,6 +160,7 @@ fn decode(data: &NSData) -> Result<String, Fault> {
 fn read_items(
     items: &NSArray<NSPasteboardItem>,
     with_html: bool,
+    image: Option<ImageKind>,
     check: impl Fn() -> Result<(), Fault>,
 ) -> Result<Payload, Fault> {
     if items.len() != 1 {
@@ -144,8 +171,8 @@ fn read_items(
     if formats.len() > 128 {
         return Err(Fault::TooLarge);
     }
+    let formats = formats.to_vec();
     if formats
-        .to_vec()
         .iter()
         .any(|s| s.length() > 512 || sensitive(&s.to_string()))
     {
@@ -155,17 +182,35 @@ fn read_items(
         check()?;
         let value = item.dataForType(ty);
         check()?;
-        let value = value.ok_or(Fault::Unavailable)?;
-        decode(&value)
+        value.ok_or(Fault::Unavailable)
     };
-    let text = fetch(ns_string!("public.utf8-plain-text"))?;
+    if let Some(kind) = image {
+        // Verify the actual item declares the chosen native type before
+        // asking AppKit for bytes. Never fall back to a second provider.
+        let declared: Vec<_> = formats.iter().map(|ty| ty.to_string()).collect();
+        if with_html || image_kind(&declared) != Some(kind) {
+            return Err(Fault::Changed);
+        }
+        let data = fetch(&NSString::from_str(image_type(kind)?))?;
+        if data.len() > IMAGE_BYTES {
+            return Err(Fault::TooLarge);
+        }
+        let image = Payload::picture(kind, data.to_vec());
+        check()?;
+        return image;
+    }
+    let text = decode(fetch(ns_string!("public.utf8-plain-text"))?.as_ref())?;
     let html = if with_html {
-        Some(fetch(ns_string!("public.html"))?)
+        Some(decode(fetch(ns_string!("public.html"))?.as_ref())?)
     } else {
         None
     };
     check()?;
-    Ok(Payload { text, html })
+    Ok(Payload {
+        text,
+        html,
+        image: None,
+    })
 }
 
 struct WriteLock<'a>(&'a AtomicBool);
@@ -225,6 +270,7 @@ impl Board {
                     || types.iter().any(|name| sensitive(name)),
                 text: types.iter().any(|name| name == PLAIN),
                 html: types.iter().any(|name| name == HTML),
+                image: image_kind(&types),
                 // NSPasteboard.types cannot disprove deferred representations.
                 complete: false,
             })
@@ -245,8 +291,11 @@ impl Clipboard for Board {
         if expected.sensitive {
             return Err(Fault::Sensitive);
         }
-        if !expected.text {
+        if !expected.text && expected.image.is_none() {
             return Err(Fault::Unsupported);
+        }
+        if expected.text && expected.image.is_some() {
+            return Err(Fault::Invalid);
         }
         if !permit() {
             return Err(Fault::Expired);
@@ -267,7 +316,7 @@ impl Clipboard for Board {
             let items = board.pasteboardItems();
             check()?;
             let items = items.ok_or(Fault::Unavailable)?;
-            read_items(&items, expected.html, check)
+            read_items(&items, expected.html, expected.image, check)
         })
     }
 
@@ -276,6 +325,21 @@ impl Clipboard for Board {
         if mode != WriteMode::User {
             return Written::Rejected(Fault::Unsupported);
         }
+        let (primary, bytes) = if let Some(image) = &payload.image {
+            if !payload.text.is_empty() || payload.html.is_some() {
+                return Written::Rejected(Fault::Invalid);
+            }
+            let ty = match image_type(image.kind) {
+                Ok(ty) => ty,
+                Err(fault) => return Written::Rejected(fault),
+            };
+            if let Err(fault) = image.validate() {
+                return Written::Rejected(fault);
+            }
+            (ty, image.bytes.as_ref())
+        } else {
+            (PLAIN, payload.text.as_bytes())
+        };
         for body in std::iter::once(&payload.text).chain(&payload.html) {
             if body.len() > FORMAT_LIMIT {
                 return Written::Rejected(Fault::TooLarge);
@@ -296,7 +360,7 @@ impl Clipboard for Board {
             let put = |ty: &str, bytes: &[u8]| {
                 item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(ty))
             };
-            if !put(PLAIN, payload.text.as_bytes())
+            if !put(primary, bytes)
                 || payload
                     .html
                     .as_ref()
@@ -365,7 +429,7 @@ impl Clipboard for Board {
                 return Written::Unknown;
             }
             *ownership = Ownership::Confirmed(generation);
-            if !ok || !has(PLAIN) || (payload.html.is_some() && !has(HTML)) {
+            if !ok || !has(primary) || (payload.html.is_some() && !has(HTML)) {
                 return Written::Partial;
             }
             Written::Complete(generation)
@@ -412,6 +476,7 @@ mod tests {
         let value = Payload {
             text: "sample".into(),
             html: None,
+            image: None,
         };
         let revoked: Permit = Arc::new(|| false);
         assert_eq!(

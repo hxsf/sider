@@ -74,6 +74,7 @@ impl Clipboard for Board {
         self.inspect_gate.pass();
         let generation = self.generation.load(SeqCst);
         Ok(Meta {
+            image: None,
             generation,
             origin: Origin::Verified("Test".into()),
             own: self.own.load(SeqCst) == generation,
@@ -354,6 +355,7 @@ fn search_folds_width_and_case_but_only_matches_approved_text_and_sources() {
     let (w, _) = launch(Board::new(), None);
     let mut h = History::persistent();
     let data = Payload {
+        image: None,
         text: "ＡＢＣ　中文 Straße ｶﾞ cafe\u{301}".into(),
         html: Some("<i>markup</i>".into()),
     };

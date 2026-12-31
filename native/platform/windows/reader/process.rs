@@ -261,11 +261,12 @@ fn write_frame(pipe: HANDLE, bytes: &[u8]) -> Result<(), Fault> {
 
 pub(super) fn exchange(
     request: &[u8],
+    reply_limit: usize,
     permit: &Permit,
     deadline: Instant,
 ) -> Result<Vec<u8>, Fault> {
     const { assert!(MAX_REQUEST + REQUEST_PREFIX + 4 <= REQUEST_CAPACITY as usize) };
-    if !(8..=MAX_REQUEST).contains(&request.len()) {
+    if !(8..=MAX_REQUEST).contains(&request.len()) || !(2..=MAX_REPLY).contains(&reply_limit) {
         return Err(Fault::Invalid);
     }
     let check = || {
@@ -289,7 +290,7 @@ pub(super) fn exchange(
         frame.extend_from_slice(request);
         check()?;
         write_frame(writer.as_raw_handle(), &frame)?;
-        let data = read_frame(reader.as_raw_handle(), MAX_REPLY, check)?;
+        let data = read_frame(reader.as_raw_handle(), reply_limit, check)?;
         loop {
             check()?;
             let state = unsafe { WaitForSingleObject(child.as_raw_handle(), 2) };

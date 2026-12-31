@@ -103,6 +103,7 @@ impl Clipboard for Device {
     }
     fn metadata(&self) -> Result<Meta, Fault> {
         Ok(Meta {
+            image: None,
             generation: self.current_generation().ok_or(Fault::Unavailable)?,
             origin: Origin::Verified("Test editor".into()),
             sensitive: false,

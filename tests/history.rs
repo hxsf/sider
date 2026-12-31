@@ -27,6 +27,7 @@ fn content_is_shared_only_across_equal_formats_and_privacy_scopes() {
     let mut h = History::persistent();
     let verified = Origin::Verified("Editor".into());
     let rich = |markup: &str| Payload {
+        image: None,
         text: "sample".into(),
         html: Some(markup.into()),
     };
@@ -237,6 +238,7 @@ fn capacity_evicts_ordinary_rows_first_and_never_spends_a_serial_on_failure() {
         .unwrap();
     for i in 0..(PERSISTENT_BYTES / (2 * FORMAT_LIMIT)) {
         let payload = Payload {
+            image: None,
             text: format!("{i:08}{}", "b".repeat(FORMAT_LIMIT - 8)),
             html: Some("a".repeat(FORMAT_LIMIT)),
         };
@@ -299,6 +301,7 @@ fn the_history_budget_counts_text_and_markup_and_rejects_oversize_atomically() {
     let mut rows = History::default();
     assert_eq!(HISTORY_BYTES, 4 * FORMAT_LIMIT);
     let body = || Payload {
+        image: None,
         text: "a".repeat(FORMAT_LIMIT),
         html: Some("b".repeat(FORMAT_LIMIT)),
     };

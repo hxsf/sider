@@ -9,7 +9,7 @@ compile_error!("desktop_macos requires Cargo's test-only configuration");
 
 #[cfg(target_os = "macos")]
 use {
-    cliploom::{engine, model, platform::*, runtime},
+    cliploom::{engine, model, picture, platform::*, runtime},
     driver::{Desktop, FIRST, SECOND},
     std::sync::Arc,
 };

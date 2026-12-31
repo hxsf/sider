@@ -43,14 +43,14 @@ pub(super) fn read(
     if !permit() {
         return Err(Fault::Expired);
     }
-    let data = process::exchange(&grant, permit, deadline)?;
+    let data = process::exchange(&grant, protocol::max_reply(expected)?, permit, deadline)?;
     if !permit() {
         return Err(Fault::Expired);
     }
     if owner() != source || &board.metadata()? != expected {
         return Err(Fault::Changed);
     }
-    let payload = protocol::decode_response(&data, expected.html)?;
+    let payload = protocol::decode_response(&data, expected)?;
     if !permit() {
         return Err(Fault::Expired);
     }
@@ -100,7 +100,10 @@ fn capture(input: &[u8], permit: Permit) -> Result<Payload, Fault> {
     if !permit() {
         return Err(Fault::Expired);
     }
-    let board = Board::new(usize::try_from(grant.parent).map_err(|_| Fault::Invalid)? as HWND)?;
+    let board = Board::for_reader(
+        usize::try_from(grant.parent).map_err(|_| Fault::Invalid)? as HWND,
+        &grant.metadata,
+    )?;
     if owner() != grant.owner || board.metadata()? != grant.metadata {
         return Err(Fault::Changed);
     }

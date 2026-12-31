@@ -2,7 +2,7 @@
 //! on the storage thread, including during initialisation and recovery.
 use super::{Error, Settings, State};
 use crate::{
-    model::{Entry, History, PERSISTENT_BYTES, Policy},
+    model::{Entry, History, PERSISTENT_BYTES},
     platform::{Key, Origin, Payload},
     session::Recording,
 };
@@ -149,7 +149,7 @@ impl Database {
     ) -> Result<(Self, bool), Error> {
         let db = connect(Some(file), false, key)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != 1 {
+        if !matches!(version, 1 | 2) {
             return Err(Error::Version);
         }
         let (saved_id,serial,mode,dirty,shortcut,strict,mask) = db.query_row(
@@ -173,7 +173,15 @@ impl Database {
             .prepare("SELECT pattern FROM exclusions ORDER BY position")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
+        let images = table(&db, "image_capture")?
+            && db.query_row("SELECT enabled FROM image_capture WHERE id=1", [], |r| {
+                r.get::<_, bool>(0)
+            })?;
+        if version == 2 && !table(&db, "pictures")? {
+            return Err(Error::Invalid);
+        }
         let settings = Settings {
+            images,
             recording,
             panel_key: decode_key(&shortcut)?,
             strict,
@@ -256,8 +264,19 @@ impl Database {
     }
 }
 
+fn table(db: &Connection, name: &str) -> Result<bool, Error> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)",
+        [name],
+        |r| r.get(0),
+    )?)
+}
 fn settings_update(tx: &Transaction<'_>, state: &State, dirty: bool) -> Result<(), Error> {
     let s = &state.settings;
+    if s.images || table(tx, "image_capture")? {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS image_capture(id INTEGER PRIMARY KEY CHECK (id=1),enabled INTEGER NOT NULL CHECK (enabled IN (0,1)))")?;
+        tx.execute("INSERT INTO image_capture VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled",[s.images])?;
+    }
     if tx.execute("UPDATE profile SET serial=?1,recording=?2,interrupted=?3,shortcut=?4,strict_source=?5,mask_required=?6 WHERE singleton=1",
         params![sql(state.history.newest())?,raw_recording(s.recording),dirty,encode_key(s.panel_key),s.strict,s.mask])? !=1 {
         return Err(Error::Invalid)
@@ -275,6 +294,13 @@ fn collect_unused(tx: &Transaction<'_>) -> Result<(), Error> {
         "DELETE FROM content WHERE NOT EXISTS (SELECT 1 FROM events WHERE content_id=content.id)",
         [],
     )?;
+    if table(tx, "pictures")?
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM pictures)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
+        tx.execute_batch("PRAGMA user_version=1;")?;
+    }
     Ok(())
 }
 
@@ -318,6 +344,19 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
                     entry.protected
                 ],
             )?;
+            if let Some(pic) = &entry.data.image {
+                // The old text-only app would not understand an empty text
+                // representation. Mark this database in the same transaction.
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS pictures(
+                     content_id INTEGER PRIMARY KEY REFERENCES content(id) ON DELETE CASCADE,
+                     format INTEGER NOT NULL, encoded BLOB NOT NULL);PRAGMA user_version=2;",
+                )?;
+                tx.execute(
+                    "INSERT INTO pictures VALUES(?1,?2,?3)",
+                    params![sql(entry.id)?, pic.kind as u8, pic.bytes.as_ref()],
+                )?;
+            }
             sql(entry.id)?
         };
         let (source_type, label) = match &entry.origin {
@@ -381,6 +420,27 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
     if size < 0 || size as usize > PERSISTENT_BYTES {
         return Err(Error::Invalid);
     }
+    let mut pictures = HashMap::new();
+    if table(db, "pictures")? {
+        let mut remaining = PERSISTENT_BYTES - size as usize;
+        let mut stmt = db.prepare("SELECT content_id,format,encoded FROM pictures")?;
+        let mut q = stmt.query([])?;
+        while let Some(row) = q.next()? {
+            let raw = row.get_ref(2)?.as_blob().map_err(|_| Error::Invalid)?;
+            if raw.len() > crate::picture::IMAGE_BYTES {
+                return Err(Error::Invalid);
+            }
+            remaining = remaining.checked_sub(raw.len()).ok_or(Error::Invalid)?;
+            let kind =
+                crate::picture::ImageKind::from_code(row.get(1)?).map_err(|_| Error::Invalid)?;
+            let item =
+                crate::picture::Picture::new(kind, raw.to_vec()).map_err(|_| Error::Invalid)?;
+            if item.bytes.len() != raw.len() {
+                return Err(Error::Invalid);
+            }
+            pictures.insert(unsigned(row, 0)?, item);
+        }
+    }
     let mut content = HashMap::new();
     let mut stmt = db.prepare("SELECT id,body,markup,protected FROM content")?;
     let rows = stmt.query_map([], |r| {
@@ -393,13 +453,19 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
     })?;
     for row in rows {
         let (id, text, html, protected) = row?;
-        let data = Policy::default()
-            .protect(Payload { text, html })
-            .map_err(|_| Error::Invalid)?;
-        if protected && data.html.is_some() {
+        let data = Payload {
+            text,
+            html,
+            image: pictures.remove(&id),
+        };
+        data.validate().map_err(|_| Error::Invalid)?;
+        if protected && (data.html.is_some() || data.image.is_some()) {
             return Err(Error::Invalid);
         }
         content.insert(id, (Arc::new(data), protected));
+    }
+    if !pictures.is_empty() {
+        return Err(Error::Invalid);
     }
     let mut sources = HashMap::<u64, Vec<crate::rules::Pin>>::new();
     if db.query_row(

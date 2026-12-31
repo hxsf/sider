@@ -22,6 +22,7 @@ type Hook = Box<dyn FnOnce(&Board) + Send>;
 
 fn metadata(generation: u64) -> Meta {
     Meta {
+        image: None,
         generation,
         origin: Origin::Verified("example.editor".into()),
         sensitive: false,
@@ -105,6 +106,7 @@ impl Clipboard for Board {
             hook(self);
         }
         Ok(Payload {
+            image: None,
             text: "demo-marker".into(),
             html: (expected.html != self.wrong_formats.load(Ordering::SeqCst))
                 .then(|| "<b>demo-marker</b>".into()),
@@ -248,6 +250,7 @@ fn t05_rejections_precede_all_body_access_even_for_direct() {
     .enumerate()
     {
         let policy = Policy {
+            images: false,
             strict,
             excluded: vec!["  VAULT ".into()],
             mask: None,
