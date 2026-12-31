@@ -120,6 +120,7 @@ impl<H: Host> Session<H> {
         self.cancel_conflict();
         self.forget();
         self.selected.select(self.selected.entry());
+        self.rebind_output();
     }
 
     fn settings(&self) -> Settings {
@@ -553,6 +554,7 @@ impl<H: Host> Session<H> {
             return;
         }
         self.release_target();
+        self.discard_preview();
         self.selected.select(None);
         self.ids.retain(|i| *i != id);
         self.matches.retain(|i| *i != id);

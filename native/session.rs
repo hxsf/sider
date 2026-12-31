@@ -1,5 +1,6 @@
 //! Serial coordinator. All fields are owned by the main event loop, except
 //! revocable permits and immutable worker input. No system body reads here.
+mod actions;
 mod library;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
 use library::Local;
@@ -88,6 +89,7 @@ pub struct Session<H: Host> {
     pub examples: Vec<Arc<Entry>>,
     history: History,
     local: Local,
+    actions: actions::Actions,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -161,6 +163,7 @@ impl<H: Host> Session<H> {
             examples: examples(),
             history: History::default(),
             local: Local::default(),
+            actions: actions::Actions::default(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -350,6 +353,7 @@ impl<H: Host> Session<H> {
             self.forget();
             self.cancel_conflict();
             self.selected.select(self.selected.entry());
+            self.rebind_output();
             self.message = Some("显示器已变化 · 请在目标窗口重新呼出");
         }
         self.cancel_field_paste()
@@ -452,6 +456,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.discard_preview();
         self.cancel_copy_dismissal();
         self.yield_after_hide = false;
         self.scope = self.scope.wrapping_add(1);
@@ -592,6 +597,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.discard_preview();
         self.cancel_copy_dismissal();
         self.epoch().revoke();
         // A writer already inside an irreversible platform call must still report
@@ -815,6 +821,7 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn cards(&mut self) {
+        self.discard_preview();
         if self.screen == Screen::Preview {
             self.cancel_panel_wait();
         }
@@ -948,6 +955,7 @@ impl<H: Host> Session<H> {
         )
     }
     pub fn apply_filter(&mut self) {
+        self.discard_preview();
         self.cancel_copy_dismissal();
         self.cancel_field_paste();
         self.cancel_conflict();
@@ -972,6 +980,7 @@ impl<H: Host> Session<H> {
         self.cancel_field_paste();
         if self.matches.contains(&id) && self.row(id).is_some() && !self.busy() {
             self.cancel_conflict();
+            self.discard_preview();
             self.selected.select(Some(id));
             self.message = None;
         }
@@ -989,7 +998,7 @@ impl<H: Host> Session<H> {
         self.select(self.matches[idx]);
     }
     pub fn show_conflict(&mut self) {
-        if self.busy() || self.demo || !self.visible {
+        if self.busy() || self.demo || !self.visible || self.output_text().is_none() {
             return;
         }
         let Some(old) = self.selected.ready() else {
@@ -1007,6 +1016,7 @@ impl<H: Host> Session<H> {
     fn enter_conflict(&mut self, old: ViewKey, observed: Option<u64>) {
         self.visible_serial = self.serial();
         self.selected.select(Some(old.entry));
+        self.rebind_output();
         let now = Instant::now();
         // A later change, including one caught by the writer, retires the
         // button identity without renewing the original confirmation budget.
@@ -1095,7 +1105,7 @@ impl<H: Host> Session<H> {
         } else {
             None
         };
-        let data = Arc::new(Payload::plain(entry.data.text.clone()));
+        let data = self.output_payload(view)?;
         // Pausing disables monitoring, while deliberate use of a retained
         // card remains possible. Bind even that choice before the host call.
         let lease = match self.recording {
@@ -1470,6 +1480,7 @@ impl<H: Host> Session<H> {
                     self.message = Some(e.message())
                 }
             },
+            Message::Preview(reply) => self.receive_preview(*reply),
             Message::Results(token, ids) if self.filter == Some(token) => {
                 self.matches = ids.into_iter().filter(|i| self.ids.contains(i)).collect();
                 self.filter = None;
@@ -1625,6 +1636,7 @@ impl<H: Host> Session<H> {
             self.forget();
             self.cancel_conflict();
             self.selected.select(self.selected.entry());
+            self.rebind_output();
             self.message = Some("发送权限已失效 · 重新确认可仅复制");
         }
         for i in 0..16 {

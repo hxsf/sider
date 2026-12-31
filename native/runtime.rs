@@ -62,6 +62,7 @@ pub enum Message {
     Direct(u64, Result<Option<Payload>, Fault>),
     Wrote(u64, Verified),
     Results(u64, Vec<u64>),
+    Preview(Box<crate::transform::Preview>),
     Slow,
 }
 
@@ -250,6 +251,10 @@ struct IoOrder {
     data: Option<Arc<Payload>>,
 }
 
+enum Compute {
+    Search(Query),
+    Transform(u64, Box<crate::transform::Work>),
+}
 struct Query {
     token: u64,
     text: String,
@@ -285,7 +290,7 @@ pub struct Workers {
     board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
     watch: Arc<Mutex<Config>>,
-    search: Arc<Mutex<Option<Query>>>,
+    search: Arc<Mutex<Option<Compute>>>,
     query_number: Arc<AtomicU64>,
     query_wake: SyncSender<()>,
     fast: Arc<AtomicBool>,
@@ -342,7 +347,7 @@ impl Workers {
         let stop = Arc::new(AtomicBool::new(false));
         let watch = Arc::new(Mutex::new(Config::default()));
         let start_read = Arc::new(ReadTimer::default());
-        let search = Arc::new(Mutex::new(None::<Query>));
+        let search = Arc::new(Mutex::new(None::<Compute>));
         let query_number = Arc::new(AtomicU64::new(0));
         let fast = Arc::new(AtomicBool::new(false));
 
@@ -397,8 +402,18 @@ impl Workers {
                 .name("clip-compute".into())
                 .spawn(move || {
                     while query_rx.recv().is_ok() {
-                        let Some(q) = pending.lock().unwrap().take() else {
-                            continue;
+                        let job = pending.lock().unwrap().take();
+                        let q = match job {
+                            Some(Compute::Search(q)) => q,
+                            Some(Compute::Transform(token, work)) => {
+                                if let Some(reply) =
+                                    work.compute(|| latest.load(Ordering::Acquire) == token)
+                                {
+                                    out.post(Message::Preview(Box::new(reply)));
+                                }
+                                continue;
+                            }
+                            None => continue,
                         };
                         let needle = fold_search(&q.text);
                         let mut ids = Vec::new();
@@ -537,9 +552,14 @@ impl Workers {
     }
     pub fn search(&self, text: String, rows: Vec<Arc<Entry>>) -> u64 {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
-        *self.search.lock().unwrap() = Some(Query { token, text, rows });
+        *self.search.lock().unwrap() = Some(Compute::Search(Query { token, text, rows }));
         let _ = self.query_wake.try_send(());
         token
+    }
+    pub(crate) fn transform(&self, work: crate::transform::Work) {
+        let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.search.lock().unwrap() = Some(Compute::Transform(token, Box::new(work)));
+        let _ = self.query_wake.try_send(());
     }
     pub fn cancel_search(&self) {
         self.query_number.fetch_add(1, Ordering::AcqRel);

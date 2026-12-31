@@ -1,0 +1,214 @@
+//! A preview holds one immutable input identity. Every change consumes the
+//! previous presentation, including a no-op, undo and temporary bypass.
+use super::*;
+use crate::transform::{Action, Instruction, MAX_STEPS, Preview, Work};
+
+#[derive(Default)]
+pub(super) struct Actions {
+    plan: Vec<Instruction>,
+    shown: Option<Preview>,
+}
+
+impl<H: Host> Session<H> {
+    pub fn preview(&self) -> Option<&Preview> {
+        let current = self.actions.shown.as_ref()?;
+        (self.visible
+            && !self.locked
+            && !self.quit
+            && matches!(
+                self.screen,
+                Screen::Preview | Screen::Conflict | Screen::ConfirmReplace
+            )
+            && self.selected.entry() == Some(current.view.entry)
+            && self.row(current.view.entry).is_some())
+        .then_some(current)
+    }
+    pub fn output_text(&self) -> Option<&str> {
+        if self.actions.shown.is_some() {
+            let p = self.preview()?;
+            if !p.ready() {
+                return None;
+            }
+            return p.result.as_ref().map(|v| v.text.as_str());
+        }
+        self.selected_row().map(|r| r.data.text.as_str())
+    }
+    pub(super) fn output_payload(&self, view: ViewKey) -> Result<Arc<Payload>, Fault> {
+        let data = if self.actions.shown.is_some() {
+            let p = self
+                .preview()
+                .filter(|p| p.view == view && p.ready())
+                .ok_or(Fault::Expired)?;
+            p.result.as_ref().ok_or(Fault::Expired)?
+        } else {
+            &self.history.get(view.entry).ok_or(Fault::Expired)?.data
+        };
+        Ok(if data.html.is_none() {
+            data.clone()
+        } else {
+            Arc::new(Payload::plain(data.text.clone()))
+        })
+    }
+
+    pub(super) fn discard_preview(&mut self) {
+        if let Some(p) = self.actions.shown.take() {
+            if p.pending {
+                self.workers.cancel_search();
+            }
+            self.actions.plan.clear();
+            if self.selected.ready() == Some(p.view) {
+                self.selected.select(Some(p.view.entry));
+            }
+        }
+    }
+    // A conflict is a new confirmation of the same output, never a new
+    // transformation. A receipt cannot borrow an unrelated row's result.
+    pub(super) fn rebind_output(&mut self) {
+        if let Some(p) = self.actions.shown.as_mut()
+            && let Some(key) = self.selected.ready()
+            && p.view.entry == key.entry
+            && p.view.session == key.session
+        {
+            if p.pending {
+                self.rebuild_preview(false)
+            } else {
+                p.view = key;
+            }
+        }
+    }
+    pub fn open_preview(&mut self) {
+        if !self.visible
+            || self.busy()
+            || self.locked
+            || self.quit
+            || !matches!(self.screen, Screen::Cards | Screen::Demo)
+            || self.selected.ready().is_none()
+            || self.selected_row().is_none()
+            || self.searching()
+        {
+            return;
+        }
+        self.discard_preview();
+        self.screen = Screen::Preview;
+        self.rebuild_preview(false)
+    }
+
+    fn can_transform(&self) -> bool {
+        self.screen == Screen::Preview
+            && !self.busy()
+            && self
+                .preview()
+                .is_some_and(|p| Some(p.view) == self.selected.ready())
+    }
+    pub fn apply_step(&mut self, action: Action) {
+        if !self.can_transform() || self.preview().is_none_or(|p| !p.ready()) {
+            return;
+        }
+        if self.mask_reset_required && !self.demo {
+            self.message = Some("请在设置中重新确认遮盖词后再处理");
+            return;
+        }
+        if self.actions.plan.len() >= MAX_STEPS {
+            self.message = Some("本次最多 16 个动作，请先撤销一步");
+            return;
+        }
+        if self.preview().is_some_and(|p| p.bypass) {
+            self.message = Some("当前已跳过处理，请先恢复或清空步骤");
+            return;
+        }
+        self.actions.plan.push(Instruction {
+            action,
+            keep: Vec::new(),
+        });
+        self.rebuild_preview(false);
+    }
+    pub fn set_link_keep(&mut self, index: usize, keep: bool) {
+        if !self.can_transform()
+            || !self.preview().is_some_and(|p| {
+                p.ready()
+                    && !p.bypass
+                    && p.params.iter().any(|v| v.index == index && v.keep != keep)
+            })
+        {
+            return;
+        }
+        let Some(last) = self.actions.plan.last_mut() else {
+            return;
+        };
+        if last.action != Action::CleanLink {
+            return;
+        }
+        last.keep.retain(|i| *i != index);
+        if keep {
+            last.keep.push(index)
+        }
+        self.rebuild_preview(false);
+    }
+    pub fn undo_step(&mut self) {
+        if self.can_transform() && self.actions.plan.pop().is_some() {
+            self.rebuild_preview(false)
+        }
+    }
+    pub fn reset_steps(&mut self) {
+        if !self.can_transform() {
+            return;
+        }
+        self.actions.plan.clear();
+        self.rebuild_preview(false)
+    }
+    pub fn set_bypass(&mut self, skip: bool) {
+        if !self.can_transform()
+            || self.actions.plan.is_empty()
+            || self.preview().is_none_or(|p| p.bypass == skip)
+        {
+            return;
+        }
+        self.rebuild_preview(skip)
+    }
+    fn rebuild_preview(&mut self, bypass: bool) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        self.cancel_copy_dismissal();
+        self.cancel_field_paste();
+        self.cancel_conflict();
+        self.workers.cancel_search();
+        self.selected.select(Some(row.id));
+        let Some(view) = self.selected.ready() else {
+            return;
+        };
+        self.message = None;
+        let job = Work {
+            request: self.serial(),
+            view,
+            input: row.data.clone(),
+            plan: self.actions.plan.clone(),
+            bypass,
+            policy: if self.demo {
+                Policy::default()
+            } else {
+                self.policy.clone()
+            },
+        };
+        let shown = job.initial();
+        if shown.pending {
+            self.workers.transform(job);
+        }
+        self.actions.shown = Some(shown);
+        self.wake();
+    }
+    pub(super) fn receive_preview(&mut self, mut reply: Preview) {
+        if self.can_transform()
+            && self
+                .preview()
+                .is_some_and(|p| p.pending && p.request == reply.request && p.view == reply.view)
+        {
+            // Input observed while a job was pending cannot become a fresh
+            // confirmation just because the worker won a race with key-up.
+            self.selected.select(Some(reply.view.entry));
+            reply.view = self.selected.ready().unwrap();
+            self.actions.shown = Some(reply);
+            self.wake()
+        }
+    }
+}

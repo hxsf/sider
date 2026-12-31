@@ -22,6 +22,7 @@ struct Board {
     starts: usize,
     reads: usize,
     writes: usize,
+    last: Option<(String, WriteMode)>,
 }
 
 #[derive(Clone, Default)]
@@ -83,7 +84,7 @@ impl Clipboard for Device {
             generation: self.current_generation().unwrap(),
             origin: Origin::Verified("Test editor".into()),
             sensitive: false,
-            own: false,
+            own: self.0.lock().unwrap().last.is_some(),
             text: true,
             html: false,
             complete: true,
@@ -100,9 +101,22 @@ impl Clipboard for Device {
         }
         Ok(Payload::plain(board.text))
     }
-    fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
-        self.0.lock().unwrap().writes += 1;
-        Written::Rejected(Fault::Denied)
+    fn can_replace(&self) -> bool {
+        true
+    }
+    fn write(&self, generation: u64, data: &Payload, mode: WriteMode, permit: &Permit) -> Written {
+        let mut board = self.0.lock().unwrap();
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        if generation != board.generation {
+            return Written::Rejected(Fault::Changed);
+        }
+        assert!(data.html.is_none());
+        board.writes += 1;
+        board.last = Some((data.text.clone(), mode));
+        board.generation += 1;
+        Written::Complete(board.generation)
     }
 }
 
@@ -156,6 +170,7 @@ impl Rig {
         let mut board = self.host.0.lock().unwrap();
         board.generation += 1;
         board.text = text;
+        board.last = None;
         drop(board);
         (self.signal)(NativeEvent::Changed);
     }
@@ -306,3 +321,6 @@ fn a_late_load_preserves_the_screen_chosen_while_opening() {
         assert_eq!(r.app.stats(), (0, 0, 0));
     }
 }
+
+#[path = "library/actions.rs"]
+mod actions;
