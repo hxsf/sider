@@ -225,6 +225,23 @@ impl App for Probe {
             .expect("native session required");
         check(s);
         if self.started.elapsed() >= self.time_limit {
+            if let Some(placement) = &self.placement
+                && !s.quit
+            {
+                let frame = self.window.as_ref().map(|w| {
+                    let size = w.frame().size;
+                    (size.width, size.height)
+                });
+                let preview = s
+                    .preview()
+                    .map(|p| (p.steps.len(), p.ready(), p.pending, p.error.is_some()));
+                eprintln!(
+                    "PLACEMENT_TIMEOUT {placement:?} native={frame:?} steps_ready_pending_error={preview:?} filling={} busy={} missed={}",
+                    s.trying_template(),
+                    s.busy(),
+                    self.missed
+                );
+            }
             eprintln!(
                 "TIMEOUT stage={:?} screen={:?} recording={:?} ready={} anchor={} count={} frames={} updates={} fault={:?}",
                 self.stage,
@@ -312,6 +329,9 @@ impl App for Probe {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if let Some(placement) = &mut self.placement {
+            placement.layout = ui.window_size();
+        }
         let Some(s) = self.shell.session.as_ref() else {
             panic!("blank layout before session")
         };

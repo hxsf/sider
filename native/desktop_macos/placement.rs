@@ -2,6 +2,7 @@
 //! and a single re-open. Only the private board and our own AccessKit tree
 //! are used. The first presented frame must already clear the Dock.
 use super::*;
+use cliploom::transform::Action as Transform;
 use cpui::accesskit::ActionData;
 use objc2::{
     msg_send,
@@ -11,6 +12,9 @@ use objc2::{
 pub(super) const LINK: &str = "https://example.com/visit?id=42&utm_source=test#intro";
 const CLEAN: &str = "https://example.com/visit?id=42#intro";
 const OUTPUT: &str = "[示例](https://example.com/visit?id=42#intro)";
+const ORIGINAL: (f64, f64) = (1026., 519.);
+const ACTIONS: (f64, f64) = (1146., 586.);
+const FORM: (f64, f64) = (1044., 556.);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Step {
@@ -25,9 +29,11 @@ enum Step {
     Reopened,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub(super) struct Placement {
     step: Step,
+    pub(super) layout: (f32, f32),
+    resizing: usize,
 }
 
 fn close(actual: f64, expected: f64, label: &str) {
@@ -59,7 +65,7 @@ fn check_corners(window: &NSWindow) {
     }
 }
 
-fn check_window(window: &NSWindow, centered: bool) -> f64 {
+fn check_window(window: &NSWindow, centered: Option<(f64, f64)>) -> f64 {
     check_corners(window);
     let visible = window.screen().expect("screen missing").visibleFrame();
     let frame = window.frame();
@@ -67,15 +73,10 @@ fn check_window(window: &NSWindow, centered: bool) -> f64 {
         visible.size.width >= 1178. && visible.size.height >= 610.,
         "placement needs room for the 1146 × 586 action panel"
     );
-    let width = if centered {
-        1146.
-    } else {
-        visible.size.width - 32.
-    };
-    let height = if centered { 586. } else { 324. };
+    let (width, height) = centered.unwrap_or((visible.size.width - 32., 324.));
     close(frame.size.width, width, "window width");
     close(frame.size.height, height, "window height");
-    let margin = if centered {
+    let margin = if centered.is_some() {
         (visible.size.width - width) / 2.
     } else {
         16.
@@ -90,7 +91,7 @@ fn check_window(window: &NSWindow, centered: bool) -> f64 {
     let gap = frame.origin.y - visible.origin.y;
     close(
         gap,
-        if centered {
+        if centered.is_some() {
             (visible.size.height - height) / 2.
         } else {
             12.
@@ -101,7 +102,7 @@ fn check_window(window: &NSWindow, centered: bool) -> f64 {
 }
 
 fn check_footer(window: &NSWindow, ctx: &Context) -> (f64, f64) {
-    let gap = check_window(window, false);
+    let gap = check_window(window, None);
     let frame = window.frame();
     let tree = ctx.accessibility();
     let mut clearance = f64::INFINITY;
@@ -159,6 +160,37 @@ impl Placement {
         ctx: &mut Context,
         s: &Session<Desktop>,
     ) -> bool {
+        // CPUI can apply a resize after drawing but before presented(). An AX
+        // click queued against that compact tree is stale on the next pass.
+        // Wait for the resized tree before sending the *first* request, never
+        // replay a click, and never defer either shelf's first-frame checks.
+        let zoom = f64::from(ctx.zoom());
+        let drawn = (
+            f64::from(self.layout.0) * zoom,
+            f64::from(self.layout.1) * zoom,
+        );
+        let frame = window.frame().size;
+        let same_size = (drawn.0 - frame.width).abs() <= 1. && (drawn.1 - frame.height).abs() <= 1.;
+        let centered = match self.step {
+            Step::Preview => Some(ORIGINAL),
+            Step::Clean | Step::Applied => Some(ACTIONS),
+            Step::Fill | Step::Typed => Some(FORM),
+            Step::Open | Step::Reopened => {
+                assert!(
+                    same_size,
+                    "first shelf tree {drawn:?} differs from its native window"
+                );
+                None
+            }
+            Step::Copy => None,
+        };
+        if let Some(size) = centered {
+            if !same_size {
+                self.resizing += 1;
+                return false;
+            }
+            check_window(window, Some(size));
+        }
         match self.step {
             Step::Open => {
                 assert_eq!(s.screen, Screen::Cards);
@@ -170,11 +202,15 @@ impl Placement {
             }
             Step::Preview if s.screen == Screen::Preview => {
                 assert!(s.output_text() == Some(LINK));
+                assert!(s.preview().is_some_and(|p| p.ready() && p.steps.is_empty()));
                 click(ctx, "清理跟踪参数");
                 self.step = Step::Clean;
             }
             Step::Clean if s.output_text() == Some(CLEAN) => {
-                check_window(window, true);
+                assert!(
+                    s.preview()
+                        .is_some_and(|p| p.steps == [Transform::CleanLink])
+                );
                 click(ctx, "套用模板");
                 self.step = Step::Fill;
             }
@@ -200,7 +236,10 @@ impl Placement {
                 self.step = Step::Applied;
             }
             Step::Applied if !s.trying_template() && s.output_text() == Some(OUTPUT) => {
-                check_window(window, true);
+                assert!(
+                    s.preview()
+                        .is_some_and(|p| p.steps == [Transform::CleanLink, Transform::Template])
+                );
                 assert!(s.transient_output());
                 assert_eq!(s.stats(), (1, 0, 0));
                 click(ctx, "复制结果");
