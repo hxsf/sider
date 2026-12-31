@@ -210,3 +210,23 @@ pub use macos::Desktop;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Desktop;
+
+/// Local application artwork in straight-alpha sRGB, in top-to-bottom order.
+/// Only call from the dedicated icon worker, never during a clipboard read.
+pub fn load_app_icon(identifier: &str, size: u32) -> Option<Vec<u8>> {
+    if identifier.trim().is_empty() || identifier.len() > 512 || size != 64 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::load_app_icon(identifier, size)
+    }
+    #[cfg(windows)]
+    {
+        windows::load_app_icon(identifier, size)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}

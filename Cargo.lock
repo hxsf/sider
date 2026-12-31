@@ -503,7 +503,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cliploom"
-version = "0.5.0-alpha.16"
+version = "0.5.0-alpha.17"
 dependencies = [
  "caseless",
  "cpui",
@@ -1463,6 +1463,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
 ]
 

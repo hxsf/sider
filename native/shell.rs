@@ -153,6 +153,7 @@ impl App for Shell {
             app.quit();
             return;
         }
+        self.panel.prepare_icons(s, || app.waker());
         let showing = app.is_window_visible(Window::MAIN);
         s.settle_panel_activation(showing);
         if !showing && !s.visible && s.take_copy_feedback() {

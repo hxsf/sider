@@ -5,6 +5,7 @@ use objc2::MainThreadMarker;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+mod app_icon;
 mod board;
 mod display;
 mod focus;
@@ -12,6 +13,10 @@ mod guard;
 mod keys;
 mod menu;
 mod ownership;
+
+pub(super) fn load_app_icon(id: &str, size: u32) -> Option<Vec<u8>> {
+    app_icon::load(id, size)
+}
 
 thread_local! {
     static ACTIVE: RefCell<Weak<State>> = const { RefCell::new(Weak::new()) };

@@ -1,9 +1,8 @@
 //! A target-free browser over the current frozen result set. Only window
 //! geometry and a list offset survive navigation; payloads stay in Session.
-use super::{library::Page, *};
+use super::{app_icons::Artwork, library::Page, *};
 use cliploom::{
     model::Entry,
-    platform::Origin,
     rules::{Op, Spec},
 };
 use cpui::{Bitmap, CursorIcon};
@@ -707,8 +706,9 @@ impl Panel {
                             .image
                             .as_ref()
                             .and_then(|_| self.pictures.bitmap(s, id, false));
+                        let app = self.app_icons.source(ui, &row.origin);
                         let hit = ui.key(("archive-event", id), |ui| {
-                            entry(ui, &row, i, l, image.as_ref(), s)
+                            entry(ui, &row, i, l, image.as_ref(), app.as_ref(), s)
                         });
                         match hit {
                             Some(EntryHit::Star) => star = Some(id),
@@ -805,6 +805,7 @@ impl Panel {
                 });
             return;
         };
+        let app = self.app_icons.source(ui, &row.origin);
         let stamp = s.selected.ready().map(|v| (v.session, v.revision, v.entry));
         let ready = stamp.is_some() && !s.busy() && !s.searching();
         let short = l.height < 395.;
@@ -916,7 +917,7 @@ impl Panel {
                             pictures::image(ui, pic, raster.as_ref(), inner - 16., body - 36.);
                             hint(ui, pictures::description(pic));
                         });
-                    metadata(ui, &row, s, meta, inner);
+                    metadata(ui, &row, s, meta, inner, app.as_ref());
                     return;
                 }
                 let manual = s.last_manual_rule();
@@ -933,7 +934,7 @@ impl Panel {
                             .p(12)
                             .gap(9)
                             .children(|ui| text_detail(ui, &row, s));
-                        metadata(ui, &row, s, meta, inner);
+                        metadata(ui, &row, s, meta, inner, app.as_ref());
                         self.manual_actions(ui, s, spec, ready, true);
                     });
                     return;
@@ -945,7 +946,7 @@ impl Panel {
                     .p(if short { 12 } else { 20 })
                     .gap(9)
                     .children(|ui| text_detail(ui, &row, s));
-                metadata(ui, &row, s, meta, inner);
+                metadata(ui, &row, s, meta, inner, app.as_ref());
                 if let Some(spec) = &manual {
                     self.manual_actions(ui, s, spec, ready, false);
                 }
@@ -1030,7 +1031,14 @@ impl Panel {
     }
 }
 
-fn metadata(ui: &mut Ui<'_>, row: &Entry, s: &State, height: f32, width: f32) {
+fn metadata(
+    ui: &mut Ui<'_>,
+    row: &Entry,
+    s: &State,
+    height: f32,
+    width: f32,
+    app: Option<&Artwork>,
+) {
     ui.row()
         .w_fill()
         .h(height)
@@ -1057,6 +1065,9 @@ fn metadata(ui: &mut Ui<'_>, row: &Entry, s: &State, height: f32, width: f32) {
                     .text_size(13)
                     .text_color(TEAL);
                 return;
+            }
+            if let Some(app) = app {
+                ui.image(&app.bitmap).size(23, 23);
             }
             let source = cards::source(row);
             let text = format!("{source}     /     {}", kind(row).0);
@@ -1134,6 +1145,7 @@ fn entry(
     index: usize,
     l: Layout,
     bitmap: Option<&Bitmap>,
+    app: Option<&Artwork>,
     s: &State,
 ) -> Option<EntryHit> {
     let (label, icon) = kind(row);
@@ -1169,33 +1181,23 @@ fn entry(
                     });
             } else {
                 let mut theme = ui.theme();
-                theme.accent = match icon {
-                    I::Globe => Color::hex(0x3569b0),
-                    I::Braces => Color::hex(0x246eab),
-                    I::Palette => Color::hex(0x7859b6),
-                    I::FileText => Color::hex(0xc65e36),
-                    _ => Color::hex(0xa36a04),
-                };
                 theme.control_height_sm = 34.;
-                theme.font_size_sm = 17.;
-                theme.spacing = 3.;
-                theme.radius = 7.;
-                let letter = match &row.origin {
-                    Origin::Verified(_) | Origin::Inferred(_) | Origin::Manual => {
-                        cards::source(row).chars().next()
-                    }
-                    _ if icon == I::Palette => Some('色'),
-                    _ if icon == I::Braces => Some('码'),
-                    _ => label.chars().next(),
-                }
-                .unwrap_or('·')
-                .to_ascii_uppercase();
+                theme.radius = 8.;
+                theme.font_size_sm = if app.is_some() { 26. } else { 18. };
+                theme.accent = app.map_or(WASH, |a| app_color::tint(WHITE, a.accent, 0.18));
+                theme.accent_hover = app_color::tint(theme.accent, TEAL, 0.12);
+                theme.accent_foreground = PINE;
+                let pictogram = app.map_or_else(
+                    || cpui::IconSource::from(icon),
+                    |art| cpui::IconSource::from(&art.bitmap),
+                );
                 ui.with_theme(theme, |ui| {
                     open = ui
-                        .button(letter)
+                        .button(&target)
                         .small()
                         .primary()
-                        .w(34)
+                        .icon(pictogram)
+                        .icon_only()
                         .aria_label(&target)
                         .tooltip("查看详情")
                         .disabled(busy)

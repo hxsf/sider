@@ -2,9 +2,9 @@ mod read;
 mod review;
 pub(super) mod search;
 mod toolbar;
-use super::library::Page;
 use super::*;
-use cliploom::{model::Entry, platform::Origin};
+use super::{app_color::tint as blend, app_icons::Artwork, library::Page};
+use cliploom::model::Entry;
 use cpui::{CursorIcon, KeyCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -573,6 +573,7 @@ impl Panel {
                                     star,
                                     repeat,
                                     bitmap,
+                                    application: self.app_icons.source(ui, &row.origin),
                                 },
                             )
                         });
@@ -909,9 +910,33 @@ impl Panel {
         {
             ui.row().gap(9).w_fill().items_center().children(|ui| {
                 ui.text("粘贴到").text_size(14).text_color(MUTED);
-                let name = display_name(app, if w < 1200. { 8 } else { 18 });
-                monogram(ui, &name, Color::hex(0x6e609f));
-                ui.text(name).truncate().font_bold().text_size(16);
+                let name = target_caption(app, if w < 1200. { 8 } else { 18 });
+                let artwork = self.app_icons.target(ui, app);
+                let background = artwork
+                    .as_ref()
+                    .map_or(WHITE, |a| blend(WHITE, a.accent, 0.14));
+                ui.row()
+                    .gap(6)
+                    .h(32)
+                    .px(7)
+                    .rounded(9)
+                    .items_center()
+                    .bg(background)
+                    .children(|ui| {
+                        if let Some(art) = &artwork {
+                            ui.image(&art.bitmap).size(26, 26);
+                        } else {
+                            ui.row()
+                                .size(26, 26)
+                                .center()
+                                .children(|ui| glyph(ui, I::Monitor, 18., MUTED));
+                        }
+                        ui.text(name)
+                            .truncate()
+                            .font_bold()
+                            .text_size(16)
+                            .tooltip(display_name(app, 80));
+                    });
                 if w >= 1210. {
                     ui.row().w(12);
                     if let Some(p) = s.preview().filter(|p| p.automatic) {
@@ -1886,63 +1911,96 @@ fn target_caption(app: &str, max: usize) -> String {
     display_name(&name, max)
 }
 
-fn monogram(ui: &mut Ui<'_>, name: &str, tint: Color) {
-    let letter = match name {
-        "备忘录" => '记',
-        "截图" => '图',
-        "设计稿" => '色',
-        _ => name.chars().next().unwrap_or('·').to_ascii_uppercase(),
-    };
-    ui.row()
-        .size(24, 24)
-        .bg(tint)
-        .rounded(7)
-        .center()
-        .children(|ui| {
-            ui.text(letter).font_bold().text_size(12).text_color(WHITE);
-        });
+// The app icon is independent of the copied representation. Missing icons
+// use a type glyph with the same footprint, so late arrivals never shift text.
+fn app_mark(ui: &mut Ui<'_>, art: Option<&Artwork>, fallback: I, color: Color) {
+    if let Some(art) = art {
+        // A small translucent backing separates an icon from its own hue,
+        // particularly for monochrome artwork on a matching dark bar.
+        ui.row()
+            .size(30, 30)
+            .center()
+            .rounded(9)
+            .bg(WHITE.alpha(if brightness(art.accent) < 0.08 {
+                0.36
+            } else {
+                0.24
+            }))
+            .children(|ui| {
+                ui.image(&art.bitmap).size(30, 30);
+            });
+    } else {
+        ui.row()
+            .size(30, 30)
+            .center()
+            .children(|ui| glyph(ui, fallback, 20., color));
+    }
 }
 
-fn origin_badge(ui: &mut Ui<'_>, row: &Entry, icon: I, tint: Color) {
-    let caption = source(row);
-    match &row.origin {
-        Origin::Manual => {
-            ui.image(logo()).size(24, 24);
-        }
-        Origin::Verified(_) | Origin::Inferred(_) if caption != "未知" => {
-            let bg = match caption.as_str() {
-                "Chrome" | "Safari" => Color::hex(0x3568bc),
-                "VS Code" | "Word" => Color::hex(0x256da3),
-                "截图" => Color::hex(0xc25c39),
-                "备忘录" => Color::hex(0x9b6c14),
-                "设计稿" => Color::hex(0x7b52b6),
-                "终端" | "Terminal" | "PowerShell" => Color::hex(0x33445e),
-                // A source has the same badge across all of its content types.
-                _ => {
-                    let palette = [0x3d6d8b, 0x7263a4, 0x865f4b, 0x367971, 0x9f4e67, 0x485f87];
-                    let id = caption
-                        .bytes()
-                        .fold(0usize, |acc, b| (acc * 31 + b as usize) % palette.len());
-                    Color::hex(palette[id])
-                }
-            };
-            monogram(ui, &caption, bg);
-        }
-        _ => {
-            ui.row()
-                .size(24, 24)
-                .bg(tint)
-                .center()
-                .rounded(7)
-                .children(|ui| glyph(ui, icon, 15., WHITE));
+#[derive(Clone, Copy)]
+struct CardPaint {
+    bar: Color,
+    text: Color,
+    body: Color,
+    edge: Color,
+    hover: Color,
+}
+
+fn brightness(c: Color) -> f32 {
+    fn linear(v: f32) -> f32 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
         }
     }
-    ui.text(&caption)
-        .w_fill()
-        .truncate()
-        .text_size(14)
-        .font_medium()
-        .tooltip(&caption);
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+impl CardPaint {
+    fn for_icon(art: Option<&Artwork>, dark: bool) -> Self {
+        let (base, border, hover) = if dark {
+            (search::TILE, search::BORDER, Color::hex(0x304c47))
+        } else {
+            (WHITE, STROKE, Color::hex(0xf7fcfa))
+        };
+        let Some(art) = art else {
+            return Self {
+                bar: if dark {
+                    Color::hex(0x324c47)
+                } else {
+                    Color::hex(0xeaf0ed)
+                },
+                text: if dark { WHITE } else { INK },
+                body: base,
+                edge: border,
+                hover,
+            };
+        };
+        let accent = art.accent;
+        // Preserve the icon's hue. Choose light or dark lettering from
+        // relative luminance, including for saturated yellow and black icons.
+        let mut bar = if dark {
+            blend(accent, Color::hex(0x101719), 0.25)
+        } else {
+            accent
+        };
+        let text = if brightness(bar) > 0.183 {
+            if brightness(bar) < 0.25 {
+                bar = blend(bar, WHITE, 0.22);
+            }
+            Color::hex(0x0b1719)
+        } else {
+            WHITE
+        };
+        Self {
+            bar,
+            text,
+            body: blend(base, accent, if dark { 0.17 } else { 0.075 }),
+            edge: blend(border, bar, 0.30),
+            hover: blend(hover, bar, if dark { 0.23 } else { 0.115 }),
+        }
+    }
 }
 
 // Prefer whole parameters to hard wrapping in the middle of a word.
@@ -2035,6 +2093,7 @@ struct CardInfo {
     star: Option<bool>,
     repeat: usize,
     bitmap: Option<cpui::Bitmap>,
+    application: Option<Artwork>,
 }
 struct CardHit {
     hit: bool,
@@ -2056,7 +2115,9 @@ fn card(
         star,
         repeat,
         bitmap,
+        application,
     } = info;
+    let paint = CardPaint::for_icon(application.as_ref(), false);
     let mut toggle = false;
     let text = prefix(&row.data.text, 512);
     let (kind, icon, label, tint) = if let Some(picture) = &row.data.image {
@@ -2083,239 +2144,254 @@ fn card(
             ui.column()
                 .w(width)
                 .h_fill()
-                .gap(10)
-                .px(12)
-                .py(12)
-                .bg(WHITE)
+                .bg(paint.body)
                 .rounded(12)
-                .border(1, STROKE)
-                .hover(|style| style.bg(Color::hex(0xf7fcfa)))
+                .border(1, paint.edge)
+                .hover(|style| style.bg(paint.hover))
                 .children_with_response(|ui| {
                     ui.row()
                         .w_fill()
                         .gap(7)
+                        .px(10)
                         .items_center()
-                        .h(24)
+                        .h(44)
+                        .bg(paint.bar)
+                        .rounded_t(11)
                         .children(|ui| {
-                            origin_badge(ui, row, icon, tint);
+                            app_mark(ui, application.as_ref(), icon, tint);
+                            let label = source(row);
+                            ui.text(&label)
+                                .font_semibold()
+                                .w_fill()
+                                .truncate()
+                                .text_size(14)
+                                .text_color(paint.text)
+                                .tooltip(&label);
                             if row.protected {
-                                glyph(ui, I::ShieldCheck, 16., TEAL);
+                                glyph(ui, I::ShieldCheck, 16., paint.text);
                             }
                             if on {
                                 ui.row()
                                     .size(21, 21)
                                     .rounded(11)
-                                    .bg(TEAL)
+                                    .bg(if paint.text == WHITE { WHITE } else { TEAL })
                                     .center()
-                                    .children(|ui| glyph(ui, I::Check, 14., WHITE));
+                                    .children(|ui| {
+                                        glyph(
+                                            ui,
+                                            I::Check,
+                                            14.,
+                                            if paint.text == WHITE { TEAL } else { WHITE },
+                                        )
+                                    });
                             } else {
-                                hint(ui, age(row));
+                                ui.text(age(row))
+                                    .font_medium()
+                                    .text_color(paint.text)
+                                    .text_size(13);
                             }
                         });
-                    match kind {
-                        Kind::Picture => {
-                            if let Some(picture) = &row.data.image {
-                                pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
-                            }
-                        }
-                        Kind::Color(c) => {
-                            ui.column().fill().bg(c).rounded(8).p(13).children(|ui| {
-                                ui.spacer();
-                                let f = |v: f32| {
-                                    if v <= 0.04045 {
-                                        v / 12.92
-                                    } else {
-                                        ((v + 0.055) / 1.055).powf(2.4)
-                                    }
-                                };
-                                let light = f(c.r) * 0.2126 + f(c.g) * 0.7152 + f(c.b) * 0.0722;
-                                ui.text(text)
-                                    .text_size(23)
-                                    .font_medium()
-                                    .text_color(if light > 0.25 { INK } else { WHITE });
-                            });
-                        }
-                        Kind::Link => {
-                            let clean = text.split_once("://").map_or(text, |(_, v)| v);
-                            let idx = clean.find(['/', '?', '#']).unwrap_or(clean.len());
-                            ui.column()
-                                .fill()
-                                .pt(5)
-                                .gap(9)
-                                .overflow_hidden()
-                                .children(|ui| {
-                                    ui.text(&clean[..idx])
-                                        .w_fill()
-                                        .truncate()
-                                        .text_size(19)
-                                        .font_bold();
-                                    ui.text(link_lines(&clean[idx..], width))
-                                        .w_fill()
-                                        .text_size(14)
-                                        .line_height(22)
-                                        .text_color(MUTED)
-                                        .mono()
-                                        .line_clamp(5);
-                                });
-                        }
-                        Kind::Json | Kind::Command => {
-                            ui.column()
-                                .fill()
-                                .bg(Color::hex(0xf1f5f9))
-                                .px(9)
-                                .py(6)
-                                .rounded(8)
-                                .overflow_hidden()
-                                .children(|ui| {
-                                    if matches!(kind, Kind::Json) {
-                                        code_excerpt(ui, text);
-                                    } else {
-                                        ui.text(text)
-                                            .w_fill()
-                                            .mono()
-                                            .line_clamp(5)
-                                            .line_height(20)
-                                            .text_size(14)
-                                            .text_color(Color::hex(0x22506a));
-                                    }
-                                });
-                        }
-                        Kind::Text => {
-                            ui.column()
-                                .fill()
-                                .pt(4)
-                                .gap(6)
-                                .overflow_hidden()
-                                .children(|ui| {
-                                    if let Some((first, rest)) = text.split_once('\n')
-                                        && first.len() <= 60
-                                        && !first.trim().is_empty()
-                                    {
-                                        ui.text(first)
-                                            .w_fill()
-                                            .truncate()
-                                            .font_bold()
-                                            .text_size(18);
-                                        note_excerpt(ui, rest, width);
-                                    } else {
-                                        let compact = text.chars().take(49).count() > 48;
-                                        let body = ui
-                                            .text(text)
-                                            .w_fill()
-                                            .text_size(if compact { 15 } else { 17 })
-                                            .line_height(24)
-                                            .line_clamp(5);
-                                        if !compact {
-                                            body.font_semibold();
-                                        }
-                                    }
-                                });
-                        }
-                    }
-                    ui.row()
-                        .w_fill()
-                        .h(24)
-                        .items_center()
-                        .gap(5)
+                    ui.column()
+                        .fill()
+                        .gap(8)
+                        .px(12)
+                        .pt(8)
+                        .pb(10)
                         .children(|ui| {
-                            let label = match kind {
-                                Kind::Json => "JSON",
-                                Kind::Picture => "图片",
-                                Kind::Text if row.data.html.is_some() && !demo => "富文本",
-                                _ => label,
-                            };
-                            let info = if let Some(group) = &row.group {
-                                format!("{label} · {}", display_name(group, 16))
-                            } else if let Some(image) = &row.data.image {
-                                pictures::description(image)
-                            } else {
-                                label.into()
-                            };
-                            if let Some(note) = badge {
-                                ui.text(label)
-                                    .text_size(14)
-                                    .font_medium()
-                                    .text_color(MUTED)
-                                    .tooltip(info);
-                                ui.text(&note)
-                                    .w_fill()
-                                    .truncate()
-                                    .text_size(12)
-                                    .text_color(TEAL)
-                                    .font_medium();
-                            } else {
-                                ui.text(label)
-                                    .w_fill()
-                                    .truncate()
-                                    .text_size(14)
-                                    .font_medium()
-                                    .text_color(MUTED)
-                                    .tooltip(info);
-                            }
-                            if repeat > 1 {
-                                ui.text(format!("×{repeat}")).text_color(TEAL).text_size(12);
-                            }
-                            if let Some(enabled) = star {
-                                let action = if row.favorite {
-                                    "取消收藏"
-                                } else {
-                                    "收藏"
-                                };
-                                let mut favorite_theme = ui.theme();
-                                favorite_theme.foreground = if row.favorite {
-                                    TEAL
-                                } else {
-                                    Color::hex(0x687d79)
-                                };
-                                favorite_theme.control_height_sm = 30.;
-                                favorite_theme.accent = Color::hex(0xdaf1e9);
-                                favorite_theme.accent_foreground = TEAL;
-                                favorite_theme.accent_hover = Color::hex(0xccece2);
-                                toggle = ui.key(("star", row.favorite), |ui| {
-                                    ui.with_theme(favorite_theme, |ui| {
-                                        let b = ui
-                                            .button(action)
-                                            .icon(I::Star)
-                                            .icon_only()
-                                            .small()
-                                            .aria_label(format!("{action}第 {index} 条"))
-                                            .tooltip(if row.favorite {
-                                                "取消收藏会移出分组，过期记录将被清理"
+                            match kind {
+                                Kind::Picture => {
+                                    if let Some(picture) = &row.data.image {
+                                        pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
+                                    }
+                                }
+                                Kind::Color(c) => {
+                                    ui.column().fill().bg(c).rounded(8).p(13).children(|ui| {
+                                        ui.spacer();
+                                        let light = brightness(c);
+                                        ui.text(text)
+                                            .text_size(23)
+                                            .font_medium()
+                                            .text_color(if light > 0.25 { INK } else { WHITE });
+                                    });
+                                }
+                                Kind::Link => {
+                                    let clean = text.split_once("://").map_or(text, |(_, v)| v);
+                                    let idx = clean.find(['/', '?', '#']).unwrap_or(clean.len());
+                                    ui.column().fill().pt(5).gap(9).overflow_hidden().children(
+                                        |ui| {
+                                            ui.text(&clean[..idx])
+                                                .w_fill()
+                                                .truncate()
+                                                .text_size(19)
+                                                .font_bold();
+                                            ui.text(link_lines(&clean[idx..], width))
+                                                .w_fill()
+                                                .text_size(14)
+                                                .line_height(22)
+                                                .text_color(MUTED)
+                                                .mono()
+                                                .line_clamp(5);
+                                        },
+                                    );
+                                }
+                                Kind::Json | Kind::Command => {
+                                    ui.column()
+                                        .fill()
+                                        .bg(Color::hex(0xf1f5f9))
+                                        .px(9)
+                                        .py(6)
+                                        .rounded(8)
+                                        .overflow_hidden()
+                                        .children(|ui| {
+                                            if matches!(kind, Kind::Json) {
+                                                code_excerpt(ui, text);
                                             } else {
-                                                "收藏这条记录"
-                                            })
-                                            .disabled(!enabled);
-                                        if row.favorite {
-                                            b.primary().clicked()
-                                        } else {
-                                            b.ghost().clicked()
-                                        }
-                                    })
-                                });
-                            }
-                            if slot >= 9 {
-                                return;
+                                                ui.text(text)
+                                                    .w_fill()
+                                                    .mono()
+                                                    .line_clamp(5)
+                                                    .line_height(20)
+                                                    .text_size(14)
+                                                    .text_color(Color::hex(0x22506a));
+                                            }
+                                        });
+                                }
+                                Kind::Text => {
+                                    ui.column().fill().pt(4).gap(6).overflow_hidden().children(
+                                        |ui| {
+                                            if let Some((first, rest)) = text.split_once('\n')
+                                                && first.len() <= 60
+                                                && !first.trim().is_empty()
+                                            {
+                                                ui.text(first)
+                                                    .w_fill()
+                                                    .truncate()
+                                                    .font_bold()
+                                                    .text_size(18);
+                                                note_excerpt(ui, rest, width);
+                                            } else {
+                                                let compact = text.chars().take(49).count() > 48;
+                                                let body = ui
+                                                    .text(text)
+                                                    .w_fill()
+                                                    .text_size(if compact { 15 } else { 17 })
+                                                    .line_height(24)
+                                                    .line_clamp(5);
+                                                if !compact {
+                                                    body.font_semibold();
+                                                }
+                                            }
+                                        },
+                                    );
+                                }
                             }
                             ui.row()
-                                .rounded(6)
-                                .px(8)
-                                .py(3)
-                                .border(1, Color::hex(0xc5d1ce))
-                                .bg(Color::hex(0xfcfdfc))
+                                .w_fill()
+                                .h(24)
+                                .items_center()
+                                .gap(5)
                                 .children(|ui| {
-                                    let shortcut = digit(slot);
-                                    ui.text(format!("{shortcut} 选中"))
-                                        .aria_label(format!(
-                                            "本屏第 {} 张{}",
-                                            slot + 1,
-                                            if on { "，已选中" } else { "" }
-                                        ))
-                                        .aria_description(format!(
-                                            "{shortcut} 只选中，不复制或粘贴"
-                                        ))
-                                        .text_size(13)
-                                        .text_color(if on { TEAL } else { MUTED })
-                                        .font_medium();
+                                    let label = match kind {
+                                        Kind::Json => "JSON",
+                                        Kind::Picture => "图片",
+                                        Kind::Text if row.data.html.is_some() && !demo => "富文本",
+                                        _ => label,
+                                    };
+                                    let info = if let Some(group) = &row.group {
+                                        format!("{label} · {}", display_name(group, 16))
+                                    } else if let Some(image) = &row.data.image {
+                                        pictures::description(image)
+                                    } else {
+                                        label.into()
+                                    };
+                                    if let Some(note) = badge {
+                                        ui.text(label)
+                                            .text_size(14)
+                                            .font_medium()
+                                            .text_color(MUTED)
+                                            .tooltip(info);
+                                        ui.text(&note)
+                                            .w_fill()
+                                            .truncate()
+                                            .text_size(12)
+                                            .text_color(TEAL)
+                                            .font_medium();
+                                    } else {
+                                        ui.text(label)
+                                            .w_fill()
+                                            .truncate()
+                                            .text_size(14)
+                                            .font_medium()
+                                            .text_color(MUTED)
+                                            .tooltip(info);
+                                    }
+                                    if repeat > 1 {
+                                        ui.text(format!("×{repeat}"))
+                                            .text_color(TEAL)
+                                            .text_size(12);
+                                    }
+                                    if let Some(enabled) = star {
+                                        let action = if row.favorite {
+                                            "取消收藏"
+                                        } else {
+                                            "收藏"
+                                        };
+                                        let mut favorite_theme = ui.theme();
+                                        favorite_theme.foreground = if row.favorite {
+                                            TEAL
+                                        } else {
+                                            Color::hex(0x687d79)
+                                        };
+                                        favorite_theme.control_height_sm = 30.;
+                                        favorite_theme.accent = Color::hex(0xdaf1e9);
+                                        favorite_theme.accent_foreground = TEAL;
+                                        favorite_theme.accent_hover = Color::hex(0xccece2);
+                                        toggle = ui.key(("star", row.favorite), |ui| {
+                                            ui.with_theme(favorite_theme, |ui| {
+                                                let b = ui
+                                                    .button(action)
+                                                    .icon(I::Star)
+                                                    .icon_only()
+                                                    .small()
+                                                    .aria_label(format!("{action}第 {index} 条"))
+                                                    .tooltip(if row.favorite {
+                                                        "取消收藏会移出分组，过期记录将被清理"
+                                                    } else {
+                                                        "收藏这条记录"
+                                                    })
+                                                    .disabled(!enabled);
+                                                if row.favorite {
+                                                    b.primary().clicked()
+                                                } else {
+                                                    b.ghost().clicked()
+                                                }
+                                            })
+                                        });
+                                    }
+                                    if slot >= 9 {
+                                        return;
+                                    }
+                                    ui.row()
+                                        .rounded(6)
+                                        .px(8)
+                                        .py(3)
+                                        .border(1, Color::hex(0xc5d1ce))
+                                        .bg(Color::hex(0xfcfdfc))
+                                        .children(|ui| {
+                                            let shortcut = digit(slot);
+                                            ui.text(format!("{shortcut} 选中"))
+                                                .aria_label(format!(
+                                                    "本屏第 {} 张{}",
+                                                    slot + 1,
+                                                    if on { "，已选中" } else { "" }
+                                                ))
+                                                .aria_description(format!(
+                                                    "{shortcut} 只选中，不复制或粘贴"
+                                                ))
+                                                .text_size(13)
+                                                .text_color(if on { TEAL } else { MUTED })
+                                                .font_medium();
+                                        });
                                 });
                         });
                 })
@@ -2346,6 +2422,31 @@ mod tests {
         assert_eq!(display_name(" \n\r", 4), "未知应用");
         assert_eq!(display_name("甲乙丙", 2), "甲乙…");
     }
+    #[test]
+    fn title_ink_is_readable_on_bright_dark_and_mid_tone_icon_colors() {
+        use super::Artwork;
+        for r in (0..=255u32).step_by(17) {
+            for g in (0..=255u32).step_by(17) {
+                for b in (0..=255u32).step_by(17) {
+                    let rgb = (r << 16) | (g << 8) | b;
+                    let art = Artwork {
+                        bitmap: logo().clone(),
+                        accent: Color::hex(rgb),
+                    };
+                    for dark in [false, true] {
+                        let paint = CardPaint::for_icon(Some(&art), dark);
+                        let a = brightness(paint.bar) + 0.05;
+                        let b = brightness(paint.text) + 0.05;
+                        assert!(
+                            a.max(b) / a.min(b) >= 4.5,
+                            "contrast for #{rgb:06x} (dark={dark})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn color_does_not_accept_malformed_swatch() {
         assert!(matches!(classify("#006D60").0, Kind::Color(_)));

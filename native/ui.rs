@@ -2,6 +2,8 @@
 //! cross into the coordinator. A card is a selection, never a paste gesture.
 mod actions;
 mod activation;
+mod app_color;
+mod app_icons;
 mod archive;
 mod cards;
 mod compose;
@@ -174,6 +176,7 @@ pub struct Panel {
     #[cfg(test)]
     pub(crate) search_mode: bool,
     pictures: pictures::Visible,
+    pub(crate) app_icons: app_icons::Icons,
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
     action_query: String,
@@ -226,9 +229,17 @@ impl Panel {
         };
         (s.scope << 16) | ((s.screen as u64) << 8) | tab
     }
+    pub(crate) fn prepare_icons(&mut self, s: &State, wake: impl FnOnce() -> cpui::Waker) {
+        self.app_icons.prepare(s, wake);
+    }
     pub fn clear(&mut self) {
         if self.last.is_some() {
-            *self = Self::default()
+            // Keep the bounded application icon worker warm between invocations.
+            let app_icons = std::mem::take(&mut self.app_icons);
+            *self = Self {
+                app_icons,
+                ..Self::default()
+            }
         }
     }
     fn hide(&mut self, s: &mut State) {
@@ -436,6 +447,7 @@ impl Panel {
     }
     pub fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let scope = self.scope(s);
+        self.app_icons.begin(s);
         self.pictures.begin();
         self.draw_page(ui, s);
         self.pictures.finish(s.visible && self.scope(s) == scope);

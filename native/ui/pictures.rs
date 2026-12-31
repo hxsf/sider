@@ -138,6 +138,9 @@ impl Panel {
                 if w >= 590. {
                     hint(ui, format!("{} 字节", pic.bytes.len()));
                 }
+                if let Some(app) = self.app_icons.source(ui, &row.origin) {
+                    ui.image(&app.bitmap).size(21, 21);
+                }
                 ui.text(format!("{} · {}", cards::source(&row), cards::age(&row)))
                     .w_fill()
                     .truncate()
@@ -305,6 +308,9 @@ impl Panel {
             .children(|ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text("纯文本备选").font_semibold().text_color(TEAL);
+                    if let Some(app) = self.app_icons.source(ui, &row.origin) {
+                        ui.image(&app.bitmap).size(21, 21);
+                    }
                     ui.text(format!("{} · {}", cards::source(row), cards::age(row)))
                         .w_fill()
                         .truncate()

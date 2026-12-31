@@ -1,5 +1,6 @@
 //! The CPUI event loop also pumps the hidden Win32 owner window. Clipboard
 //! providers run on dedicated workers, never in a window procedure.
+mod app_icon;
 mod clipboard;
 #[cfg(test)]
 mod delivery;
@@ -21,6 +22,10 @@ use windows_sys::Win32::{
     UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 use windows_sys::core::w;
+
+pub(super) fn load_app_icon(id: &str, size: u32) -> Option<Vec<u8>> {
+    app_icon::load(id, size)
+}
 
 const OWNER_CLASS: *const u16 = w!("Cliploom.M0.DesktopOwner");
 const SLEEP: u8 = 1;

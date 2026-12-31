@@ -10,7 +10,7 @@ const LIMIT: usize = 16 * 1024;
 // An externally triggered conflict exposes only the original short excerpt.
 const CONFLICT_LIMIT: usize = 100;
 
-fn heading(ui: &mut Ui<'_>, title: &str, context: &str) {
+fn heading(ui: &mut Ui<'_>, title: &str, context: &str, icon: Option<&Artwork>) {
     ui.row()
         .w_fill()
         .h(63)
@@ -21,6 +21,9 @@ fn heading(ui: &mut Ui<'_>, title: &str, context: &str) {
             ui.image(logo()).size(30, 30);
             ui.text(title).font_bold().text_size(19);
             ui.row().w_fill().h(42).drag_window();
+            if let Some(icon) = icon {
+                ui.image(&icon.bitmap).size(25, 25);
+            }
             ui.text(context)
                 .font_medium()
                 .text_size(14)
@@ -124,7 +127,12 @@ impl Panel {
         } else {
             "纯文本预览"
         };
-        heading(ui, title, &context(s, &row));
+        let app = if s.demo {
+            None
+        } else {
+            self.app_icons.source(ui, &row.origin)
+        };
+        heading(ui, title, &context(s, &row), app.as_ref());
         let format = row.data.html.is_some() && !s.demo && !s.is_draft() && !row.protected;
         let short = ui.window_size().1 < 515. || format || !row.applied.is_empty();
         let narrow = w < 950.;
@@ -277,7 +285,7 @@ impl Panel {
         // Claiming a confirmation consumes its view before I/O completes.
         // An unavailable ticket here is not a rejection or proof of no write.
         if armed && s.busy() {
-            heading(ui, "仅复制", "不发送粘贴指令");
+            heading(ui, "仅复制", "不发送粘贴指令", None);
             ui.column().fill().center().children(|ui| {
                 ui.text(s.message.unwrap_or("正在核对剪贴板…"))
                     .text_size(17)
@@ -302,7 +310,7 @@ impl Panel {
         } else {
             None
         };
-        heading(ui, title, target.as_deref().unwrap_or("仅复制"));
+        heading(ui, title, target.as_deref().unwrap_or("仅复制"), None);
         let short = ui.window_size().1 < 506.;
         let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
         ui.key(("read-conflict", stamp, armed, can), |ui| {

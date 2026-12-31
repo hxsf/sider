@@ -416,6 +416,20 @@ impl<H: Host> Session<H> {
     pub fn count(&self) -> usize {
         self.history.len()
     }
+    /// Preload the newest accepted application's artwork without giving the
+    /// icon worker a clipboard snapshot or causing an additional board read.
+    pub fn newest_origin(&self) -> Option<(u64, &Origin)> {
+        if self.recording != Recording::On
+            || self.locked
+            || self.quit
+            || self.demo
+            || self.library_blocked()
+        {
+            return None;
+        }
+        let id = self.history.newest();
+        self.history.get(id).map(|item| (id, &item.origin))
+    }
     pub fn new_items(&self) -> usize {
         if self.demo {
             return 0;

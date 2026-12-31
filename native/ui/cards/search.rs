@@ -5,9 +5,9 @@ use cliploom::model::ViewKey;
 use cpui::Response;
 
 const BASE: Color = Color::hex(0x172625);
-const TILE: Color = Color::hex(0x263d39);
+pub(super) const TILE: Color = Color::hex(0x263d39);
 const FIELD: Color = Color::hex(0x223835);
-const BORDER: Color = Color::hex(0x526c68);
+pub(super) const BORDER: Color = Color::hex(0x526c68);
 const FOCUS: Color = Color::hex(0xa1f1d2);
 const SUB: Color = Color::hex(0xb0cdc6);
 const LIGHT: Color = Color::hex(0xd5e4df);
@@ -512,6 +512,7 @@ impl Panel {
                     continue;
                 };
                 let info = CardInfo {
+                    application: self.app_icons.source(ui, &row.origin),
                     slot: i - self.first,
                     demo: false,
                     star: s.is_saved().then_some(!s.busy() && !s.is_saving() && !ime),
@@ -817,31 +818,43 @@ fn dark_card(
 ) -> CardHit {
     let mut star = false;
     let wide = w >= 266.;
+    let paint = CardPaint::for_icon(info.application.as_ref(), true);
     let ((), tile) = ui
         .column()
         .w(w)
         .h_fill()
         .rounded(12)
-        .bg(TILE)
-        .border(if on { 2 } else { 1 }, if on { FOCUS } else { BORDER })
-        .px(if wide { 19 } else { 13 })
-        .py(12)
-        .hover(|style| style.bg(Color::hex(0x304c47)))
+        .bg(paint.body)
+        .border(if on { 2 } else { 1 }, if on { FOCUS } else { paint.edge })
+        .hover(|style| style.bg(paint.hover))
         .children_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .items_center()
-                .h(26)
+                .h(41)
+                .mt(2)
+                .mx(2)
+                .px(if wide { 12 } else { 8 })
                 .gap(6)
+                .bg(paint.bar)
+                .rounded_t(10)
                 .children(|ui| {
-                    ui.text(source(row))
+                    let fallback = if row.data.image.is_some() {
+                        I::Image
+                    } else {
+                        classify(prefix(&row.data.text, 512)).1
+                    };
+                    app_mark(ui, info.application.as_ref(), fallback, paint.text);
+                    let label = source(row);
+                    ui.text(&label)
                         .w_fill()
                         .truncate()
-                        .text_color(SUB)
+                        .text_color(paint.text)
                         .text_size(14)
-                        .font_medium();
+                        .font_semibold()
+                        .tooltip(&label);
                     if row.protected {
-                        glyph(ui, I::ShieldCheck, 16., FOCUS);
+                        glyph(ui, I::ShieldCheck, 16., paint.text);
                     }
                     if new {
                         chip(ui, "新增", PINE, LIME);
@@ -855,81 +868,88 @@ fn dark_card(
                             .children(|ui| glyph(ui, I::Check, 15., PINE));
                     }
                 });
-            if let Some(pic) = &row.data.image {
-                pictures::thumbnail(ui, pic, info.bitmap.as_ref(), w - 10.);
-            } else {
-                ui.column()
-                    .fill()
-                    .pt(if wide { 22 } else { 15 })
-                    .gap(11)
-                    .overflow_hidden()
-                    .children(|ui| {
-                        let text = prefix(&row.data.text, 512);
-                        ui.text(summary(text))
-                            .w_fill()
-                            .truncate()
-                            .font_bold()
-                            .text_size(if wide { 20 } else { 18 });
-                        if let Some((_, detail)) = text.trim().split_once('\n') {
-                            ui.text(detail.trim())
-                                .w_fill()
-                                .text_size(15)
-                                .line_height(21)
-                                .line_clamp(2)
-                                .text_color(LIGHT);
-                        }
-                    });
-            }
-            ui.row()
-                .h(26)
-                .gap(6)
-                .w_fill()
-                .items_center()
+            ui.column()
+                .fill()
+                .px(if wide { 19 } else { 13 })
+                .pt(7)
+                .pb(10)
                 .children(|ui| {
-                    let label = if row.data.image.is_some() {
-                        "图片"
-                    } else if row.data.html.is_some() {
-                        "富文本"
+                    if let Some(pic) = &row.data.image {
+                        pictures::thumbnail(ui, pic, info.bitmap.as_ref(), w - 10.);
                     } else {
-                        classify(prefix(&row.data.text, 512)).2
-                    };
-                    ui.text(label).w_fill().text_size(14).text_color(SUB);
-                    if info.repeat > 1 {
-                        ui.text(format!("×{}", info.repeat))
-                            .text_color(SUB)
-                            .text_size(13);
+                        ui.column()
+                            .fill()
+                            .pt(if wide { 11 } else { 5 })
+                            .gap(11)
+                            .overflow_hidden()
+                            .children(|ui| {
+                                let text = prefix(&row.data.text, 512);
+                                ui.text(summary(text))
+                                    .w_fill()
+                                    .truncate()
+                                    .font_bold()
+                                    .text_size(if wide { 20 } else { 18 });
+                                if let Some((_, detail)) = text.trim().split_once('\n') {
+                                    ui.text(detail.trim())
+                                        .w_fill()
+                                        .text_size(15)
+                                        .line_height(21)
+                                        .line_clamp(2)
+                                        .text_color(LIGHT);
+                                }
+                            });
                     }
-                    if let Some(enabled) = info.star {
-                        let label = if row.favorite {
-                            "取消收藏这条记录"
-                        } else {
-                            "收藏这条记录"
-                        };
-                        let action = if row.favorite {
-                            "取消收藏"
-                        } else {
-                            "收藏"
-                        };
-                        let button = ui
-                            .button("收藏")
-                            .icon(I::Star)
-                            .aria_label(format!("{action}第 {} 条", info.slot + 1))
-                            .tooltip(label)
-                            .icon_only()
-                            .small()
-                            .disabled(!enabled);
-                        star = (if row.favorite {
-                            button.primary()
-                        } else {
-                            button.ghost()
-                        })
-                        .clicked();
-                    }
-                    if ordinary {
-                        ui.text(format!("{} 选中", digit(info.slot)))
-                            .text_size(13)
-                            .text_color(SUB);
-                    }
+                    ui.row()
+                        .h(26)
+                        .gap(6)
+                        .w_fill()
+                        .items_center()
+                        .children(|ui| {
+                            let label = if row.data.image.is_some() {
+                                "图片"
+                            } else if row.data.html.is_some() {
+                                "富文本"
+                            } else {
+                                classify(prefix(&row.data.text, 512)).2
+                            };
+                            ui.text(label).w_fill().text_size(14).text_color(LIGHT);
+                            if info.repeat > 1 {
+                                ui.text(format!("×{}", info.repeat))
+                                    .text_color(LIGHT)
+                                    .text_size(13);
+                            }
+                            if let Some(enabled) = info.star {
+                                let label = if row.favorite {
+                                    "取消收藏这条记录"
+                                } else {
+                                    "收藏这条记录"
+                                };
+                                let action = if row.favorite {
+                                    "取消收藏"
+                                } else {
+                                    "收藏"
+                                };
+                                let button = ui
+                                    .button("收藏")
+                                    .icon(I::Star)
+                                    .aria_label(format!("{action}第 {} 条", info.slot + 1))
+                                    .tooltip(label)
+                                    .icon_only()
+                                    .small()
+                                    .disabled(!enabled);
+                                star = (if row.favorite {
+                                    button.primary()
+                                } else {
+                                    button.ghost()
+                                })
+                                .clicked();
+                            }
+                            if ordinary {
+                                ui.text(format!("{} 选中", digit(info.slot)))
+                                    .text_size(13)
+                                    .text_color(LIGHT);
+                            }
+                        });
                 });
         });
     if tile.hovered() {

@@ -849,6 +849,7 @@ fn repeated_reopen_and_search_at_history_limit() {
 }
 
 mod actions;
+mod app_icons;
 mod archive;
 #[cfg(any(target_os = "macos", windows))]
 mod artboard;

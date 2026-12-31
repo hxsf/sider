@@ -44,16 +44,19 @@ fn process(pid: u32) -> Option<Handle> {
     if p.is_null() { None } else { Some(Handle(p)) }
 }
 
-pub(super) fn window_name(window: HWND) -> Option<String> {
-    let (pid, _) = window_process(window)?;
+pub(super) fn process_image(pid: u32, path: &mut [u16]) -> Option<&[u16]> {
     let p = process(pid)?;
-    let mut path = [0u16; 1024];
-    let mut count = path.len() as u32;
+    let mut count = u32::try_from(path.len()).ok()?;
     if unsafe { QueryFullProcessImageNameW(p.0, 0, path.as_mut_ptr(), &mut count) } == 0 {
         return None;
     }
-    let name = path
-        .get(..count as usize)?
+    path.get(..count as usize)
+}
+
+pub(super) fn window_name(window: HWND) -> Option<String> {
+    let (pid, _) = window_process(window)?;
+    let mut path = [0u16; 1024];
+    let name = process_image(pid, &mut path)?
         .rsplit(|&u| u == b'\\' as u16)
         .next()?;
     (!name.is_empty()).then(|| String::from_utf16_lossy(name))

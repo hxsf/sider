@@ -1,6 +1,6 @@
 [package]
 name = "cliploom"
-version = "0.5.0-alpha.16"
+version = "0.5.0-alpha.17"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -52,6 +52,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "NSApplication", "NSRunningApplication", "NSWorkspace", "NSPasteboard",
+    "NSImage", "NSImageRep", "NSGraphicsContext", "objc2-core-graphics",
     "NSPasteboardItem", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu",
     "NSMenuItem", "NSButton", "NSEvent", "NSScreen", "NSControl", "NSView", "NSResponder", "NSWindow", "libc", "objc2-core-foundation"
 ] }
