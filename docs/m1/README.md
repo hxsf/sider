@@ -1,19 +1,19 @@
 # Cliploom M1 · 日用指南
 
-**B25 · 0.5.0-alpha.15 · Apple Silicon Mac 和 Windows ARM64**
+**B26 · 0.5.0-alpha.16 · Apple Silicon Mac 和 Windows ARM64**
 
 只在几个窗口间临时搬运内容，选「开启本次记录」。想在明天继续用今天的内容，选「在本机保留历史」。首次打开时记录关闭，两种方式都从准备好后的新复制开始。**图片记录默认关闭，文字默认复制为纯文本。**
 
-[B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
+[B26 来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B25 macOS 底部面板，示例从八条临时记录中选择。](assets/mac-b25-shelf.png)
+![B26 快捷面板实绘，含终端、Sketchpad、未知、Chrome 和 Cliploom 的合成记录。](assets/ui-b26-sources.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B25.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B25.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B26.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B26.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -142,7 +142,7 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 
 在 Mac 快捷面板直接输入拼音即可开始搜索。也可按 **Command + F** 或 Windows 的 **Ctrl + F** 聚焦搜索框。选词后再按一次回车，选中最新的可用结果。搜索仍在进行时不会提前提交。选中后按空格预览。详见[系统拼音与搜索操作](input.md)。
 
-- **查找**　在搜索框输入正文中的字词或来源名。支持中文单字、全半角和大小写匹配。来源标作「推测」或「未知」时，不能据此确认提供内容的应用。
+- **查找**　在搜索框输入正文中的字词或来源名。支持中文单字、全半角和大小写匹配。可以搜卡片上的「终端」，也可以搜 `com.apple.Terminal`。没有可用名称时显示「未知」。在 Cliploom 手动录入或另存的内容显示「Cliploom」。
 - **选择**　搜索框回车先移到结果。卡片区可用左右方向键选择、空格预览。默认仅复制模式下，确认请点复制按钮，或用 Tab 移到按钮后按回车。
 - **有新记录时**　当前卡片保持原位。点新增条数刷新，关键词会保留，选择会清空。相邻的相同普通记录可显示为一张带次数的卡片。删除时仅删除当前这次复制，不会连带删除另一次。
 - **整理**　选中卡片，点「… → 设置分组」或资料库详情里的文件夹图标。窄屏点「管理这条记录」。新建或选择一个分组，点「加入分组」会同时收藏。切到「收藏」后可按组筛选。

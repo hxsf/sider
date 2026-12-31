@@ -1,6 +1,6 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B25 日用试用版](m1/README.md) · 0.5.0-alpha.15**　Apple Silicon Mac 按 **Option + V**，Windows ARM64 按 **Alt + V** 呼出快捷面板。按卡片上的 Command 或 Ctrl 加数字选中，再单独确认复制。连续取用多条记录时，点「资料库」或文件夹图标。
+**[B26 日用试用版](m1/README.md) · 0.5.0-alpha.16**　Apple Silicon Mac 按 **Option + V**，Windows ARM64 按 **Alt + V** 呼出快捷面板。按卡片上的 Command 或 Ctrl 加数字选中，再单独确认复制。连续取用多条记录时，点「资料库」或文件夹图标。
 
 | 想做什么 | 从这里开始 |
 |---|---|
@@ -12,6 +12,7 @@
 | 制作 Markdown 链接或自建带变量的模板 | [套用和自建模板](m1/templates.md) |
 | 自动整理历史，联测并发布可复用流程 | [规则与流程](m1/rules.md) |
 | 合并同一范围内被前一条规则挡住的步骤 | [原位联测与发布](m1/merge.md) |
+| 核对 B26 来源名称和试用包 | [来源显示与搜索](m1/sources.md) |
 | 核对 B25 试用包、规则浮条和 Windows 深色面板 | [当前界面与双端复核](m1/shelf.md) |
 | 核对底部面板、快捷键录制和 B23 试用包 | [设计对照与客机实拍](m1/design.md) · [录制或重设](m1/README.md#录制与停用快捷键) |
 | 查看 B22 输入与搜索验证 | [B22 双端实测](m1/input.md) · [构建说明](m1/build.md) |
