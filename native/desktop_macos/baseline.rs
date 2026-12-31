@@ -76,7 +76,7 @@ pub(super) struct Baseline {
 impl Baseline {
     pub(super) fn new(mode: Mode) -> Option<Self> {
         let (cycles, queries, idle) = match mode {
-            Mode::Smoke | Mode::Flow | Mode::Missed => return None,
+            Mode::Smoke | Mode::Flow | Mode::Placement | Mode::Missed => return None,
             Mode::First => (0, 0, 0),
             Mode::Quick => (10, 8, 2),
             Mode::Round => (105, 100, 600),

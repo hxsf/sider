@@ -25,11 +25,14 @@ mod baseline;
 mod flow;
 #[path = "missed.rs"]
 mod missed;
+#[path = "placement.rs"]
+mod placement;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Mode {
     Smoke,
     Flow,
+    Placement,
     Missed,
     First,
     Quick,
@@ -145,6 +148,7 @@ enum Phase {
     Select,
     Copy,
     Flow,
+    Placement,
     Bench,
     Finish,
 }
@@ -163,6 +167,7 @@ struct Probe {
     mtm: MainThreadMarker,
     bench: Option<baseline::Baseline>,
     flow: Option<flow::Flow>,
+    placement: Option<placement::Placement>,
     fault: Option<missed::Missed>,
 }
 
@@ -246,9 +251,18 @@ impl App for Probe {
             assert!(!w.isVisible());
             match self.stage {
                 Phase::Closing => {
-                    self.bridge.publish(FIRST, true);
+                    if self.placement.is_some() {
+                        self.bridge.publish(placement::LINK, false);
+                    } else {
+                        self.bridge.publish(FIRST, true);
+                    }
                     self.stage = Phase::First;
                 }
+                Phase::First if s.count() == 1 && self.placement.is_some() => {
+                    self.stage = Phase::Placement;
+                    self.bridge.toggle();
+                }
+                Phase::Placement => self.placement.as_mut().unwrap().hidden(w, &self.bridge, s),
                 Phase::First if s.count() == 1 && self.bench.is_some() => {
                     self.stage = Phase::Bench;
                     self.bench.as_mut().unwrap().open(&self.bridge);
@@ -376,7 +390,7 @@ impl App for Probe {
                     native.backingScaleFactor(),
                     u8::from(native.isKeyWindow())
                 );
-                if self.bench.is_some() {
+                if self.bench.is_some() || self.placement.is_some() {
                     click(ctx, "开启本次记录");
                     self.stage = Phase::Priming;
                 } else {
@@ -414,6 +428,14 @@ impl App for Probe {
                     .unwrap()
                     .shown(ctx, &self.bridge, s, self.missed)
                 {
+                    self.stage = Phase::Finish;
+                    self.bridge.event(NativeEvent::Quit);
+                }
+                return;
+            }
+            Phase::Placement => {
+                if self.placement.as_mut().unwrap().shown(native, ctx, s) {
+                    assert_eq!(self.missed, 0);
                     self.stage = Phase::Finish;
                     self.bridge.event(NativeEvent::Quit);
                 }
@@ -476,6 +498,7 @@ pub(super) fn run(mode: Mode) {
         }),
         bench: baseline::Baseline::new(mode),
         flow: (mode == Mode::Flow).then(flow::Flow::default),
+        placement: (mode == Mode::Placement).then(placement::Placement::default),
         fault: (mode == Mode::Missed).then(missed::Missed::default),
         mtm,
     };
