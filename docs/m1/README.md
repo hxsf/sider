@@ -1,19 +1,19 @@
 # Cliploom M1 · 日用指南
 
-**B26 · 0.5.0-alpha.16 · Apple Silicon Mac 和 Windows ARM64**
+**B27 · 0.5.0-alpha.17 · Apple Silicon Mac 和 Windows ARM64**
 
 只在几个窗口间临时搬运内容，选「开启本次记录」。想在明天继续用今天的内容，选「在本机保留历史」。首次打开时记录关闭，两种方式都从准备好后的新复制开始。**图片记录默认关闭，文字默认复制为纯文本。**
 
-[B26 来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
+[B27 图标与配色](icons.md) · [来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B26 快捷面板实绘，含终端、Sketchpad、未知、Chrome 和 Cliploom 的合成记录。](assets/ui-b26-sources.png)
+![B27 示例，图标来自系统，剪贴记录和目标为示例。](assets/ui-b27-panel.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B26.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B26.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B27.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B27.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -139,6 +139,8 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 从临时模式切换时，在面板底部「…」菜单或「偏好设置 → 全部设置 → 本机历史」点「在本机保留历史」，核对提示后确认。临时记录、模板、规则与流程不会自动转存。临时规则和流程在锁屏或退出时也会清除。容量按获准保存的文字、HTML 和图片数据计算。磁盘上的数据库大小还受索引、页和日志影响。若收藏已占满容量，新内容无法保存，请先清理。
 
 ## 搜索、选择和分组
+
+卡片顶栏会显示来源应用图标，背景使用图标主色。未能取得图标时显示链接、文字或图片等内容类型图标。没有来源名时仍显示「未知」。[查看实拍与取色说明](icons.md)。
 
 在 Mac 快捷面板直接输入拼音即可开始搜索。也可按 **Command + F** 或 Windows 的 **Ctrl + F** 聚焦搜索框。选词后再按一次回车，选中最新的可用结果。搜索仍在进行时不会提前提交。选中后按空格预览。详见[系统拼音与搜索操作](input.md)。
 

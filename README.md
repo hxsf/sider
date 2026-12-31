@@ -2,18 +2,18 @@
 
 Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找回文字和截图、保留文字格式、清理网址，也能把常用步骤做成模板和规则。默认由你核对后复制，到目标窗口按系统粘贴键。
 
-**B26 日用试用版 · 0.5.0-alpha.16**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
+**B27 日用试用版 · 0.5.0-alpha.17**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
 
-[B26 来源与搜索](docs/m1/sources.md) · [B25 实拍与核对](docs/m1/shelf.md) · [原稿对照](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
+[B27 图标与配色](docs/m1/icons.md) · [来源与搜索](docs/m1/sources.md) · [B25 实拍与核对](docs/m1/shelf.md) · [原稿对照](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
 
-![B26 快捷面板实绘，记录显示应用名，缺少名称的记录显示未知。](docs/m1/assets/ui-b26-sources.png)
+![B27 使用本机应用图标，卡片顶栏和浅底跟随图标主色。](docs/m1/assets/ui-b27-panel.png)
 
 ## 选择平台
 
 | 平台 | 试用包 | 默认呼出面板 | 在目标窗口粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B26.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B26.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B27.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B27.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
 
 **升级后以设置页的键位为准。** 已保存的旧组合会保留。首次设置可点「设置面板快捷键」。日后打开「偏好设置」，在「呼出底部面板」一行点「重新录制」。按下组合，全部松开后按 Enter 或点「保存快捷键」。面板键在这台设备上保留，即使没有开启历史。详见[录制与停用快捷键](docs/m1/README.md#录制与停用快捷键)。
 
