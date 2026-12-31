@@ -1,13 +1,13 @@
-//! Policy, bounded volatile history and single-use operation identity.
+//! Policy, bounded history and single-use operation identity.
 //! No CPUI objects, system handles or IO in this module.
 use crate::platform::{FORMAT_LIMIT, Fault, Meta, Origin, Payload, Permit};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Revoke before notifying workers. Never re-enable an old capability.
@@ -84,6 +84,17 @@ pub const IO_LIMIT: Duration = Duration::from_millis(1500);
 pub const OP_LIMIT: Duration = Duration::from_secs(3);
 pub const HISTORY_LIMIT: usize = 24;
 pub const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+pub const PERSISTENT_LIMIT: usize = 1_000;
+pub const PERSISTENT_BYTES: usize = 64 * 1024 * 1024;
+pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| d.as_millis().try_into().ok())
+        .unwrap_or_default()
+}
 
 /// Unknown is not a positive match. An inferred deny is still sufficient to refuse.
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -117,17 +128,7 @@ impl Policy {
     }
 
     pub fn protect(&self, mut data: Payload) -> Result<Payload, Fault> {
-        if data.text.len() > FORMAT_LIMIT
-            || data.html.as_ref().is_some_and(|s| s.len() > FORMAT_LIMIT)
-        {
-            return Err(Fault::TooLarge);
-        }
-        if data.text.is_empty()
-            || data.text.contains('\0')
-            || data.html.as_ref().is_some_and(|s| s.contains('\0'))
-        {
-            return Err(Fault::Invalid);
-        }
+        data.validate()?;
         if let Some(pattern) = self.mask.as_deref() {
             // A protected representation must not retain unfiltered markup, or a
             // secondary representation from which the original can be recovered.
@@ -149,6 +150,20 @@ impl Policy {
     }
 }
 impl Payload {
+    fn validate(&self) -> Result<(), Fault> {
+        if self.text.len() > FORMAT_LIMIT
+            || self.html.as_ref().is_some_and(|s| s.len() > FORMAT_LIMIT)
+        {
+            return Err(Fault::TooLarge);
+        }
+        if self.text.is_empty()
+            || self.text.contains('\0')
+            || self.html.as_ref().is_some_and(|s| s.contains('\0'))
+        {
+            return Err(Fault::Invalid);
+        }
+        Ok(())
+    }
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -162,61 +177,339 @@ impl Payload {
 
 /// Each row refers to a specific observation. Never look up the same visible index
 /// after an insertion, deletion or a filter change.
+#[derive(Clone)]
 pub struct Entry {
     pub id: u64,
     pub data: Arc<Payload>,
     pub origin: Origin,
     pub seen: Instant,
     pub protected: bool,
+    pub created_ms: u64,
+    pub favorite: bool,
+    pub group: Option<String>,
 }
-#[derive(Default)]
+
+impl Entry {
+    /// Only adjacent rows in the frozen display order may be grouped.
+    pub fn same_run(&self, other: &Self) -> bool {
+        self.protected == other.protected && self.origin == other.origin && self.data == other.data
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        !self.favorite && now.saturating_sub(self.created_ms) >= RETENTION_MS
+    }
+
+    fn validate_metadata(&self) -> Result<(), Fault> {
+        if self.protected && self.data.html.is_some() {
+            return Err(Fault::Sensitive);
+        }
+        if let Origin::Verified(s) | Origin::Inferred(s) = &self.origin
+            && (s.trim().is_empty() || s.contains('\0'))
+        {
+            return Err(Fault::Invalid);
+        }
+        if let Some(group) = &self.group
+            && (!self.favorite || group_name(group)? != group)
+        {
+            return Err(Fault::Invalid);
+        }
+        Ok(())
+    }
+
+    // Interning already compared all formats. Snapshots outside this history
+    // may also hold the Arc, so Arc::strong_count cannot measure live storage.
+    fn content_id(&self) -> (bool, *const Payload) {
+        (self.protected, Arc::as_ptr(&self.data))
+    }
+}
+
+pub(crate) fn group_name(input: &str) -> Result<&str, Fault> {
+    let name = input.trim();
+    if name.is_empty() || name.chars().count() > 64 || input.chars().any(char::is_control) {
+        return Err(Fault::Invalid);
+    }
+    Ok(name)
+}
+
+#[derive(Default, Clone)]
 pub struct History {
     rows: VecDeque<Arc<Entry>>,
     size: usize,
     serial: u64,
+    persistent: bool,
 }
+
 impl History {
-    pub fn insert(&mut self, data: Payload, origin: Origin, protected: bool) -> Result<u64, Fault> {
-        let bytes = data.size();
-        if bytes > HISTORY_BYTES {
+    pub fn persistent() -> Self {
+        Self {
+            persistent: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_persistent(&self) -> bool {
+        self.persistent
+    }
+
+    /// Charge the current stored rows, including any awaiting an expiry commit.
+    pub fn total_bytes(&self) -> usize {
+        self.size
+    }
+
+    /// Observation order survives gaps, even if deletion removed the newest
+    /// event. Wall time determines expiry and never determines order.
+    pub fn from_parts(serial: u64, rows: Vec<Arc<Entry>>) -> Result<Self, Fault> {
+        let mut history = Self {
+            serial,
+            ..Self::persistent()
+        };
+        let (now, seen) = (now_ms(), Instant::now());
+        let mut previous = None;
+        let mut contents = HashMap::new();
+        // A thousand events can reference one large physical representation.
+        // Validate and compare each immutable allocation only once.
+        let mut checked = HashMap::<_, (bool, Arc<Payload>)>::new();
+        for row in &rows {
+            if row.id == 0
+                || row.id > serial
+                || previous.is_some_and(|p| row.id >= p)
+                || row.created_ms == 0
+                || row.created_ms > now
+            {
+                return Err(Fault::Invalid);
+            }
+            previous = Some(row.id);
+            row.validate_metadata()?;
+            let ptr = Arc::as_ptr(&row.data);
+            let shared = if let Some((protected, data)) = checked.get(&ptr) {
+                if row.protected != *protected {
+                    return Err(Fault::Invalid);
+                }
+                data.clone()
+            } else {
+                row.data.validate()?;
+                let key = (
+                    row.protected,
+                    row.data.text.as_str(),
+                    row.data.html.as_deref(),
+                );
+                let data = contents
+                    .entry(key)
+                    .or_insert_with(|| row.data.clone())
+                    .clone();
+                checked.insert(ptr, (row.protected, data.clone()));
+                data
+            };
+            if row.expired(now) {
+                continue;
+            }
+            let mut restored = (**row).clone();
+            restored.data = shared;
+            restored.seen = seen
+                .checked_sub(Duration::from_millis(now - row.created_ms))
+                .unwrap_or(seen);
+            history.rows.push_back(Arc::new(restored));
+        }
+        history.prune(now);
+        if history.size > PERSISTENT_BYTES {
             return Err(Fault::TooLarge);
         }
-        while self.rows.len() >= HISTORY_LIMIT || self.size + bytes > HISTORY_BYTES {
-            if let Some(old) = self.rows.pop_back() {
-                self.size -= old.data.size();
-            } else {
-                break;
-            }
-        }
-        self.serial += 1;
-        self.rows.push_front(Arc::new(Entry {
-            id: self.serial,
+        Ok(history)
+    }
+
+    pub fn insert(&mut self, data: Payload, origin: Origin, protected: bool) -> Result<u64, Fault> {
+        let id = self.serial.checked_add(1).ok_or(Fault::TooLarge)?;
+        let mut row = Entry {
+            id,
             data: Arc::new(data),
             origin,
             protected,
             seen: Instant::now(),
-        }));
-        self.size += bytes;
-        Ok(self.serial)
+            created_ms: now_ms(),
+            favorite: false,
+            group: None,
+        };
+        row.data.validate()?;
+        row.validate_metadata()?;
+        if self.persistent && row.created_ms == 0 {
+            return Err(Fault::Unavailable);
+        }
+        if let Some(peer) = self
+            .rows
+            .iter()
+            .find(|e| e.protected == protected && e.data == row.data)
+        {
+            row.data = peer.data.clone();
+        }
+        let bytes = row.data.size();
+        let now = row.created_ms;
+        if self.persistent {
+            // Reject before evicting anything or spending a serial.
+            if self.size + bytes > PERSISTENT_BYTES {
+                let mut charged = HashSet::new();
+                let pinned = self.favorite_bytes(&mut charged);
+                if pinned >= PERSISTENT_BYTES
+                    || (pinned + bytes > PERSISTENT_BYTES && !charged.contains(&row.content_id()))
+                {
+                    return Err(Fault::TooLarge);
+                }
+            }
+        } else {
+            // The session-only budget is per observation, including repeats.
+            while self.rows.len() >= HISTORY_LIMIT || self.size + bytes > HISTORY_BYTES {
+                if let Some(old) = self.rows.pop_back() {
+                    self.size -= old.data.size();
+                } else {
+                    return Err(Fault::TooLarge);
+                }
+            }
+            self.size += bytes;
+        }
+        self.serial = id;
+        self.rows.push_front(Arc::new(row));
+        self.prune(now);
+        Ok(id)
     }
+
+    fn favorite_bytes(&self, charged: &mut HashSet<(bool, *const Payload)>) -> usize {
+        self.rows
+            .iter()
+            .filter(|e| e.favorite && charged.insert(e.content_id()))
+            .map(|e| e.data.size())
+            .sum()
+    }
+
+    pub fn prune(&mut self, now_ms: u64) -> bool {
+        if !self.persistent {
+            return false;
+        }
+        let before = self.rows.len();
+        let mut charged = HashSet::with_capacity(before);
+        let mut bytes = self.favorite_bytes(&mut charged);
+        let mut remaining = PERSISTENT_LIMIT;
+        self.rows.retain(|row| {
+            if row.favorite {
+                return true;
+            }
+            if remaining == 0 || row.expired(now_ms) {
+                return false;
+            }
+            if charged.insert(row.content_id()) {
+                if bytes + row.data.size() > PERSISTENT_BYTES {
+                    remaining = 0;
+                    return false;
+                }
+                bytes += row.data.size();
+            }
+            remaining -= 1;
+            true
+        });
+        self.size = bytes;
+        self.rows.len() != before
+    }
+
+    fn index(&self, id: u64) -> Option<usize> {
+        self.rows.binary_search_by(|e| id.cmp(&e.id)).ok()
+    }
+
+    fn edit(&mut self, id: u64, now: u64) -> Result<&mut Entry, Fault> {
+        if !self.persistent {
+            return Err(Fault::Denied);
+        }
+        let index = self.index(id).ok_or(Fault::Expired)?;
+        let row = &mut self.rows[index];
+        if row.expired(now) {
+            return Err(Fault::Expired);
+        }
+        Ok(Arc::make_mut(row))
+    }
+
+    pub fn set_favorite(&mut self, id: u64, on: bool) -> Result<(), Fault> {
+        let now = now_ms();
+        let row = self.edit(id, now)?;
+        row.favorite = on;
+        if !on {
+            row.group = None;
+            self.prune(now);
+        }
+        Ok(())
+    }
+
+    pub fn set_group(&mut self, id: u64, group: Option<String>) -> Result<(), Fault> {
+        let group = group
+            .as_deref()
+            .map(group_name)
+            .transpose()?
+            .map(str::to_owned);
+        let row = self.edit(id, now_ms())?;
+        if group.is_some() {
+            row.favorite = true;
+        }
+        row.group = group;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(index) = self.index(id) else {
+            return false;
+        };
+        let removed = self.rows.remove(index).unwrap();
+        if self.persistent {
+            self.prune(now_ms());
+        } else {
+            self.size -= removed.data.size();
+        }
+        true
+    }
+
+    pub fn clear_unstarred(&mut self) {
+        self.rows.retain(|e| e.favorite);
+        if self.persistent {
+            self.prune(now_ms());
+        } else {
+            self.size = 0;
+        }
+    }
+
+    fn live(&self) -> impl Iterator<Item = &Arc<Entry>> {
+        let now = self.persistent.then(now_ms);
+        self.rows
+            .iter()
+            .filter(move |e| !now.is_some_and(|t| e.expired(t)))
+    }
+
     pub fn count_after(&self, id: u64) -> usize {
-        self.rows.iter().take_while(|r| r.id > id).count()
+        self.live().take_while(|r| r.id > id).count()
     }
+
     pub fn newest(&self) -> u64 {
         self.serial
     }
+
     pub fn get(&self, id: u64) -> Option<&Arc<Entry>> {
-        self.rows.iter().find(|r| r.id == id)
+        let i = self.index(id)?;
+        self.rows
+            .get(i)
+            .filter(|e| !self.persistent || !e.expired(now_ms()))
     }
+
     pub fn snapshot(&self) -> Vec<Arc<Entry>> {
+        self.live().cloned().collect()
+    }
+
+    /// Storage diffs must see rows whose deadline passed since the last commit.
+    pub(crate) fn stored_rows(&self) -> Vec<Arc<Entry>> {
         self.rows.iter().cloned().collect()
     }
+
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.live().count()
     }
+
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.live().next().is_none()
     }
+
     pub fn clear(&mut self) {
         self.rows.clear();
         self.size = 0;

@@ -1,7 +1,8 @@
-//! Immediate-mode surface for the volatile M0 session. Only explicit buttons
+//! Immediate-mode surface for the active session. Only explicit buttons
 //! cross into the coordinator. A card is a selection, never a paste gesture.
 mod activation;
 mod cards;
+mod library;
 mod preferences;
 mod welcome;
 
@@ -115,11 +116,17 @@ pub struct Panel {
     first: usize,
     first_example_scope: Option<u64>,
     prefs: preferences::Draft,
+    library: Option<library::Sheet>,
+    clearing: library::Clear,
 }
 
 impl Panel {
     pub fn scope(&self, s: &State) -> u64 {
-        let tab = if s.screen == Screen::Settings {
+        let tab = if s.library_loading() && !s.demo {
+            255
+        } else if let Some(sheet) = &self.library {
+            sheet.tag()
+        } else if s.screen == Screen::Settings {
             self.prefs.tab as u64
         } else if self.is_first_example(s) {
             1
@@ -139,6 +146,11 @@ impl Panel {
         }
     }
     fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if self.library.take().is_some() {
+            self.editing = false;
+            ui.clear_focus();
+            return;
+        }
         if s.cancel_panel_wait() {
             s.cards();
             return;
@@ -265,6 +277,17 @@ impl Panel {
             s.cancel_copy_dismissal();
         }
         self.place(ui, s);
+        if s.library_loading() && !s.demo {
+            // Never expose controls from the previous library, even for
+            // one frame while mounting a different store or unlocking.
+            if self.last.is_some() {
+                self.clear();
+                ui.clear_focus();
+                s.cancel_field_paste();
+            }
+            ui.key("library-opening", |ui| Self::loading(ui, s));
+            return;
+        }
         let focused = ui.window_focused();
         if !focused
             && self.focused
@@ -276,12 +299,22 @@ impl Panel {
         }
         self.focused = focused;
         let screen = s.screen;
+        let sheet = self.library.as_ref().map(library::Sheet::tag);
+        if self.library.as_ref().is_some_and(|page| !page.current(s)) {
+            self.library = None;
+            self.editing = false;
+            ui.clear_focus();
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
         let first_example = self.is_first_example(s);
         if !first_example {
             self.first_example_scope = None;
         }
         if self.last != Some(screen) {
             ui.clear_focus();
+            self.clearing = library::Clear::default();
             self.editing = false;
             self.field = None;
             s.cancel_field_paste();
@@ -306,10 +339,11 @@ impl Panel {
         let ime = composing || self.preedit;
         self.preedit = composing;
         // Drain a queued cancellation before any button activation or panel
-        // shortcut. Let the welcome shortcut picker consume its own Escape.
+        // shortcut. Open pickers have first claim on Escape.
         if !ime
-            && screen != Screen::Settings
-            && (screen != Screen::Start || ui.key_pressed(Key::Escape))
+            && (screen != Screen::Settings || sheet.is_some())
+            && (sheet.is_none() && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
+                || ui.key_pressed(Key::Escape))
             && ui.take_key(Key::Escape)
         {
             ui.take_key(Key::Enter);
@@ -339,6 +373,10 @@ impl Panel {
             .border(1, STROKE)
             .overflow_hidden()
             .children(|ui| {
+                if let Some(tag) = sheet {
+                    ui.key(("library", tag), |ui| self.manage_library(ui, s, w));
+                    return;
+                }
                 ui.key(screen as u8, |ui| match screen {
                     Screen::Start => self.welcome(ui, s, w),
                     Screen::Recovery => self.recovery(ui, s),
@@ -354,13 +392,18 @@ impl Panel {
             });
         if !ime
             && screen == Screen::Settings
+            && sheet.is_none()
             && s.screen == screen
             && s.visible
             && ui.key_pressed(Key::Escape)
         {
             self.escape(ui, s)
         }
-        if s.screen != screen || !s.visible || first_example != self.is_first_example(s) {
+        if s.screen != screen
+            || !s.visible
+            || first_example != self.is_first_example(s)
+            || sheet != self.library.as_ref().map(library::Sheet::tag)
+        {
             ui.request_repaint();
             s.wake()
         }

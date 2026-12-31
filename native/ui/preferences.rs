@@ -1,3 +1,4 @@
+use super::library::{Clear, Page};
 use super::*;
 use cliploom::{model::Policy, platform::Binding};
 use cpui::Sizing;
@@ -150,6 +151,7 @@ impl Panel {
                         (I::ShieldCheck, "隐私与历史"),
                         (I::Monitor, "系统能力"),
                         (I::Cpu, "运行状态"),
+                        (I::Database, "本机历史"),
                     ]
                     .into_iter()
                     .enumerate()
@@ -175,10 +177,6 @@ impl Panel {
                             self.editing = false;
                         }
                     }
-                    if !narrow && !short {
-                        ui.spacer();
-                        hint(ui, "Cliploom  ·  M0")
-                    }
                 });
             ui.scroll()
                 .fill()
@@ -193,7 +191,8 @@ impl Panel {
                         0 => self.bindings(ui, s),
                         1 => self.privacy(ui, s, w),
                         2 => Self::capabilities(ui, s),
-                        _ => Self::diagnostics(ui, s),
+                        3 => Self::diagnostics(ui, s),
+                        _ => self.library_settings(ui, s),
                     });
                 });
         });
@@ -203,25 +202,41 @@ impl Panel {
             .gap(12)
             .items_center()
             .children(|ui| {
-                let msg = s.message.unwrap_or(match self.prefs.tab {
-                    0 => "设置仅本次有效，系统粘贴快捷键保持原样。",
-                    1 => "应用保护设置会清空现有历史，从下一次复制生效。",
-                    2 => "当前页面每 2 秒复核发送权限。实际写入和发送前会再次检查。",
-                    _ => "计数仅保存在内存中，不包含剪贴板正文。",
-                });
+                let msg = s
+                    .library_note()
+                    .or(s.message)
+                    .unwrap_or(match self.prefs.tab {
+                        0 if s.is_saved() => "保留面板快捷键。发送按键需每次单独开启。",
+                        0 => "快捷键设置仅本次有效，系统粘贴快捷键保持原样。",
+                        1 if s.is_saved() => "更改保护设置会清空本机历史，包括收藏。",
+                        1 => "应用保护设置会清空现有历史，从下一次复制生效。",
+                        2 => "当前页面每 2 秒复核发送权限。实际写入和发送前会再次检查。",
+                        4 if s.is_saving() => "正在保存到本机…",
+                        4 if s.is_saved() => "本机历史只保留在这台设备上。",
+                        4 => "本次记录不会自动移入本机历史。",
+                        _ => "计数仅保存在内存中，不包含剪贴板正文。",
+                    });
                 ui.text(msg)
                     .w_fill()
                     .line_height(17)
                     .line_clamp(2)
                     .text_size(13)
-                    .text_color(if s.message.is_some() { TEAL } else { MUTED });
+                    .text_color(if s.library_blocked() {
+                        WARN
+                    } else if s.message.is_some() {
+                        TEAL
+                    } else {
+                        MUTED
+                    });
                 if self.prefs.tab == 1 {
                     let policy = self.prefs.policy(&s.policy);
                     let can = policy
                         .as_ref()
                         .is_some_and(|p| p != &s.policy || s.mask_reset_required());
                     if ui
-                        .button(if s.mask_reset_required() && !self.prefs.mask_enabled {
+                        .button(if s.is_saved() && s.count() > 0 {
+                            "应用并清空（含收藏）"
+                        } else if s.mask_reset_required() && !self.prefs.mask_enabled {
                             "确认停用遮盖"
                         } else if s.count() > 0 {
                             "应用并清空历史"
@@ -229,7 +244,7 @@ impl Panel {
                             "应用保护"
                         })
                         .primary()
-                        .disabled(!can)
+                        .disabled(!can || s.library_blocked() || s.is_saving())
                         .clicked()
                         && let Some(p) = policy
                     {
@@ -240,6 +255,100 @@ impl Panel {
                 }
             });
     }
+
+    fn library_settings(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let busy = s.is_saving() || s.busy();
+        let saved = s.is_saved();
+        let status = if s.library_blocked() {
+            "本机历史暂不可用"
+        } else if saved {
+            "已在本机保留历史"
+        } else if s.recording == Recording::Off {
+            "记录未开启"
+        } else {
+            "仅保留本次记录"
+        };
+        ui.text(status).font_bold().text_size(18);
+        if s.library_blocked() {
+            ui.text(s.library_note().unwrap_or("已暂停记录，请检查后重试。"))
+                .w_fill()
+                .text_color(WARN);
+            if ui
+                .button("重试本机历史")
+                .primary()
+                .small()
+                .disabled(busy || !s.library_available())
+                .clicked()
+            {
+                s.retry_library();
+            }
+            return;
+        }
+        let size = s.history_bytes();
+        let amount = if size >= 1024 * 1024 {
+            format!("{:.1} MiB", size as f64 / 1048576.)
+        } else if size > 0 {
+            format!("{} KiB", size.div_ceil(1024))
+        } else {
+            "0 KiB".into()
+        };
+        let capacity = if saved { 64 } else { 8 };
+        ui.text(format!(
+            "{} 条记录  ·  {} 条收藏  ·  {amount} / {capacity} MiB",
+            s.count(),
+            s.saved_count()
+        ))
+        .text_color(TEAL)
+        .text_size(14)
+        .w_fill();
+        ui.text(if saved {
+            "普通记录最多保留 30 天或 1,000 条，先到为准。收藏免于普通清理，仍占用容量。"
+        } else if s.library_available() {
+            "仅本次记录退出时会清空。开启本机历史后，新记录可跨重启使用，也可收藏和分组。"
+        } else {
+            "当前桌面只支持临时记录，退出时清空。"
+        })
+        .text_size(13)
+        .text_color(MUTED)
+        .line_height(19)
+        .w_fill();
+        line(ui);
+        ui.row().w_fill().gap(8).children(|ui| {
+            if !saved && s.library_available() {
+                if ui
+                    .button("在本机保留历史")
+                    .small()
+                    .primary()
+                    .disabled(!s.has_platform() || busy || s.mask_reset_required())
+                    .clicked()
+                {
+                    self.open_library(ui, s, Page::Enable);
+                }
+            } else if saved
+                && ui
+                    .button("管理分组")
+                    .small()
+                    .outline()
+                    .icon(I::Folders)
+                    .disabled(s.groups().is_empty() || busy)
+                    .clicked()
+            {
+                self.open_library(ui, s, Page::Groups);
+            }
+            if s.recording != Recording::Off
+                && ui
+                    .button("清理记录…")
+                    .icon(I::Trash)
+                    .small()
+                    .outline()
+                    .disabled(busy)
+                    .clicked()
+            {
+                s.screen = Screen::Clear;
+            }
+        });
+    }
+
     fn bindings(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let capable = s.has_platform() && !cfg!(target_os = "linux");
         let active = s.recording == Recording::On;
@@ -355,14 +464,18 @@ impl Panel {
         });
         line(ui);
         ui.row().w_fill().gap(10).items_center().children(|ui| {
-            hint(ui, format!("内存历史  {} / 24", s.count()));
+            if s.is_saved() {
+                hint(ui, format!("{} 条 · 收藏 {}", s.count(), s.saved_count()));
+            } else {
+                hint(ui, format!("内存历史  {} / 24", s.count()));
+            }
             ui.spacer();
             if ui
                 .button("清理记录…")
                 .icon(I::Trash)
                 .small()
                 .outline()
-                .disabled(s.recording == Recording::Off)
+                .disabled(s.recording == Recording::Off || s.library_blocked() || s.is_saving())
                 .clicked()
             {
                 s.screen = Screen::Clear
@@ -480,6 +593,13 @@ impl Panel {
     }
     pub(super) fn clear_history(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         self.title(ui, s, "清理记录");
+        if s.screen != Screen::Clear {
+            return;
+        }
+        if s.is_saved() {
+            self.clear_library(ui, s);
+            return;
+        }
         ui.column()
             .fill()
             .center()
@@ -515,6 +635,79 @@ impl Panel {
                 if ui.button("停止记录并清空").danger().clicked() {
                     s.set_recording(Recording::Off)
                 }
+            });
+    }
+
+    fn clear_library(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let busy = s.library_blocked() || s.is_saving() || s.busy();
+        ui.column()
+            .fill()
+            .p(14)
+            .gap(10)
+            .bg(WHITE)
+            .rounded(14)
+            .border(1, STROKE)
+            .children(|ui| {
+                ui.text(format!(
+                    "本机历史 {} 条，其中收藏 {} 条",
+                    s.count(),
+                    s.saved_count()
+                ))
+                .font_semibold()
+                .text_size(16)
+                .w_fill();
+                let options = [
+                    (Clear::Ordinary, "仅删除未收藏的记录"),
+                    (Clear::All, "清空全部记录（含收藏）"),
+                    (Clear::Stop, "停止记录并清空全部（含收藏）"),
+                ];
+                ui.select(&mut self.clearing, &options)
+                    .w(Sizing::FILL)
+                    .aria_label("清理范围")
+                    .disabled(busy);
+                ui.text(match self.clearing {
+                    Clear::Ordinary => "保留收藏和分组。记录开关不变。",
+                    Clear::All => "所有历史和收藏将被删除。记录开关不变。",
+                    Clear::Stop => "删除全部历史和收藏，停用本机记录并返回首页。",
+                })
+                .w_fill()
+                .text_color(WARN);
+                ui.text("无法撤销。系统剪贴板保持不变。")
+                    .text_size(13)
+                    .text_color(MUTED)
+                    .w_fill();
+            });
+        ui.row()
+            .w_fill()
+            .h(38)
+            .items_center()
+            .gap(10)
+            .children(|ui| {
+                if ui.button("取消").outline().clicked() {
+                    s.show_settings();
+                    return;
+                }
+                ui.spacer();
+                let (label, empty) = match self.clearing {
+                    Clear::Ordinary => ("确认清理未收藏记录", s.count() <= s.saved_count()),
+                    Clear::All => ("确认清空（含收藏）", s.count() == 0),
+                    Clear::Stop => ("确认停止并清空（含收藏）", false),
+                };
+                ui.key((self.clearing, s.count(), s.saved_count()), |ui| {
+                    if ui
+                        .button(label)
+                        .danger()
+                        .small()
+                        .disabled(busy || empty)
+                        .clicked()
+                    {
+                        match self.clearing {
+                            Clear::Ordinary => s.clear_unstarred(),
+                            Clear::All => s.clear(),
+                            Clear::Stop => s.set_recording(Recording::Off),
+                        }
+                    }
+                });
             });
     }
 }

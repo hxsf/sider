@@ -1,10 +1,10 @@
-Cliploom M0 · Third-party notices
-================================
+Cliploom · Third-party notices
+=============================
 
 This list covers the union of the normal Cargo dependency trees (including
-procedural macros) for Cliploom 0.4.0-alpha.1. It includes conditional code
+procedural macros) for Cliploom. It includes conditional code
 for the Windows, macOS and Linux builds. Individual binaries use subsets.
-The license expressions are from the locked manifests. Texts and notices
+Cargo license expressions are from the locked manifests. Texts and notices
 are reproduced below, grouped by identical content. The respective owners
 retain their rights. These licenses apply to the named third-party components.
 
@@ -56,6 +56,7 @@ bytemuck 1.25.2 | Zlib OR Apache-2.0 OR MIT | 27, 28, 29
 bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT | 27, 28, 29
 calloop 0.13.0 | MIT | 30
 calloop-wayland-source 0.3.0 | MIT | 31
+caseless 0.2.2 | MIT | 143
 cfg-if 1.0.5 | MIT OR Apache-2.0 | 14, 32
 concurrent-queue 2.5.0 | Apache-2.0 OR MIT | 14, 4
 const-random 0.1.20 | MIT OR Apache-2.0 | 14, 33
@@ -85,6 +86,8 @@ equivalent 1.0.3 | Apache-2.0 OR MIT | 14, 58
 errno 0.3.15 | MIT OR Apache-2.0 | 14, 59
 event-listener 5.4.2 | Apache-2.0 OR MIT | 14, 4
 event-listener-strategy 0.5.4 | Apache-2.0 OR MIT | 14, 4
+fallible-iterator 0.3.0 | MIT/Apache-2.0 | 41, 144
+fallible-streaming-iterator 0.1.9 | MIT/Apache-2.0 | 41, 145
 fastrand 2.5.0 | Apache-2.0 OR MIT | 14, 4
 foldhash 0.2.0 | Zlib | 60
 font-types 0.12.7 | MIT OR Apache-2.0 | 61, 62
@@ -103,6 +106,7 @@ getrandom 0.4.4 | MIT OR Apache-2.0 | 67, 68
 harfrust 0.16.2 | MIT | 69, 70
 hashbrown 0.14.5 | MIT OR Apache-2.0 | 14, 33
 hashbrown 0.17.2 | MIT OR Apache-2.0 | 14, 33
+hashlink 0.12.3 | MIT OR Apache-2.0 | 48, 146
 hex 0.4.3 | MIT OR Apache-2.0 | 41, 71
 icu_collections 2.4.0 | Unicode-3.0 | 72
 icu_locale_core 2.4.0 | Unicode-3.0 | 72
@@ -114,6 +118,7 @@ icu_segmenter_data 2.4.0 | Unicode-3.0 | 72
 indexmap 2.15.0 | Apache-2.0 OR MIT | 14, 73
 libc 0.2.192 | MIT OR Apache-2.0 | 3, 74
 libloading 0.8.9 | ISC | 75
+libsqlite3-sys 0.41.0 | MIT | 147
 linux-raw-sys 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 76, 14, 77, 4
 linux-raw-sys 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 76, 14, 77, 4
 litemap 0.8.3 | Unicode-3.0 | 72
@@ -155,6 +160,7 @@ quick-xml 0.41.0 | MIT | 91
 quote 1.0.47 | MIT OR Apache-2.0 | 3, 4
 raw-window-handle 0.6.2 | MIT OR Apache-2.0 OR Zlib | 1, 92, 93
 read-fonts 0.47.0 | MIT OR Apache-2.0 | 61, 62
+rusqlite 0.44.0 | MIT | 147
 rustix 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 94, 14, 77, 4
 rustix 1.1.7 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 94, 14, 77, 4
 scoped-tls 1.0.1 | MIT/Apache-2.0 | 14, 32
@@ -187,6 +193,7 @@ tiny-skia 0.11.4 | BSD-3-Clause | 111
 tiny-skia-path 0.11.4 | BSD-3-Clause | 111
 tiny-xlib 0.2.5 | MIT OR Apache-2.0 OR Zlib | 1, 112, 113
 tinystr 0.8.5 | Unicode-3.0 | 72
+tinyvec 1.13.3 | Zlib OR Apache-2.0 OR MIT | 18, 42, 29
 toml_datetime 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | 114, 115
 toml_edit 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | 114, 115
 toml_parser 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | 114, 115
@@ -196,6 +203,7 @@ tracing-core 0.1.37 | MIT | 116
 ttf-parser 0.25.1 | MIT OR Apache-2.0 | 14, 117
 unicode-bidi 0.3.18 | MIT OR Apache-2.0 | 118, 119, 14, 120
 unicode-ident 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | 3, 4, 121
+unicode-normalization 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | 122, 14, 120, 121
 unicode-properties 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | 122, 14, 120, 70
 unicode-segmentation 1.14.0 | MIT OR Apache-2.0 | 122, 14, 120
 utf8_iter 1.1.0 | Apache-2.0 OR MIT | 123, 18, 52
@@ -225,6 +233,7 @@ windows-sys 0.59.0 | MIT OR Apache-2.0 | 127, 128
 windows-sys 0.61.2 | MIT OR Apache-2.0 | 127, 128
 windows-targets 0.52.6 | MIT OR Apache-2.0 | 127, 128
 windows-threading 0.2.1 | MIT OR Apache-2.0 | 127, 128
+windows_aarch64_gnullvm 0.52.6 | MIT OR Apache-2.0 | 127, 128
 windows_aarch64_msvc 0.52.6 | MIT OR Apache-2.0 | 127, 128
 windows_x86_64_gnu 0.52.6 | MIT OR Apache-2.0 | 127, 128
 windows_x86_64_msvc 0.52.6 | MIT OR Apache-2.0 | 127, 128
@@ -254,12 +263,31 @@ zeno 0.3.3 | Apache-2.0 OR MIT | 14, 139
 zerocopy 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | 140, 141, 142
 zerofrom 0.1.8 | Unicode-3.0 | 72
 zerofrom-derive 0.1.8 | Unicode-3.0 | 72
+zeroize 1.9.2 | Apache-2.0 OR MIT | 18, 148
 zerotrie 0.2.5 | Unicode-3.0 | 72
 zerovec 0.11.9 | Unicode-3.0 | 72
 zerovec-derive 0.11.7 | Unicode-3.0 | 72
 zvariant 5.15.2 | MIT | 137
 zvariant_derive 5.15.1 | MIT | 137
 zvariant_utils 4.2.1 | MIT | 4
+
+Additional data, source packages and native libraries for ARM64
+----------------------------------------------------------------
+Unicode CaseFolding 16.0.0 (caseless) | Unicode-3.0 | 72, 155
+vcpkg 0.2.15 | MIT/Apache-2.0 | 14, 154
+sqlcipher-src 421.0.0+sqlcipher-4.21.0-sqlite-3.54.1-libtomcrypt-1.18.2 | MIT AND BSD-3-Clause AND blessing AND WTFPL | 153, 149, 151, 152
+SQLCipher Community Edition 4.21.0 | BSD-3-Clause | 149, 150
+SQLite 3.54.1 (included in SQLCipher) | blessing (public domain) | 151
+OpenSSL 4.1.1 (libcrypto, Windows ARM64) | Apache-2.0 | 67, 156
+
+The SQLCipher amalgamation comes from sqlcipher-src. Its combined license
+expression covers the entire source crate, including the optional LibTomCrypt
+sources. The native builds use Apple's system CommonCrypto on macOS and
+statically linked OpenSSL libcrypto on Windows ARM64. Neither build links
+LibTomCrypt. The vcpkg crate is a build-time helper.
+
+https://www.zetetic.net/sqlcipher/license/
+https://www.sqlite.org/copyright.html
 
 =======================================================================
 Text 1
@@ -7583,3 +7611,325 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+=======================================================================
+Text 143
+=======================================================================
+
+Copyright (c) 2017 Simon Sapin
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+=======================================================================
+Text 144
+=======================================================================
+
+Copyright (c) 2015 The rust-openssl-verify Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=======================================================================
+Text 145
+=======================================================================
+
+Copyright (c) 2016 The fallible-streaming-iterator Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=======================================================================
+Text 146
+=======================================================================
+
+This work is derived in part from the `linked-hash-map` crate, Copyright (c)
+2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+=======================================================================
+Text 147
+=======================================================================
+
+Copyright (c) 2014 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+=======================================================================
+Text 148
+=======================================================================
+
+Copyright (c) 2018-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+=======================================================================
+Text 149
+=======================================================================
+
+Copyright (c) 2025, ZETETIC LLC
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the ZETETIC LLC nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY ZETETIC LLC ''AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL ZETETIC LLC BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+=======================================================================
+Text 150
+=======================================================================
+
+Additional copyright notices from the SQLCipher amalgamation
+
+Copyright (c) 2008 - 2013, ZETETIC LLC
+Copyright (c) 2008, ZETETIC LLC
+Copyright (c) 2008-2024, ZETETIC LLC
+
+=======================================================================
+Text 151
+=======================================================================
+
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
+
+=======================================================================
+Text 152
+=======================================================================
+
+LibTomCrypt is licensed under DUAL licensing terms.
+
+Choose and use the license of your needs.
+
+[LICENSE #1]
+
+LibTomCrypt is public domain.  As should all quality software be.
+
+Tom St Denis
+
+[/LICENSE #1]
+
+[LICENSE #2]
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
+
+[/LICENSE #2]
+
+=======================================================================
+Text 153
+=======================================================================
+
+MIT License
+
+Copyright (c) 2026 Luca Cappelletti
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+=======================================================================
+Text 154
+=======================================================================
+
+Copyright (c) 2017 Jim McGrath
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+=======================================================================
+Text 155
+=======================================================================
+
+CaseFolding-16.0.0.txt
+Date: 2024-04-30, 21:48:11 GMT
+© 2024 Unicode®, Inc.
+Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries.
+For terms of use and license, see https://www.unicode.org/terms_of_use.html
+
+=======================================================================
+Text 156
+=======================================================================
+
+OpenSSL 4.1.1
+
+Copyright (c) 1998-2026 The OpenSSL Project Authors
+Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson
+
+https://github.com/openssl/openssl/blob/openssl-4.1.1/README.md
+https://openssl-library.org/source/license/

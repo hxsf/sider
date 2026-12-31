@@ -125,9 +125,26 @@ struct Fixture {
 
 impl Fixture {
     fn new(width: f32, height: f32) -> Self {
+        Self::with_storage(width, height, false)
+    }
+
+    fn new_library(width: f32, height: f32) -> Self {
+        let mut f = Self::with_storage(width, height, true);
+        f.wait(|s| !s.is_saving());
+        assert!(f.state().library_available() && !f.state().library_blocked());
+        f
+    }
+
+    fn with_storage(width: f32, height: f32, library: bool) -> Self {
         cpui::enable_input_isolation();
         let main = thread::current();
-        let session = Session::start(cpui::Waker::new(move || main.unpark()), None).unwrap();
+        let wake = cpui::Waker::new(move || main.unpark());
+        let session = if library {
+            Session::start_library_fixture(wake)
+        } else {
+            Session::start(wake, None)
+        }
+        .unwrap();
         let (board, signal) = STARTED.take().unwrap();
         let mut shell = Shell::new(None, false);
         shell.session = Some(session);
@@ -774,4 +791,5 @@ fn repeated_reopen_and_search_at_history_limit() {
     }
 }
 
+mod library;
 mod review;

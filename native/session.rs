@@ -1,6 +1,8 @@
 //! Serial coordinator. All fields are owned by the main event loop, except
 //! revocable permits and immutable worker input. No system body reads here.
+mod library;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
+use library::Local;
 use std::{
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
@@ -85,6 +87,7 @@ pub struct Session<H: Host> {
     pub query: String,
     pub examples: Vec<Arc<Entry>>,
     history: History,
+    local: Local,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -130,7 +133,8 @@ impl Clipboard for Offline {
 }
 impl<H: Host> Session<H> {
     pub fn start(wake: cpui::Waker, instance: Option<Instance>) -> std::io::Result<Self> {
-        let events = Events::new(wake);
+        let profile = instance.as_ref().and_then(|i| i.library.clone());
+        let events = Events::new(wake.clone());
         let host = H::start(events.signals.native.clone()).ok();
         let board = host
             .as_ref()
@@ -156,6 +160,7 @@ impl<H: Host> Session<H> {
             query: String::new(),
             examples: examples(),
             history: History::default(),
+            local: Local::default(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -191,6 +196,9 @@ impl<H: Host> Session<H> {
             .as_mut()
             .and_then(|h| h.bind(Binding::Panel, Some(Key::V)).ok())
             .map(|_| Key::V);
+        if let Some(dir) = profile {
+            app.connect_storage(Some(dir), wake);
+        }
         Ok(app)
     }
     pub fn take_reset(&mut self) -> bool {
@@ -367,7 +375,7 @@ impl<H: Host> Session<H> {
         if self.demo {
             return 0;
         }
-        self.history.count_after(self.observed_at_open)
+        self.filtered_new_items()
     }
     pub fn target_name(&self) -> Option<&str> {
         self.target.as_ref().map(|t| t.app.as_str())
@@ -429,7 +437,10 @@ impl<H: Host> Session<H> {
             .ok_or(Fault::Unavailable)?
             .bind(binding, key)?;
         match binding {
-            Binding::Panel => self.panel_key = key,
+            Binding::Panel => {
+                self.panel_key = key;
+                self.persist_shortcut();
+            }
             Binding::Direct => self.direct_key = key,
         }
         Ok(())
@@ -545,6 +556,7 @@ impl<H: Host> Session<H> {
             h.set_capture(None);
         }
         self.workers.configure(None);
+        self.close_storage();
         self.operation = None;
         self.history.clear();
         self.dismiss();
@@ -554,6 +566,7 @@ impl<H: Host> Session<H> {
             return;
         }
         self.latest = None;
+        self.clear_capture_marker();
         self.cancel_field_paste();
         self.baseline = Baseline::Pending;
         self.capture_issue = self.epoch().pause_reason();
@@ -562,8 +575,8 @@ impl<H: Host> Session<H> {
             self.unbind_direct();
         }
         self.last_block = None;
-        self.watch_lease =
-            (self.recording == Recording::On && !self.locked).then(|| self.epoch().lease());
+        self.watch_lease = (self.recording == Recording::On && !self.locked && self.can_monitor())
+            .then(|| self.epoch().lease());
         self.workers
             .configure(self.watch_lease.clone().map(|lease| Watch {
                 policy: self.policy.clone(),
@@ -574,7 +587,7 @@ impl<H: Host> Session<H> {
                 _ if self.locked => None,
                 Recording::Off => None,
                 Recording::Paused => Some(false),
-                Recording::On => Some(true),
+                Recording::On => self.watch_lease.as_ref().map(|_| true),
             })
         }
     }
@@ -612,7 +625,7 @@ impl<H: Host> Session<H> {
         self.change_recording(state, true)
     }
     fn change_recording(&mut self, state: Recording, inspect: bool) {
-        if self.quit || self.locked || state == self.recording {
+        if self.quit || self.locked || self.storage_busy() || state == self.recording {
             return;
         }
         if state == Recording::On && self.mask_reset_required {
@@ -642,6 +655,7 @@ impl<H: Host> Session<H> {
                 h.set_send_enabled(false)
             }
         }
+        self.persist_controls(state == Recording::Off);
         self.resume_monitor();
         if self.visible {
             if inspect && self.capture_issue != Some(Fault::ReadStalled) {
@@ -687,7 +701,7 @@ impl<H: Host> Session<H> {
         });
     }
     pub fn set_policy(&mut self, policy: Policy) {
-        if self.quit || self.locked {
+        if self.quit || self.locked || self.storage_busy() {
             return;
         }
         if self.policy != policy || self.mask_reset_required {
@@ -698,12 +712,14 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn clear(&mut self) {
-        if self.quit || self.locked {
+        if self.quit || self.locked || self.storage_busy() {
             return;
         }
         self.retire_feedback();
         self.invalidate();
         self.history.clear();
+        self.reset_filter();
+        self.persist_controls(true);
         self.resume_monitor();
         if self.capture_issue == Some(Fault::ReadStalled) {
             // The empty panel has nothing to submit. Do not touch a stalled
@@ -722,7 +738,14 @@ impl<H: Host> Session<H> {
             return;
         }
         self.reset_view();
+        self.reset_filter();
         self.visible = true;
+        if self.storage_busy() {
+            self.screen = Screen::Start;
+            self.forget();
+            self.wake();
+            return;
+        }
         if self.stalled() {
             self.retire_feedback();
             self.screen = if self.recording == Recording::Off {
@@ -807,7 +830,7 @@ impl<H: Host> Session<H> {
         self.ids = if self.demo {
             self.examples.iter().map(|e| e.id).collect()
         } else {
-            self.history.snapshot().iter().map(|e| e.id).collect()
+            self.visible_rows()
         };
         self.matches = self.ids.clone();
         self.selected.select(if select_first {
@@ -1060,6 +1083,18 @@ impl<H: Host> Session<H> {
             self.anchor.ok_or(Fault::Unavailable)?
         };
         let entry = self.history.get(view.entry).ok_or(Fault::Expired)?;
+        let expiry = if self.history.is_persistent() && !entry.favorite {
+            let remaining = entry
+                .created_ms
+                .saturating_add(RETENTION_MS)
+                .saturating_sub(now_ms());
+            if remaining == 0 {
+                return Err(Fault::Expired);
+            }
+            Some(Instant::now() + Duration::from_millis(remaining.min(RETENTION_MS)))
+        } else {
+            None
+        };
         let data = Arc::new(Payload::plain(entry.data.text.clone()));
         // Pausing disables monitoring, while deliberate use of a retained
         // card remains possible. Bind even that choice before the host call.
@@ -1081,6 +1116,9 @@ impl<H: Host> Session<H> {
             generation,
             lease,
         )?;
+        if let Some(deadline) = expiry {
+            ticket.deadline = ticket.deadline.min(deadline);
+        }
         if intent == Intent::Replace {
             // The last confirmation must not extend the original 20 seconds
             // while waiting for the worker or for the platform write lock.
@@ -1226,7 +1264,7 @@ impl<H: Host> Session<H> {
             }
             return;
         }
-        if !op.ticket.valid() {
+        if !op.ticket.valid() || op.source.is_some_and(|id| self.history.get(id).is_none()) {
             self.resolve(Verified::Failed(Fault::Expired));
             return;
         }
@@ -1312,6 +1350,7 @@ impl<H: Host> Session<H> {
     }
     fn observe(&mut self, result: Result<Observation, Fault>) {
         if !matches!(result, Ok(Observation::Unchanged)) {
+            self.clear_capture_marker();
             self.latest = None;
             self.cancel_field_paste();
             self.check_replace_confirmation();
@@ -1336,44 +1375,52 @@ impl<H: Host> Session<H> {
             }
             Ok(Observation::Captured(g, snap)) => {
                 self.capture_issue = None;
+                if self.is_saved() {
+                    self.persist_capture(g, snap);
+                    return;
+                }
                 match self.history.insert(snap.data, snap.origin, snap.protected) {
                     Ok(id) => self.latest = Some((g, id)),
                     Err(e) => self.capture_issue = Some(e),
                 }
-                if self
-                    .operation
-                    .as_ref()
-                    .and_then(|op| op.source)
-                    .is_some_and(|id| self.history.get(id).is_none())
-                {
-                    self.invalidate();
-                    self.resume_monitor();
-                    self.message = Some("原记录已移出历史 · 取消未完成的操作");
-                }
-                if !self.demo {
-                    self.ids.retain(|&id| self.history.get(id).is_some());
-                    self.matches.retain(|&id| self.history.get(id).is_some());
-                    if self
-                        .selected
-                        .entry()
-                        .is_some_and(|id| self.history.get(id).is_none())
-                    {
-                        self.cancel_conflict();
-                        self.selected.select(None);
-                        self.message = Some("已选记录不再可用");
-                        if matches!(
-                            self.screen,
-                            Screen::Preview | Screen::Conflict | Screen::ConfirmReplace
-                        ) {
-                            self.cards()
-                        }
-                    }
-                }
+                self.reconcile_history();
             }
             Ok(Observation::Skipped(_, Fault::Expired) | Observation::Unchanged) => (),
             Ok(Observation::Skipped(_, e)) | Err(e) => {
                 self.capture_issue = Some(e);
                 self.last_block = Some(e)
+            }
+        }
+    }
+
+    fn reconcile_history(&mut self) {
+        if self
+            .operation
+            .as_ref()
+            .and_then(|op| op.source)
+            .is_some_and(|id| self.history.get(id).is_none())
+        {
+            self.invalidate();
+            self.resume_monitor();
+            self.message = Some("原记录已移出历史 · 取消未完成的操作");
+        }
+        if !self.demo {
+            self.ids.retain(|&id| self.history.get(id).is_some());
+            self.matches.retain(|&id| self.history.get(id).is_some());
+            if self
+                .selected
+                .entry()
+                .is_some_and(|id| self.history.get(id).is_none())
+            {
+                self.cancel_conflict();
+                self.selected.select(None);
+                self.message = Some("已选记录不再可用");
+                if matches!(
+                    self.screen,
+                    Screen::Preview | Screen::Conflict | Screen::ConfirmReplace
+                ) {
+                    self.cards()
+                }
             }
         }
     }
@@ -1466,10 +1513,11 @@ impl<H: Host> Session<H> {
         }
         match ev {
             NativeEvent::Quit => self.stop(),
-            NativeEvent::Lock => {
+            NativeEvent::Lock if !self.locked => {
                 self.locked = true;
                 self.retire_feedback();
                 self.invalidate();
+                self.storage_lock();
                 self.history.clear();
                 if self.policy.mask.take().is_some() {
                     self.mask_reset_required = true;
@@ -1486,7 +1534,9 @@ impl<H: Host> Session<H> {
             }
             NativeEvent::Unlock if self.locked => {
                 self.locked = false;
-                self.resume_monitor()
+                if !self.storage_unlock() {
+                    self.resume_monitor()
+                }
             }
             NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
             NativeEvent::Panel(inv)
@@ -1583,6 +1633,13 @@ impl<H: Host> Session<H> {
                 if self.quit {
                     return;
                 }
+            } else if let Some(reply) = self
+                .local
+                .worker
+                .as_mut()
+                .and_then(crate::storage::Library::receive)
+            {
+                self.receive_storage(reply);
             } else if let Ok(message) = self.workers.messages.try_recv() {
                 self.receive(message);
             } else {
@@ -1593,6 +1650,7 @@ impl<H: Host> Session<H> {
                 break;
             }
         }
+        self.prune_history();
         self.advance();
         self.recover_access()
     }
@@ -1625,6 +1683,9 @@ pub fn examples() -> Vec<Arc<Entry>> {
             origin: Origin::Verified(app.into()),
             seen: Instant::now() - Duration::from_secs((i * i * 33) as u64),
             protected: false,
+            created_ms: now_ms().saturating_sub((i * i * 33_000) as u64),
+            favorite: false,
+            group: None,
         })
     })
     .collect()

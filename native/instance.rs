@@ -9,6 +9,7 @@ use std::{
 pub struct Instance {
     _lock: File,
     marker: PathBuf,
+    pub(crate) library: Option<PathBuf>,
 }
 
 impl Instance {
@@ -16,7 +17,14 @@ impl Instance {
         let base = state_root().ok_or_else(|| {
             io::Error::new(ErrorKind::NotFound, "no per-user application directory")
         })?;
-        Self::at(base.join("Cliploom").join("M0").join(session_name()?))
+        let root = base.join("Cliploom");
+        let mut instance = Self::at(root.join("M0").join(session_name()?))?;
+        if cfg!(any(windows, target_os = "macos"))
+            && let Some(i) = &mut instance
+        {
+            i.library = Some(root.join("M1"));
+        }
+        Ok(instance)
     }
     pub fn at(dir: PathBuf) -> io::Result<Option<Self>> {
         let mut builder = fs::DirBuilder::new();
@@ -44,6 +52,7 @@ impl Instance {
             Ok(()) => Ok(Some(Self {
                 _lock: lock,
                 marker,
+                library: None,
             })),
             Err(fs::TryLockError::WouldBlock) => {
                 match File::create_new(marker) {

@@ -2,6 +2,29 @@ use super::*;
 use cliploom::platform::Binding;
 
 impl Panel {
+    pub(super) fn loading(ui: &mut Ui<'_>, s: &mut State) {
+        ui.column()
+            .fill()
+            .bg(WHITE)
+            .border(1, STROKE)
+            .p(14)
+            .children(|ui| {
+                ui.row().w_fill().h(32).items_center().children(|ui| {
+                    ui.row().w_fill().h(32).drag_window();
+                    if icon_btn(ui, I::Power, "退出 Cliploom") {
+                        s.stop()
+                    }
+                });
+                ui.column().fill().center().gap(14).children(|ui| {
+                    ui.image(logo()).size(42, 42);
+                    ui.text(s.library_note().unwrap_or("正在打开本机历史…"))
+                        .font_semibold()
+                        .text_size(18);
+                });
+                ui.row().w_fill().h(32);
+            });
+    }
+
     pub(super) fn recovery(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             mark(ui);
@@ -45,6 +68,8 @@ impl Panel {
         let height = ui.window_size().1;
         let short = height < if narrow { 370. } else { 352. };
         let tall = height >= 420.;
+        let local = s.library_available() || s.library_blocked();
+        let compact_actions = w < 485. && local;
         ui.column()
             .w_fill()
             .gap(if short { 4 } else { 9 })
@@ -61,7 +86,14 @@ impl Panel {
                             .text_size(if narrow { 15 } else { 17 });
                         ui.row().w_fill().h(32).drag_window();
                         if !narrow {
-                            hint(ui, "本地剪贴板管理 · 记录未开启");
+                            hint(
+                                ui,
+                                if s.recording == Recording::Paused {
+                                    "本地剪贴板管理 · 记录已暂停"
+                                } else {
+                                    "本地剪贴板管理 · 记录未开启"
+                                },
+                            );
                         }
                         self.top_buttons(ui, s);
                     });
@@ -136,8 +168,14 @@ impl Panel {
         }
 
         if !narrow || !short {
-            let note = if narrow {
+            let note = if s.library_blocked() {
+                "请检查本机历史后重试。试用示例不会读写剪贴板。"
+            } else if let Some(note) = s.library_note() {
+                note
+            } else if narrow {
                 "记录可能包含私人信息，可随时暂停或清空。"
+            } else if local {
+                "收藏免于普通清理，仍占用容量。可随时暂停或清空。试用示例不读写剪贴板。"
             } else if cfg!(windows) {
                 "可随时暂停或清空历史。读取时短暂启动采集进程，超时自动暂停。试用示例不读写剪贴板。"
             } else {
@@ -145,7 +183,7 @@ impl Panel {
             };
             ui.text(note)
                 .w_fill()
-                .text_color(MUTED)
+                .text_color(if s.library_blocked() { WARN } else { MUTED })
                 .text_size(13)
                 .line_height(17);
         }
@@ -160,14 +198,20 @@ impl Panel {
                     .items_center()
                     .gap(if narrow { 6 } else { 12 })
                     .children(|ui| {
+                        let action = if s.can_hide() {
+                            "暂不开启"
+                        } else {
+                            "退出"
+                        };
                         let later = ui
-                            .button(if s.can_hide() {
-                                "暂不开启"
+                            .button(if compact_actions && s.can_hide() {
+                                "稍后"
                             } else {
-                                "退出"
+                                action
                             })
+                            .aria_label(action)
                             .outline();
-                        if setup_clicked(later, small, 78, 112) {
+                        if setup_clicked(later, small, if compact_actions { 53 } else { 78 }, 112) {
                             if s.can_hide() {
                                 self.hide(s)
                             } else {
@@ -176,24 +220,75 @@ impl Panel {
                             return;
                         }
                         ui.spacer();
-                        let demo = ui.button("试用示例").outline();
-                        if setup_clicked(demo, small, 86, 112) {
+                        let demo = ui
+                            .button(if compact_actions {
+                                "示例"
+                            } else {
+                                "试用示例"
+                            })
+                            .aria_label("试用示例")
+                            .outline();
+                        if setup_clicked(demo, small, if compact_actions { 53 } else { 86 }, 112) {
                             s.show_demo();
-                            if s.screen == Screen::Demo && s.recording == Recording::Off {
+                            if s.screen == Screen::Demo
+                                && (s.recording == Recording::Off || s.library_blocked())
+                            {
                                 self.first_example_scope = Some(s.scope);
                             }
                             return;
                         }
-                        let consent = ui
-                            .button(if s.mask_reset_required() {
-                                "设置遮盖"
+                        let mask = s.mask_reset_required();
+                        let memory_label = if mask {
+                            "设置遮盖"
+                        } else {
+                            "开启本次记录"
+                        };
+                        let memory = ui
+                            .button(if compact_actions && !mask {
+                                "仅本次"
                             } else {
-                                "开启本次记录"
+                                memory_label
                             })
-                            .primary()
-                            .disabled(!s.has_platform());
-                        if setup_clicked(consent, small, 112, 144) {
-                            s.set_recording(Recording::On)
+                            .aria_label(memory_label)
+                            .tooltip("仅在内存中记录，退出即清空")
+                            .disabled(!s.has_platform() || s.is_saving() || s.library_blocked());
+                        let memory = if local && !mask {
+                            memory.outline()
+                        } else {
+                            memory.primary()
+                        };
+                        if setup_clicked(memory, small, if compact_actions { 78 } else { 112 }, 144)
+                        {
+                            s.set_recording(Recording::On);
+                            return;
+                        }
+                        if local && (!mask || s.library_blocked()) {
+                            let retry = s.library_blocked();
+                            let label = if retry {
+                                "重试本机历史"
+                            } else {
+                                "在本机保留历史"
+                            };
+                            let short_label = if retry {
+                                "重试历史"
+                            } else {
+                                "本机保留"
+                            };
+                            let b = ui
+                                .button(if compact_actions { short_label } else { label })
+                                .aria_label(label)
+                                .primary()
+                                .disabled(
+                                    s.is_saving() || !s.has_platform() || !s.library_available(),
+                                );
+                            if setup_clicked(b, small, if compact_actions { 94 } else { 128 }, 158)
+                            {
+                                if retry {
+                                    s.retry_library();
+                                } else {
+                                    s.enable_library();
+                                }
+                            }
                         }
                     });
             });
@@ -202,7 +297,7 @@ impl Panel {
     pub(super) fn is_first_example(&self, s: &State) -> bool {
         s.screen == Screen::Demo
             && s.demo
-            && s.recording == Recording::Off
+            && (s.recording == Recording::Off || s.library_blocked())
             && self.first_example_scope == Some(s.scope)
     }
 
@@ -352,7 +447,9 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
             8
         })
         .children(|ui| {
-            ui.text(if !s.has_platform() {
+            ui.text(if s.library_blocked() {
+                "本机历史暂不可用"
+            } else if !s.has_platform() {
                 "当前桌面仅可试用示例"
             } else if s.mask_reset_required() {
                 "重新设置遮盖词后可开启记录"
@@ -361,8 +458,12 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
             })
             .text_size(if compact || short { 20 } else { 24 })
             .font_bold();
-            ui.text(if !s.has_platform() {
+            ui.text(if s.library_blocked() {
+                s.library_note().unwrap_or("已暂停记录。可以重试或先试用示例。")
+            } else if !s.has_platform() {
                 "未连接系统剪贴板。可先试用内置示例。"
+            } else if s.library_available() && tall {
+                "在本机查找文字和链接，开启前的内容不会被读取。\n选择本机历史后，下次启动可以继续使用。"
             } else if tall {
                 "在本机查找复制过的文字和链接，无需账号。\n仅保留本次记录，不读取开启前的内容。"
             } else if compact {
@@ -377,10 +478,14 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
             ui.column().fill().children(|ui| {
                 policy_row(
                     ui,
-                    "本机保留",
-                    "内存最多 24 条、共 8 MiB，退出清空",
+                    "仅本次",
+                    "最多 24 条、共 8 MiB，退出清空",
                     compact,
                 );
+                if s.library_available() {
+                    policy_row(ui,"本机历史", if compact { "30 天或 1,000 条，共 64 MiB" }
+                        else { "普通项 30 天或 1,000 条，总计 64 MiB" },compact);
+                }
                 policy_row(ui, "敏感内容", "跳过已标记的内容和已排除的应用", compact);
                 policy_row(
                     ui,
@@ -417,6 +522,7 @@ fn shortcut_hint(ui: &mut Ui<'_>, s: &State, narrow: bool) {
     let (text, color) = if !s.has_platform() {
         ("当前桌面无法注册快捷键", WARN)
     } else if let Some(message) = s.message
+        && Some(message) != s.library_note()
         && (!updated || s.panel_key.is_some())
     {
         (message, if updated { TEAL } else { WARN })

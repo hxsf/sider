@@ -1,5 +1,5 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
-//! Cliploom M0. A single native event loop owns every window and OS registration.
+//! Cliploom. A single native event loop owns every window and OS registration.
 mod brand;
 #[cfg(test)]
 mod offscreen;

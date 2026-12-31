@@ -1,0 +1,308 @@
+//! Synthetic host and clipboard, with the real in-memory storage worker.
+//! Withhold pump() to inspect the interval before the coordinator accepts a
+//! storage reply. These checks do not depend on how quickly SQL finishes.
+use cliploom::{
+    engine::Intent,
+    model::Policy,
+    platform::*,
+    session::{Recording, Screen, Session},
+};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+struct Board {
+    generation: u64,
+    text: &'static str,
+    watching: bool,
+    starts: usize,
+    reads: usize,
+    writes: usize,
+}
+
+#[derive(Clone, Default)]
+struct Device(Arc<Mutex<Board>>);
+
+thread_local! {
+    static STARTED: RefCell<Option<(Device, Sink)>> = const { RefCell::new(None) };
+}
+
+impl Host for Device {
+    fn start(signal: Sink) -> Result<Self, Fault> {
+        let device = Self::default();
+        device.0.lock().unwrap().generation = 1;
+        STARTED.replace(Some((device.clone(), signal)));
+        Ok(device)
+    }
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::new(self.clone())
+    }
+    fn bind(&mut self, _: Binding, _: Option<Key>) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn tray_available(&self) -> bool {
+        true
+    }
+    fn set_capture(&mut self, active: Option<bool>) {
+        let mut board = self.0.lock().unwrap();
+        board.watching = active == Some(true);
+        if board.watching {
+            board.starts += 1;
+        }
+    }
+    fn current_generation(&self) -> Option<u64> {
+        Some(self.0.lock().unwrap().generation)
+    }
+    fn send_available(&self) -> bool {
+        false
+    }
+    fn released(&self) -> bool {
+        true
+    }
+    fn restore(&mut self, _: &Target) -> Result<(), Fault> {
+        panic!("library action attempted focus transfer")
+    }
+    fn focused(&self, _: &Target) -> bool {
+        false
+    }
+    fn focus_permit(&self, _: &Target) -> Permit {
+        Arc::new(|| false)
+    }
+    fn send(&mut self, _: &Target, _: u64, _: &Permit) -> Sent {
+        panic!("library action attempted dispatch")
+    }
+}
+
+impl Clipboard for Device {
+    fn metadata(&self) -> Result<Meta, Fault> {
+        Ok(Meta {
+            generation: self.current_generation().unwrap(),
+            origin: Origin::Verified("Test editor".into()),
+            sensitive: false,
+            own: false,
+            text: true,
+            html: false,
+            complete: true,
+        })
+    }
+    fn read(&self, expected: &Meta, permit: &Permit) -> Result<Payload, Fault> {
+        let mut board = self.0.lock().unwrap();
+        board.reads += 1;
+        if !permit() {
+            return Err(Fault::Expired);
+        }
+        if board.generation != expected.generation {
+            return Err(Fault::Changed);
+        }
+        Ok(Payload::plain(board.text))
+    }
+    fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
+        self.0.lock().unwrap().writes += 1;
+        Written::Rejected(Fault::Denied)
+    }
+}
+
+struct Rig {
+    app: Session<Device>,
+    host: Device,
+    signal: Sink,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let ui = thread::current();
+        let app = Session::start_library_fixture(cpui::Waker::new(move || ui.unpark())).unwrap();
+        let (host, signal) = STARTED.take().unwrap();
+        let mut r = Self { app, host, signal };
+        r.settle();
+        assert!(!r.app.is_saved());
+        assert_eq!(r.app.recording, Recording::Off);
+        r
+    }
+    fn until(&mut self, done: impl Fn(&Session<Device>) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.app.pump();
+            assert!(!self.app.library_blocked(), "storage worker failed");
+            if done(&self.app) {
+                return;
+            }
+            let remaining = end
+                .checked_duration_since(Instant::now())
+                .expect("missing reply");
+            thread::park_timeout(remaining);
+        }
+    }
+    fn settle(&mut self) {
+        self.until(|s| !s.is_saving());
+    }
+    fn watching(&self) -> bool {
+        self.host.0.lock().unwrap().watching
+    }
+    fn ready(&mut self) {
+        self.until(|s| s.is_saved() && !s.is_saving() && s.primed());
+        assert!(self.watching());
+    }
+    fn enable(&mut self) {
+        self.app.enable_library();
+        assert!(self.app.is_saving() && !self.watching());
+        self.ready();
+    }
+    fn change(&self, text: &'static str) {
+        let mut board = self.host.0.lock().unwrap();
+        board.generation += 1;
+        board.text = text;
+        drop(board);
+        (self.signal)(NativeEvent::Changed);
+    }
+    fn publish(&mut self, text: &'static str) {
+        let before = self.app.count();
+        self.change(text);
+        self.until(|s| s.count() == before + 1 && !s.is_saving());
+    }
+}
+
+#[test]
+fn monitoring_waits_for_committed_controls_and_resumes_from_a_fresh_baseline() {
+    let mut r = Rig::new();
+    r.change("before consent");
+    r.enable();
+    r.app.set_recording(Recording::Paused);
+    assert!(r.app.is_saving() && !r.watching());
+    r.settle();
+    r.change("while paused");
+    r.app.set_recording(Recording::On);
+    assert!(r.app.is_saving() && !r.watching());
+    // Older control replies queued ahead of the final resume must not start
+    // an extra observation period.
+    r.app.set_recording(Recording::Paused);
+    r.app.set_recording(Recording::On);
+    r.change("before resume acknowledgement");
+    r.ready();
+    assert_eq!(r.host.0.lock().unwrap().starts, 2);
+    r.app.set_policy(Policy {
+        strict: true,
+        mask: Some("sample".into()),
+        ..Policy::default()
+    });
+    assert!(r.app.is_saving() && !r.watching());
+    r.change("before policy acknowledgement");
+    r.ready();
+    assert_eq!(r.host.0.lock().unwrap().reads, 0);
+    r.publish("new sample");
+    r.app.open(Invocation::default());
+    let entry = r.app.selected_row().unwrap();
+    assert!(entry.protected && entry.data.text == "new •••");
+    assert_eq!(r.app.count(), 1);
+    assert_eq!(r.host.0.lock().unwrap().reads, 1);
+}
+
+#[test]
+fn deletion_freezes_the_exact_event_even_before_the_reply_and_across_reopen() {
+    let mut r = Rig::new();
+    r.enable();
+    r.publish("repeat");
+    r.app.open(Invocation::default());
+    let first = r.app.selected.entry().unwrap();
+    r.publish("repeat");
+    assert_eq!(r.app.new_items(), 1);
+    assert_eq!(r.app.selected.entry(), Some(first));
+    r.app.open(Invocation::default());
+    let key = r.app.selected.ready().unwrap();
+    assert_ne!(key.entry, first);
+    assert_eq!(r.app.repeat_count(key.entry), 2);
+    assert_eq!(r.app.matching(), [key.entry]);
+    r.app.delete_entry(key.entry);
+    assert!(r.app.is_saving());
+    assert!(r.app.selected.entry().is_none());
+    assert!(r.app.row(key.entry).is_none());
+    r.app.dismiss();
+    r.app.open(Invocation::default());
+    assert!(!r.app.matching().contains(&key.entry));
+    assert_ne!(r.app.selected.entry(), Some(key.entry));
+    assert!(r.app.submit(Intent::Copy, key).is_err());
+    r.settle();
+    assert_eq!(r.app.matching(), [first]);
+    assert_eq!(r.app.repeat_count(first), 1);
+    assert_eq!(r.app.history_bytes(), "repeat".len());
+    assert!(r.app.submit(Intent::Copy, key).is_err());
+    assert_eq!(r.host.0.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn group_edits_keep_event_ids_and_unstarred_cleanup_respects_favorites() {
+    let mut r = Rig::new();
+    r.enable();
+    for text in ["ordinary", "star", "first member", "second member"] {
+        r.publish(text);
+    }
+    r.app.open(Invocation::default());
+    let [b, a, star, ordinary] = *r.app.matching() else {
+        panic!("missing observations")
+    };
+    r.app.toggle_favorite(star);
+    assert!(r.app.is_saving());
+    assert_eq!(r.app.saved_count(), 0);
+    r.settle();
+    for id in [a, b] {
+        r.app.set_entry_group(id, Some(" 项目 ".into()));
+        r.settle();
+    }
+    r.app.filter_group(Some("项目".into()));
+    assert!(r.app.favorites_only());
+    assert_eq!(r.app.matching(), [b, a]);
+    r.app.rename_group("项目", "归档");
+    r.settle();
+    assert_eq!(r.app.groups(), ["归档"]);
+    assert_eq!(r.app.current_group(), Some("归档"));
+    assert_eq!(r.app.matching(), [b, a]);
+    r.app.dissolve_group("归档");
+    r.settle();
+    assert!(r.app.groups().is_empty());
+    assert_eq!(r.app.current_group(), None);
+    assert_eq!(r.app.matching(), [b, a, star]);
+    r.app.clear_unstarred();
+    r.ready();
+    assert!(r.app.row(ordinary).is_none());
+    assert_eq!(r.app.saved_count(), 3);
+    assert_eq!(r.app.count(), 3);
+    r.app.set_recording(Recording::Off);
+    r.settle();
+    assert_eq!(r.app.screen, Screen::Start);
+    assert!(!r.app.is_saved() && !r.watching());
+    r.enable();
+    assert_eq!(r.app.count(), 0);
+    assert_eq!(r.app.history_bytes(), 0);
+    assert_eq!(r.app.stats(), (4, 0, 0));
+}
+
+#[test]
+fn a_late_load_preserves_the_screen_chosen_while_opening() {
+    // Initiating a switch from settings is different from navigating into
+    // settings after the request.
+    let mut original = Rig::new();
+    original.app.show_settings();
+    original.enable();
+    assert_eq!(original.app.screen, Screen::Cards);
+    for screen in [Screen::Demo, Screen::Settings] {
+        let mut r = Rig::new();
+        r.app.enable_library();
+        assert!(r.app.is_saving());
+        match screen {
+            Screen::Demo => r.app.show_demo(),
+            Screen::Settings => r.app.show_settings(),
+            _ => unreachable!(),
+        }
+        assert_eq!(r.app.screen, screen);
+        let visible = r.app.matching().to_vec();
+        r.ready();
+        assert_eq!(r.app.screen, screen);
+        assert_eq!(r.app.demo, screen == Screen::Demo);
+        assert_eq!(r.app.matching(), visible);
+        assert_eq!(r.app.stats(), (0, 0, 0));
+    }
+}

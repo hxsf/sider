@@ -350,6 +350,75 @@ fn sample_overflow_is_counted_and_resume_barrier_is_never_dropped() {
 }
 
 #[test]
+fn search_folds_width_and_case_but_only_matches_approved_text_and_sources() {
+    let (w, _) = launch(Board::new(), None);
+    let mut h = History::persistent();
+    let data = Payload {
+        text: "ＡＢＣ　中文 Straße ｶﾞ cafe\u{301}".into(),
+        html: Some("<i>markup</i>".into()),
+    };
+    let first = h
+        .insert(data.clone(), Origin::Verified("ＥＤＩＴＯＲ".into()), false)
+        .unwrap();
+    let second = h
+        .insert(data, Origin::Inferred("笔记".into()), false)
+        .unwrap();
+    h.set_group(first, Some("group".into())).unwrap();
+    let third = h
+        .insert(Payload::plain("样本 ABC 🧪"), Origin::Unknown, false)
+        .unwrap();
+    for (term, expected) in [
+        ("abc 中", vec![second, first]),
+        ("ａＢc", vec![third, second, first]),
+        ("É", vec![second, first]),
+        ("文", vec![second, first]),
+        ("ＳＴＲＡＳＳＥ", vec![second, first]),
+        ("ガ", vec![second, first]),
+        ("editor", vec![first]),
+        ("记", vec![second]),
+        ("markup", vec![]),
+        ("group", vec![]),
+    ] {
+        let token = w.search(term.into(), h.snapshot());
+        assert!(matches!(recv(&w), Message::Results(t, ids) if t == token && ids == expected));
+    }
+}
+
+#[test]
+fn repeated_large_text_restores_and_matches_each_event_in_frozen_order() {
+    use cliploom::model::{Entry, PERSISTENT_LIMIT, now_ms};
+
+    let (w, _) = launch(Board::new(), None);
+    let data = Arc::new(Payload::plain(format!(
+        "{}末尾 ＡＢＣ",
+        "中文 sample 1234 🧪 ".repeat(14_000)
+    )));
+    let count = PERSISTENT_LIMIT as u64;
+    let created_ms = now_ms();
+    let rows = (1..=count)
+        .rev()
+        .map(|id| {
+            Arc::new(Entry {
+                id,
+                data: data.clone(),
+                origin: Origin::Unknown,
+                seen: Instant::now(),
+                protected: false,
+                created_ms,
+                favorite: false,
+                group: None,
+            })
+        })
+        .collect();
+    let h = History::from_parts(count, rows).unwrap();
+    assert_eq!(h.total_bytes(), data.size());
+    let token = w.search("末尾 abc".into(), h.snapshot());
+    assert!(
+        matches!(recv(&w), Message::Results(t, ids) if t == token && ids.iter().copied().eq((1..=count).rev()))
+    );
+}
+
+#[test]
 fn latest_query_wins_and_cancellation_releases_rows() {
     let (w, _) = launch(Board::new(), None);
     let mut h = History::default();

@@ -4,7 +4,7 @@ use super::{Fixture, InputKey, Recording, Screen, Session};
 use cpui::{Bitmap, ClipboardImage};
 use std::path::Path;
 
-fn save(f: &mut Fixture, dir: &Path, name: &str) {
+pub(super) fn save(f: &mut Fixture, dir: &Path, name: &str) {
     f.ctx.input.pointer = None;
     f.frame();
     let image = f.surface.snapshot();

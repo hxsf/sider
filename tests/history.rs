@@ -1,10 +1,269 @@
-//! Four limits the experimental in-memory archive must preserve even while
-//! results from a previously opened panel are still in flight.
+//! History limits, restoration and snapshot isolation.
 use cliploom::{
-    model::{HISTORY_BYTES, HISTORY_LIMIT, History, Policy, Selection},
+    model::{
+        Entry, HISTORY_BYTES, HISTORY_LIMIT, History, PERSISTENT_BYTES, PERSISTENT_LIMIT, Policy,
+        RETENTION_MS, Selection, now_ms,
+    },
     platform::{FORMAT_LIMIT, Fault, Origin, Payload},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
+
+fn row(id: u64, created_ms: u64, favorite: bool) -> Arc<Entry> {
+    Arc::new(Entry {
+        id,
+        data: Arc::new(Payload::plain("sample")),
+        origin: Origin::Verified("Editor".into()),
+        seen: Instant::now(),
+        protected: false,
+        created_ms,
+        favorite,
+        group: None,
+    })
+}
+
+#[test]
+fn content_is_shared_only_across_equal_formats_and_privacy_scopes() {
+    let mut h = History::persistent();
+    let verified = Origin::Verified("Editor".into());
+    let rich = |markup: &str| Payload {
+        text: "sample".into(),
+        html: Some(markup.into()),
+    };
+    let a = h
+        .insert(rich("<b>sample</b>"), verified.clone(), false)
+        .unwrap();
+    let b = h
+        .insert(rich("<b>sample</b>"), verified.clone(), false)
+        .unwrap();
+    let c = h
+        .insert(
+            rich("<b>sample</b>"),
+            Origin::Inferred("Editor".into()),
+            false,
+        )
+        .unwrap();
+    let d = h
+        .insert(rich("<i>sample</i>"), verified.clone(), false)
+        .unwrap();
+    let e = h
+        .insert(Payload::plain("sample"), verified.clone(), false)
+        .unwrap();
+    let f = h.insert(Payload::plain("sample"), verified, true).unwrap();
+    let get = |id| h.get(id).unwrap();
+    assert_eq!(
+        h.snapshot().iter().map(|r| r.id).collect::<Vec<_>>(),
+        [f, e, d, c, b, a]
+    );
+    assert!(Arc::ptr_eq(&get(a).data, &get(b).data));
+    assert!(get(a).same_run(get(b)));
+    assert!(Arc::ptr_eq(&get(b).data, &get(c).data));
+    assert!(!get(b).same_run(get(c)));
+    assert!(!Arc::ptr_eq(&get(a).data, &get(d).data));
+    assert!(!get(a).same_run(get(d)));
+    assert!(!Arc::ptr_eq(&get(e).data, &get(f).data));
+    assert!(!get(e).same_run(get(f)));
+    let rich_bytes = get(a).data.size();
+    let weak = Arc::downgrade(&get(a).data);
+    let bytes = 2 * rich_bytes + 2 * get(e).data.size();
+    assert_eq!(h.total_bytes(), bytes);
+    assert!(h.remove(a));
+    assert!(!h.remove(a));
+    assert_eq!(h.total_bytes(), bytes);
+    assert!(h.get(a).is_none());
+    assert!(h.get(b).is_some());
+    assert!(h.remove(c));
+    assert!(weak.upgrade().is_some());
+    assert!(h.remove(b));
+    assert!(weak.upgrade().is_none());
+    assert_eq!(h.total_bytes(), bytes - rich_bytes);
+}
+
+#[test]
+fn favorites_and_groups_edit_individual_events_and_leave_snapshots_untouched() {
+    let mut transient = History::default();
+    let id = transient
+        .insert(Payload::plain("a"), Origin::Unknown, false)
+        .unwrap();
+    assert!(!transient.is_persistent());
+    assert_eq!(transient.set_favorite(id, true), Err(Fault::Denied));
+    assert_eq!(
+        transient.set_group(id, Some("group".into())),
+        Err(Fault::Denied)
+    );
+    assert!(!transient.prune(u64::MAX));
+
+    let now = now_ms();
+    let mut h = History::from_parts(7, vec![row(5, now, false), row(2, now, false)]).unwrap();
+    let snapshot = h.clone();
+    let group = "组".repeat(64);
+    h.set_group(5, Some(format!(" {group} "))).unwrap();
+    for invalid in [
+        String::new(),
+        "  ".into(),
+        "\n组".into(),
+        "a\0b".into(),
+        "组".repeat(65),
+    ] {
+        assert_eq!(h.set_group(5, Some(invalid)), Err(Fault::Invalid));
+    }
+    assert_eq!(h.get(5).unwrap().group.as_ref(), Some(&group));
+    assert!(h.get(5).unwrap().favorite);
+    assert!(!h.get(2).unwrap().favorite);
+    assert!(!snapshot.get(5).unwrap().favorite);
+    assert!(snapshot.get(5).unwrap().group.is_none());
+    assert!(Arc::ptr_eq(
+        &h.get(2).unwrap().data,
+        &h.get(5).unwrap().data
+    ));
+    h.set_group(5, None).unwrap();
+    assert!(h.get(5).unwrap().group.is_none());
+    assert!(h.get(5).unwrap().favorite);
+    h.set_group(5, Some("组".into())).unwrap();
+    h.set_favorite(5, false).unwrap();
+    assert!(h.get(5).unwrap().group.is_none());
+    h.set_favorite(5, true).unwrap();
+    h.clear_unstarred();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h.total_bytes(), "sample".len());
+    assert!(h.get(5).is_some());
+    assert_eq!(h.set_favorite(2, true), Err(Fault::Expired));
+    assert!(h.remove(5));
+    assert!(h.is_empty());
+    assert_eq!(h.total_bytes(), 0);
+    assert_eq!(snapshot.len(), 2);
+    let mut resumed = History::from_parts(h.newest(), h.snapshot()).unwrap();
+    assert_eq!(
+        resumed.insert(Payload::plain("x"), Origin::Unknown, false),
+        Ok(8)
+    );
+}
+
+#[test]
+fn expiry_and_count_apply_to_unstarred_events_in_observation_order() {
+    let now = now_ms();
+    let old = now - RETENTION_MS;
+    let mut h = History::from_parts(
+        8,
+        vec![row(7, old, false), row(5, now, false), row(1, old, true)],
+    )
+    .unwrap();
+    assert!(h.get(7).is_none());
+    assert!(h.get(1).is_some());
+    h.set_favorite(1, false).unwrap();
+    assert!(h.get(1).is_none());
+    assert!(!h.prune(now + RETENTION_MS - 1));
+    assert!(h.prune(now + RETENTION_MS));
+    assert!(h.is_empty());
+    assert_eq!(h.newest(), 8);
+
+    let last = PERSISTENT_LIMIT as u64 + 2;
+    let rows = (1..=last).rev().map(|id| row(id, now, id == 1)).collect();
+    let mut h = History::from_parts(last, rows).unwrap();
+    assert_eq!(h.len(), PERSISTENT_LIMIT + 1);
+    assert_eq!(h.count_after(1), PERSISTENT_LIMIT);
+    assert!(h.get(1).is_some());
+    assert!(h.get(2).is_none());
+    assert!(h.get(3).is_some());
+    h.insert(Payload::plain("new"), Origin::Unknown, false)
+        .unwrap();
+    assert!(h.get(1).is_some());
+    assert!(h.get(3).is_none());
+    h.set_favorite(1, false).unwrap();
+    assert!(h.get(1).is_none());
+    assert_eq!(h.len(), PERSISTENT_LIMIT);
+}
+
+#[test]
+fn restore_rejects_invalid_rows_instead_of_silently_reordering_or_repairing_them() {
+    let now = now_ms();
+    let mut h = History::from_parts(0, vec![]).unwrap();
+    assert!(h.is_persistent());
+    assert_eq!(h.insert(Payload::plain("x"), Origin::Unknown, false), Ok(1));
+    for invalid in [
+        vec![row(0, now, false)],
+        vec![row(3, now, false)],
+        vec![row(2, now, true), row(2, now, false)],
+        vec![row(1, now, false), row(2, now, false)],
+        vec![row(1, 0, true)],
+        vec![row(1, u64::MAX, false)],
+    ] {
+        assert!(matches!(
+            History::from_parts(2, invalid),
+            Err(Fault::Invalid)
+        ));
+    }
+    let mut unstarred = row(1, now, false);
+    Arc::make_mut(&mut unstarred).group = Some("group".into());
+    assert!(matches!(
+        History::from_parts(1, vec![unstarred]),
+        Err(Fault::Invalid)
+    ));
+    let mut malformed = row(1, now, true);
+    Arc::make_mut(&mut malformed).group = Some("invalid\n".into());
+    assert!(matches!(
+        History::from_parts(1, vec![malformed]),
+        Err(Fault::Invalid)
+    ));
+    let bare = row(1, now, false);
+    let mut cross_scope = row(2, now, true);
+    Arc::make_mut(&mut cross_scope).protected = true;
+    Arc::make_mut(&mut cross_scope).data = bare.data.clone();
+    assert!(matches!(
+        History::from_parts(2, vec![cross_scope, bare]),
+        Err(Fault::Invalid)
+    ));
+    let mut protected = row(1, now, false);
+    let entry = Arc::make_mut(&mut protected);
+    entry.protected = true;
+    Arc::make_mut(&mut entry.data).html = Some("markup".into());
+    assert!(matches!(
+        History::from_parts(1, vec![protected]),
+        Err(Fault::Sensitive)
+    ));
+    let mut full = History::from_parts(u64::MAX, vec![]).unwrap();
+    assert_eq!(
+        full.insert(Payload::plain("x"), Origin::Unknown, false),
+        Err(Fault::TooLarge)
+    );
+    assert!(full.is_empty());
+}
+
+#[test]
+fn capacity_evicts_ordinary_rows_first_and_never_spends_a_serial_on_failure() {
+    let mut h = History::persistent();
+    let ordinary = h
+        .insert(Payload::plain("old"), Origin::Unknown, false)
+        .unwrap();
+    for i in 0..(PERSISTENT_BYTES / (2 * FORMAT_LIMIT)) {
+        let payload = Payload {
+            text: format!("{i:08}{}", "b".repeat(FORMAT_LIMIT - 8)),
+            html: Some("a".repeat(FORMAT_LIMIT)),
+        };
+        let id = h.insert(payload, Origin::Unknown, false).unwrap();
+        h.set_favorite(id, true).unwrap();
+    }
+    assert!(h.get(ordinary).is_none());
+    assert_eq!(h.total_bytes(), PERSISTENT_BYTES);
+    let high = h.newest();
+    assert_eq!(
+        h.insert(Payload::plain("x"), Origin::Unknown, false),
+        Err(Fault::TooLarge)
+    );
+    assert_eq!(h.newest(), high);
+    assert_eq!(h.total_bytes(), PERSISTENT_BYTES);
+    assert!(h.snapshot().iter().all(|e| e.favorite));
+    let mut oversized = h.snapshot();
+    oversized.push(row(ordinary, now_ms(), true));
+    assert!(matches!(
+        History::from_parts(high, oversized),
+        Err(Fault::TooLarge)
+    ));
+    assert!(h.remove(high));
+    assert_eq!(
+        h.insert(Payload::plain("x"), Origin::Unknown, false),
+        Ok(high + 1)
+    );
+}
 
 #[test]
 fn a_frozen_order_never_reuses_an_evicted_or_cleared_id() {

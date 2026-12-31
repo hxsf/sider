@@ -1,10 +1,10 @@
 [package]
 name = "cliploom"
-version = "0.4.0-alpha.1"
+version = "0.5.0-alpha.1"
 edition = "2024"
 rust-version = "1.96"
 publish = false
-description = "Cliploom · native desktop clipboard M0"
+description = "Cliploom · native desktop clipboard with local history"
 
 [lib]
 path = "native/lib.rs"
@@ -19,11 +19,16 @@ exclude = ["vendor/cpui"]
 [dependencies]
 cpui = { path = "vendor/cpui" }
 cpui-icons = "=0.4.3"
+caseless = "0.2"
+unicode-normalization = "0.1"
+zeroize = "1"
+getrandom = "0.4"
+rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security",
-    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO",
     "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory",
     "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops",
@@ -33,7 +38,8 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-security = { version = "0.3.2", default-features = false, features = ["std", "AuthSession"] }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "AuthSession", "SecBase", "SecItem", "SecKeychain"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFData", "CFString", "CFNumber"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std", "NSArray", "NSData", "NSString", "NSNotification", "NSDistributedNotificationCenter",
     "NSObject", "NSRunLoop", "NSThread", "NSDate", "NSDictionary", "NSKeyValueObserving"

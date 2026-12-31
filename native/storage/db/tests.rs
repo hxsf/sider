@@ -1,0 +1,190 @@
+use super::*;
+use crate::storage::random;
+use std::{cell::Cell, fs, path::PathBuf};
+
+const ID: &str = "0123456789abcdef0123456789abcdef";
+const SENTINEL: &str = "cliploom-local-only-9810436";
+fn settings() -> Settings {
+    Settings {
+        recording: Recording::On,
+        panel_key: Some(Key::B),
+        strict: false,
+        excluded: vec!["placeholder.editor".into()],
+        mask: false,
+    }
+}
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let name = u64::from_le_bytes(*random::<8>().unwrap());
+        let path = std::env::temp_dir().join(format!("cliploom-m1-{name:016x}"));
+        fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+    fn file(&self) -> PathBuf {
+        self.0.join("history.db")
+    }
+    fn check_files(&self) {
+        for f in fs::read_dir(&self.0).unwrap() {
+            let data = fs::read(f.unwrap().path()).unwrap();
+            assert!(!data.starts_with(b"SQLite format 3"));
+            for s in [
+                SENTINEL,
+                "placeholder.editor",
+                "example-source-app",
+                "private-test-group",
+            ] {
+                assert!(
+                    !data.windows(s.len()).any(|x| x == s.as_bytes()),
+                    "unexpected clear input"
+                );
+            }
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn append(db: &mut Database, body: &str) -> u64 {
+    let mut next = db.state.clone();
+    let id = next
+        .history
+        .insert(
+            Payload {
+                text: body.into(),
+                html: Some("<b>demo</b>".into()),
+            },
+            Origin::Inferred("example-source-app".into()),
+            false,
+        )
+        .unwrap();
+    db.save(next, || true).unwrap();
+    id
+}
+
+#[test]
+fn saved_library_reopens_with_order_settings_groups_and_shared_data() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let a = append(&mut db, SENTINEL);
+    let b = append(&mut db, SENTINEL);
+    let mut next = db.state.clone();
+    next.settings.recording = Recording::Paused;
+    next.history
+        .set_group(a, Some("private-test-group".into()))
+        .unwrap();
+    db.save(next, || true).unwrap();
+    let n: i64 = db
+        .db
+        .query_row("SELECT count(*) FROM content", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+    db.finish().unwrap();
+    tmp.check_files();
+    let (mut db, abnormal) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!abnormal);
+    assert_eq!(db.state.settings.recording, Recording::Paused);
+    assert_eq!(db.state.settings.panel_key, Some(Key::B));
+    assert_eq!(db.state.settings.excluded.len(), 1);
+    assert_eq!(
+        db.state
+            .history
+            .snapshot()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        [b, a]
+    );
+    let mut next = db.state.clone();
+    next.history.clear_unstarred();
+    db.save(next, || true).unwrap();
+    let row = db.state.history.get(a).unwrap();
+    assert!(row.favorite && row.group.as_deref() == Some("private-test-group"));
+    assert!(row.data.text == SENTINEL && row.data.html.as_deref() == Some("<b>demo</b>"));
+    assert!(db.state.history.get(b).is_none());
+    let mut next = db.state.clone();
+    assert!(next.history.remove(a));
+    db.save(next, || true).unwrap();
+    let n: i64 = db
+        .db
+        .query_row("SELECT count(*) FROM content", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    db.finish().unwrap();
+    let (mut db, _) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(db.state.history.is_empty());
+    assert!(append(&mut db, SENTINEL) > b);
+    db.finish().unwrap();
+    tmp.check_files();
+}
+
+#[test]
+fn interruption_never_restarts_recording_and_wrong_key_does_not_replace_data() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let id = append(&mut db, SENTINEL);
+    drop(db);
+    let before = fs::read(tmp.file()).unwrap();
+    assert!(Database::open(&tmp.file(), &random().unwrap(), ID, false).is_err());
+    assert!(fs::read(tmp.file()).unwrap() == before);
+    let (db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(dirty);
+    assert_eq!(db.state.settings.recording, Recording::Paused);
+    assert!(db.state.history.get(id).is_some());
+    db.finish().unwrap();
+    let (db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty);
+    assert_eq!(db.state.settings.recording, Recording::Paused);
+}
+
+#[test]
+fn cancellation_before_commit_preserves_the_previous_transaction() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let id = append(&mut db, SENTINEL);
+    let mut next = db.state.clone();
+    next.history.clear();
+    let checks = Cell::new(0);
+    let result = db.save(next, || {
+        let i = checks.get();
+        checks.set(i + 1);
+        if i > 0 {
+            tmp.check_files();
+        }
+        i == 0
+    });
+    assert_eq!(result, Err(Error::Cancelled));
+    assert!(db.state.history.get(id).is_some());
+    db.finish().unwrap();
+    let (db, _) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(db.state.history.get(id).is_some());
+    tmp.check_files();
+}
+
+#[test]
+fn large_writes_that_fail_do_not_publish_partial_rows() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let id = append(&mut db, SENTINEL);
+    let pages: i64 = db
+        .db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    db.db.pragma_update(None, "max_page_count", pages).unwrap();
+    let mut next = db.state.clone();
+    next.history
+        .insert(Payload::plain("z".repeat(350_000)), Origin::Unknown, false)
+        .unwrap();
+    assert!(db.save(next, || true).is_err());
+    drop(db);
+    let (db, abnormal) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(abnormal && db.state.history.get(id).is_some());
+    assert_eq!(db.state.history.len(), 1);
+}

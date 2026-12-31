@@ -255,6 +255,27 @@ struct Query {
     text: String,
     rows: Vec<Arc<Entry>>,
 }
+
+fn fold_search(value: &str) -> String {
+    use caseless::Caseless;
+    use unicode_normalization::UnicodeNormalization;
+
+    // In common mixed text, only the ASCII letters in these ranges can
+    // change. A single combining mark, width variant or other script sends
+    // the entire string through normalization so boundaries remain intact.
+    if value.is_ascii()
+        || value.chars().all(|c| {
+            matches!(
+                c,
+                '\0'..='\x7f' | '\u{3400}'..='\u{9fff}' | '\u{1f300}'..='\u{1faff}'
+            )
+        })
+    {
+        return value.to_ascii_lowercase();
+    }
+    value.nfkc().default_case_fold().collect()
+}
+
 pub struct Workers {
     pub events: NativeInbox,
     pub messages: Receiver<Message>,
@@ -379,8 +400,11 @@ impl Workers {
                         let Some(q) = pending.lock().unwrap().take() else {
                             continue;
                         };
-                        let needle = q.text.to_lowercase();
+                        let needle = fold_search(&q.text);
                         let mut ids = Vec::new();
+                        // Cache only a match bit per shared payload for this
+                        // query. Origin is an event property and can differ.
+                        let mut matches = std::collections::HashMap::new();
                         for row in &q.rows {
                             if latest.load(Ordering::Acquire) != q.token {
                                 break;
@@ -389,12 +413,17 @@ impl Workers {
                                 Origin::Inferred(s) | Origin::Verified(s) => s.as_str(),
                                 _ => "",
                             };
-                            if name.to_lowercase().contains(&needle)
-                                || row.data.text.to_lowercase().contains(&needle)
+                            if fold_search(name).contains(&needle)
+                                || *matches
+                                    .entry((row.protected, Arc::as_ptr(&row.data)))
+                                    .or_insert_with(|| {
+                                        fold_search(&row.data.text).contains(&needle)
+                                    })
                             {
                                 ids.push(row.id)
                             }
                         }
+                        drop(matches);
                         if latest.load(Ordering::Acquire) == q.token {
                             let token = q.token;
                             drop(q);

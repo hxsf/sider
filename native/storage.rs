@@ -1,0 +1,559 @@
+//! One storage owner per profile. No clipboard or UI object is accessible to
+//! this worker. Only final, policy-filtered payloads and metadata go in.
+mod db;
+mod keys;
+use crate::{
+    model::{History, Lease, now_ms},
+    platform::{Fault, Key, Origin, Payload},
+    session::Recording,
+};
+use db::Database;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    thread::{self, JoinHandle},
+};
+use zeroize::Zeroizing;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub recording: Recording,
+    pub panel_key: Option<Key>,
+    pub strict: bool,
+    pub excluded: Vec<String>,
+    // Do not store the user's masking literal. On a later launch require
+    // renewed configuration before any capture can resume.
+    pub mask: bool,
+}
+#[derive(Clone)]
+pub(crate) struct State {
+    pub history: History,
+    pub settings: Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Error {
+    Locked,
+    Missing,
+    Invalid,
+    Version,
+    InUse,
+    Io,
+    Unavailable,
+    Cancelled,
+    Refused(Fault),
+    Overloaded,
+}
+impl From<keys::KeyError> for Error {
+    fn from(value: keys::KeyError) -> Self {
+        use keys::KeyError as K;
+        match value {
+            K::Locked => Self::Locked,
+            K::Missing => Self::Missing,
+            K::Invalid | K::Exists => Self::Invalid,
+            K::Unavailable => Self::Unavailable,
+        }
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(_: std::io::Error) -> Self {
+        Self::Io
+    }
+}
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Io
+    }
+}
+impl From<Fault> for Error {
+    fn from(e: Fault) -> Self {
+        Self::Refused(e)
+    }
+}
+impl Error {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Locked => "本机历史尚未解锁。解锁后点重试。",
+            Self::Missing => "找不到本机历史的钥匙。原库已保留，请先恢复原钥匙。",
+            Self::Invalid => "无法核对本机历史，原库已保留。",
+            Self::Version => "资料库版本不兼容，请使用对应版本的 Cliploom。",
+            Self::InUse => "本机历史正在另一个桌面中使用，请先退出另一份应用。",
+            Self::Io => "本机历史读写失败，记录已暂停。请检查剩余空间后重试。",
+            Self::Unavailable => "暂时无法打开本机历史。请检查系统状态后重试。",
+            Self::Cancelled => "操作已取消。",
+            Self::Refused(Fault::TooLarge) => "历史容量已满，请先清理部分收藏。",
+            Self::Refused(_) => "记录已变化，请重新选择。",
+            Self::Overloaded => "待保存内容过多，已暂停记录。请稍后重试。",
+        }
+    }
+}
+
+pub(crate) enum Edit {
+    Capture {
+        data: Payload,
+        origin: Origin,
+        protected: bool,
+        generation: u64,
+        lease: Lease,
+    },
+    Favorite(u64, bool),
+    Group(u64, Option<String>),
+    ChangeGroup(String, Option<String>),
+    Delete(u64),
+    ClearUnstarred,
+    Configure(Settings, bool),
+    Shortcut(Option<Key>),
+    Prune,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Effect {
+    Captured { generation: u64, id: u64 },
+    Changed,
+    Control,
+    Expired,
+}
+impl Edit {
+    fn size(&self) -> usize {
+        match self {
+            Self::Capture { data, .. } => data.size(),
+            _ => 0,
+        }
+    }
+    fn apply(self, state: &mut State) -> Result<Effect, Error> {
+        let h = &mut state.history;
+        h.prune(now_ms());
+        match self {
+            Self::Capture {
+                data,
+                origin,
+                protected,
+                generation,
+                ..
+            } => {
+                if state.settings.recording != Recording::On {
+                    return Err(Error::Cancelled);
+                }
+                let id = h.insert(data, origin, protected)?;
+                return Ok(Effect::Captured { generation, id });
+            }
+            Self::Favorite(id, on) => h.set_favorite(id, on)?,
+            Self::Group(id, name) => h.set_group(id, name)?,
+            Self::ChangeGroup(old, name) => {
+                let mut changed = false;
+                for entry in h
+                    .snapshot()
+                    .iter()
+                    .filter(|v| v.group.as_ref() == Some(&old))
+                {
+                    h.set_group(entry.id, name.clone())?;
+                    changed = true;
+                }
+                if !changed {
+                    return Err(Error::Refused(Fault::Expired));
+                }
+            }
+            Self::Delete(id) => {
+                if !h.remove(id) {
+                    return Err(Error::Refused(Fault::Expired));
+                }
+            }
+            Self::ClearUnstarred => h.clear_unstarred(),
+            Self::Shortcut(key) => {
+                state.settings.panel_key = key;
+                return Ok(Effect::Control);
+            }
+            Self::Configure(settings, clear) => {
+                if clear || settings.recording == Recording::Off {
+                    h.clear()
+                }
+                state.settings = settings;
+                return Ok(Effect::Control);
+            }
+            Self::Prune => return Ok(Effect::Expired),
+        }
+        Ok(Effect::Changed)
+    }
+}
+
+pub(crate) enum Command {
+    Discover,
+    Enable(Settings),
+    Retry,
+    Unlock,
+    Lock,
+    Edit(Edit),
+    Finish,
+}
+pub(crate) enum Response {
+    Inactive,
+    Loaded(State, bool),
+    Committed(History, Effect),
+    Locked,
+    NoChange,
+}
+pub(crate) struct Reply {
+    pub number: u64,
+    pub result: Result<Response, Error>,
+    size: usize,
+}
+struct Job {
+    number: u64,
+    command: Command,
+}
+const MAX_PENDING: usize = 16;
+const IN_FLIGHT: usize = 24 * 1024 * 1024;
+pub(crate) struct Library {
+    sender: Option<SyncSender<Job>>,
+    replies: Receiver<Reply>,
+    join: Option<JoinHandle<()>>,
+    count: usize,
+    bytes: usize,
+    number: u64,
+}
+
+impl Library {
+    pub fn start(dir: Option<PathBuf>, wake: cpui::Waker) -> Result<Self, Error> {
+        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8);
+        let (done, replies) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("clip-library".into())
+            .spawn(move || {
+                let mut worker = Worker::new(dir);
+                while let Ok(Job { number, command }) = rx.recv() {
+                    if matches!(command, Command::Finish) {
+                        worker.finish();
+                        break;
+                    }
+                    let size = if let Command::Edit(ref edit) = command {
+                        edit.size()
+                    } else {
+                        0
+                    };
+                    let result = worker.execute(command);
+                    if let Err(e) = &result
+                        && !matches!(e, Error::Cancelled | Error::Refused(_))
+                    {
+                        worker.database = None;
+                        worker.last_error = Some(*e);
+                    }
+                    if done
+                        .send(Reply {
+                            number,
+                            result,
+                            size,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake.wake();
+                }
+            })?;
+        Ok(Self {
+            sender: Some(tx),
+            replies,
+            join: Some(join),
+            count: 0,
+            bytes: 0,
+            number: 0,
+        })
+    }
+    pub fn submit(&mut self, command: Command) -> Result<u64, Error> {
+        let size = if let Command::Edit(ref e) = command {
+            e.size()
+        } else {
+            0
+        };
+        let control = matches!(
+            command,
+            Command::Edit(Edit::Configure(..)) | Command::Lock | Command::Unlock
+        );
+        if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
+        {
+            return Err(Error::Overloaded);
+        }
+        self.number += 1;
+        self.sender
+            .as_ref()
+            .ok_or(Error::Io)?
+            .try_send(Job {
+                number: self.number,
+                command,
+            })
+            .map_err(|_| Error::Overloaded)?;
+        self.bytes += size;
+        self.count += 1;
+        Ok(self.number)
+    }
+    pub fn receive(&mut self) -> Option<Reply> {
+        let r = match self.replies.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) if self.count > 0 => {
+                self.count = 1;
+                Reply {
+                    number: self.number,
+                    result: Err(Error::Io),
+                    size: self.bytes,
+                }
+            }
+            _ => return None,
+        };
+        self.count -= 1;
+        self.bytes -= r.size;
+        Some(r)
+    }
+    pub fn pending(&self) -> bool {
+        self.count != 0
+    }
+
+    pub fn close(&mut self) {
+        // Explicit exit is distinct from a dropped or interrupted owner.
+        // Drop joins only after CPUI has left the active application loop.
+        if let Some(tx) = self.sender.take() {
+            let _ = tx.try_send(Job {
+                number: 0,
+                command: Command::Finish,
+            });
+        }
+    }
+}
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+struct Worker {
+    directory: Option<PathBuf>,
+    guard: Option<File>,
+    database: Option<Database>,
+    last_error: Option<Error>,
+    suspended: bool,
+}
+impl Worker {
+    fn new(directory: Option<PathBuf>) -> Self {
+        Self {
+            directory,
+            guard: None,
+            database: None,
+            last_error: None,
+            suspended: false,
+        }
+    }
+    fn execute(&mut self, command: Command) -> Result<Response, Error> {
+        match command {
+            Command::Discover | Command::Enable(_) | Command::Retry | Command::Unlock => {
+                self.open(command)
+            }
+            Command::Lock => {
+                self.suspended |= self.database.take().is_some();
+                Ok(Response::Locked)
+            }
+            Command::Finish => unreachable!(),
+            Command::Edit(change) => {
+                let db = self
+                    .database
+                    .as_mut()
+                    .ok_or(self.last_error.unwrap_or(Error::Unavailable))?;
+                let lease = match &change {
+                    Edit::Capture { lease, .. } => Some(lease.clone()),
+                    _ => None,
+                };
+                let permit = || lease.as_ref().is_none_or(Lease::valid);
+                if !permit() {
+                    return Err(Error::Cancelled);
+                }
+                let mut state = db.state().clone();
+                if matches!(change, Edit::Prune) && !state.history.prune(now_ms()) {
+                    return Ok(Response::NoChange);
+                }
+                let effect = change.apply(&mut state)?;
+                db.save(state, permit)?;
+                let history = db.state().history.clone();
+                if db.state().settings.recording == Recording::Off {
+                    self.deactivate()?;
+                }
+                Ok(Response::Committed(history, effect))
+            }
+        }
+    }
+
+    fn open(&mut self, command: Command) -> Result<Response, Error> {
+        let retry = matches!(command, Command::Retry);
+        let unlock = matches!(command, Command::Unlock) && self.suspended;
+        let enable = if let Command::Enable(s) = command {
+            Some(s)
+        } else {
+            None
+        };
+        let mut interrupted = false;
+        if self.database.is_none() {
+            let Some(dir) = self.directory.clone() else {
+                // Synthetic, explicitly constructed offscreen fixtures only.
+                let Some(settings) = enable.clone() else {
+                    return Ok(Response::Inactive);
+                };
+                self.database = Some(Database::create(
+                    None,
+                    &*random::<32>()?,
+                    "fixture",
+                    settings,
+                )?);
+                return self.loaded(false);
+            };
+            let live = dir.join("library");
+            if !live.try_exists()? && enable.is_none() {
+                if self.last_error.is_some() || unlock {
+                    return Err(Error::Missing);
+                }
+                return Ok(Response::Inactive);
+            }
+            if self.guard.is_none() {
+                private_directory(&dir)?;
+                let lock = dir.join("library.lock");
+                if lock.try_exists()? && !fs::symlink_metadata(&lock)?.is_file() {
+                    return Err(Error::Invalid);
+                }
+                let f = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(lock)?;
+                f.try_lock().map_err(|_| Error::InUse)?;
+                self.guard = Some(f);
+            }
+            self.database = Some(if live.try_exists()? {
+                let idfile = live.join("key.id");
+                let file = live.join("history.db");
+                if !fs::symlink_metadata(&live)?.is_dir()
+                    || !fs::symlink_metadata(&file)?.is_file()
+                    || !fs::symlink_metadata(&idfile)?.is_file()
+                    || fs::metadata(&idfile)?.len() != 32
+                {
+                    return Err(Error::Invalid);
+                }
+                let id = fs::read_to_string(idfile)?;
+                let key = if retry {
+                    keys::load_interactive(&live, &id)
+                } else {
+                    keys::load(&live, &id)
+                }?;
+                let (db, dirty) = Database::open(&file, &key, &id, unlock)?;
+                interrupted = dirty;
+                db
+            } else {
+                let settings = enable.clone().ok_or(Error::Missing)?;
+                provision(&dir, &live, settings)?
+            });
+        }
+        self.last_error = None;
+        self.suspended = false;
+        let db = self.database.as_mut().ok_or(Error::Unavailable)?;
+        if db.state().settings.recording == Recording::Off {
+            let Some(settings) = enable else {
+                self.deactivate()?;
+                return Ok(Response::Inactive);
+            };
+            let mut next = db.state().clone();
+            next.settings = settings;
+            db.save(next, || true)?;
+        }
+        if retry && db.state().settings.recording == Recording::On {
+            let mut next = db.state().clone();
+            next.settings.recording = Recording::Paused;
+            db.save(next, || true)?;
+        }
+        self.loaded(interrupted)
+    }
+
+    fn loaded(&self, interrupted: bool) -> Result<Response, Error> {
+        Ok(Response::Loaded(
+            self.database
+                .as_ref()
+                .ok_or(Error::Unavailable)?
+                .state()
+                .clone(),
+            interrupted,
+        ))
+    }
+
+    fn deactivate(&mut self) -> Result<(), Error> {
+        if let Some(db) = self.database.take() {
+            db.finish()?;
+        }
+        self.guard = None;
+        Ok(())
+    }
+
+    fn finish(&mut self) {
+        if let Some(db) = self.database.take()
+            && self.last_error.is_none()
+        {
+            let _ = db.finish();
+        }
+    }
+}
+
+fn private_directory(path: &Path) -> Result<(), Error> {
+    let mut options = fs::DirBuilder::new();
+    options.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        options.mode(0o700);
+    }
+    options.create(path)?;
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
+    let mut data = Zeroizing::new([0; N]);
+    getrandom::fill(data.as_mut()).map_err(|_| Error::Unavailable)?;
+    Ok(data)
+}
+fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<Database, Error> {
+    use std::fmt::Write as _;
+    let mut id = String::with_capacity(32);
+    for b in random::<16>()?.iter() {
+        write!(id, "{b:02x}").unwrap()
+    }
+    let stage = dir.join(format!("new-{id}"));
+    let create = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let mut create = create;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        create.mode(0o700);
+    }
+    create.create(&stage)?;
+    let result = (|| {
+        let key = random()?;
+        let db = Database::create(Some(&stage.join("history.db")), &key, &id, settings)?;
+        db.finish()?;
+        let mut file = File::create_new(stage.join("key.id"))?;
+        file.write_all(id.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        keys::create(&stage, &id, &key)?;
+        if live.try_exists()? {
+            return Err(Error::InUse);
+        }
+        fs::rename(&stage, live)?;
+        Ok(Database::open(&live.join("history.db"), &key, &id, false)?.0)
+    })();
+    if result.is_err() && !live.exists() {
+        // Only our unique, never-published staging directory.
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}

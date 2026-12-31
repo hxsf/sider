@@ -1,0 +1,589 @@
+//! The panel sees committed history only. The storage worker, never a UI
+//! callback, owns the database. No display index crosses this boundary.
+use super::*;
+use crate::storage::{Command, Edit, Effect, Error, Library, Reply, Response, Settings, State};
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Temporary,
+    Opening,
+    Saved,
+    Failed(Error),
+}
+#[derive(Default)]
+pub(super) struct Local {
+    pub(super) worker: Option<Library>,
+    mode: Mode,
+    floor: u64,
+    // Only the last outstanding policy transition may rearm the watcher.
+    control: Option<u64>,
+    enabling: Option<u64>,
+    reload_on_unlock: bool,
+    favorites: bool,
+    group: Option<String>,
+    repeats: HashMap<u64, usize>,
+    capture: Option<u64>,
+    next_expiry: Option<Instant>,
+}
+
+impl<H: Host> Session<H> {
+    pub(super) fn connect_storage(&mut self, root: Option<std::path::PathBuf>, wake: cpui::Waker) {
+        match Library::start(root, wake) {
+            Ok(worker) => {
+                self.local.worker = Some(worker);
+                self.local.mode = Mode::Opening;
+                self.enqueue(Command::Discover, true);
+            }
+            Err(e) => self.fail_library(e),
+        }
+    }
+
+    /// Isolated UI harness with a fresh in-memory database. This entry point
+    /// has no system path or key, and is not used by the shipping launcher.
+    #[doc(hidden)]
+    pub fn start_library_fixture(wake: cpui::Waker) -> std::io::Result<Self> {
+        let mut session = Self::start(wake.clone(), None)?;
+        session.connect_storage(None, wake);
+        Ok(session)
+    }
+    pub fn library_available(&self) -> bool {
+        self.local.worker.is_some()
+    }
+    pub fn library_loading(&self) -> bool {
+        self.local.mode == Mode::Opening
+    }
+    pub(super) fn can_monitor(&self) -> bool {
+        self.local.control.is_none() && !self.storage_busy()
+    }
+    pub fn is_saved(&self) -> bool {
+        self.local.mode == Mode::Saved
+    }
+    pub fn is_saving(&self) -> bool {
+        self.local.worker.as_ref().is_some_and(Library::pending)
+    }
+    pub fn library_blocked(&self) -> bool {
+        matches!(self.local.mode, Mode::Failed(_))
+    }
+    pub fn library_note(&self) -> Option<&'static str> {
+        if self.demo {
+            return None;
+        }
+        match self.local.mode {
+            Mode::Opening => Some(if self.local.enabling.is_some() {
+                "正在启用本机历史…"
+            } else {
+                "正在打开本机历史…"
+            }),
+            Mode::Failed(e) => Some(e.message()),
+            Mode::Saved if self.is_saving() => Some(if self.recording == Recording::Paused {
+                "正在暂停并保存…"
+            } else {
+                "正在保存到本机…"
+            }),
+            Mode::Temporary if self.is_saving() => Some("正在清理本机历史…"),
+            _ => None,
+        }
+    }
+    pub fn history_bytes(&self) -> usize {
+        self.history.total_bytes()
+    }
+    pub fn saved_count(&self) -> usize {
+        self.history
+            .snapshot()
+            .iter()
+            .filter(|e| e.favorite)
+            .count()
+    }
+    pub fn groups(&self) -> Vec<String> {
+        self.history
+            .snapshot()
+            .iter()
+            .filter_map(|e| e.group.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+    pub fn current_group(&self) -> Option<&str> {
+        self.local.group.as_deref()
+    }
+    pub fn favorites_only(&self) -> bool {
+        self.local.favorites
+    }
+    pub fn repeat_count(&self, id: u64) -> usize {
+        self.local.repeats.get(&id).copied().unwrap_or(1)
+    }
+    pub fn release_target(&mut self) {
+        self.cancel_copy_dismissal();
+        self.cancel_field_paste();
+        self.cancel_conflict();
+        self.forget();
+        self.selected.select(self.selected.entry());
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            recording: self.recording,
+            panel_key: self.panel_key,
+            strict: self.policy.strict,
+            excluded: self.policy.excluded.clone(),
+            mask: self.policy.mask.is_some() || self.mask_reset_required,
+        }
+    }
+    pub(super) fn storage_busy(&self) -> bool {
+        self.library_blocked() || self.local.mode == Mode::Opening
+    }
+    pub fn enable_library(&mut self) {
+        if !self.library_available()
+            || self.storage_busy()
+            || self.is_saved()
+            || self.is_saving()
+            || self.quit
+            || self.locked
+            || self.demo
+            || self.busy()
+            || self.mask_reset_required
+            || !self.has_platform()
+        {
+            return;
+        }
+        let mut settings = self.settings();
+        settings.recording = Recording::On;
+        self.retire_feedback();
+        self.invalidate();
+        if self.recording != Recording::Off {
+            self.recording = Recording::Paused;
+        }
+        self.unbind_direct();
+        self.resume_monitor();
+        self.local.enabling = Some(self.scope);
+        self.local.mode = Mode::Opening;
+        self.enqueue(Command::Enable(settings), true);
+        self.wake();
+    }
+    pub fn retry_library(&mut self) {
+        if self.quit || self.locked || self.busy() || self.is_saving() || !self.library_blocked() {
+            return;
+        }
+        if self.local.worker.is_none() {
+            return;
+        }
+        let command = if self.local.enabling.is_some() {
+            let mut settings = self.settings();
+            settings.recording = Recording::On;
+            Command::Enable(settings)
+        } else {
+            Command::Retry
+        };
+        self.local.mode = Mode::Opening;
+        self.enqueue(command, true);
+        self.wake();
+    }
+    fn enqueue(&mut self, cmd: Command, barrier: bool) {
+        let controls = matches!(&cmd, Command::Edit(Edit::Configure(..)));
+        let Some(lib) = self.local.worker.as_mut() else {
+            return;
+        };
+        match lib.submit(cmd) {
+            Ok(number) => {
+                if barrier {
+                    self.local.floor = number;
+                }
+                if controls {
+                    self.local.control = Some(number);
+                }
+            }
+            Err(error) => self.fail_library(error),
+        }
+    }
+    fn fail_library(&mut self, error: Error) {
+        self.local.mode = Mode::Failed(error);
+        self.local.control = None;
+        self.retire_feedback();
+        self.invalidate();
+        if self.recording != Recording::Off {
+            self.recording = Recording::Paused;
+        }
+        self.send_enabled = false;
+        self.unbind_direct();
+        if let Some(host) = self.host.as_mut() {
+            host.set_send_enabled(false)
+        }
+        self.resume_monitor();
+        if self.local.enabling.is_none() {
+            self.history.clear();
+        }
+        if !self.demo {
+            self.reset_view();
+            self.screen = Screen::Start;
+        }
+        self.message = Some(error.message());
+        self.wake();
+    }
+    pub(super) fn persist_shortcut(&mut self) {
+        if self.is_saved() {
+            self.enqueue(Command::Edit(Edit::Shortcut(self.panel_key)), false);
+        }
+    }
+    pub(super) fn persist_controls(&mut self, clear: bool) {
+        if !self.is_saved() {
+            return;
+        }
+        let settings = self.settings();
+        self.enqueue(Command::Edit(Edit::Configure(settings, clear)), clear);
+        if self.recording == Recording::Off && self.is_saved() {
+            self.history = History::default();
+            self.local.mode = Mode::Temporary;
+            self.reset_filter();
+        }
+    }
+    pub(super) fn clear_capture_marker(&mut self) {
+        self.local.capture = None;
+    }
+    pub(super) fn persist_capture(&mut self, generation: u64, snap: Snapshot) {
+        let Ok(lease) = self.monitored_lease() else {
+            return;
+        };
+        self.local.capture = Some(generation);
+        self.enqueue(
+            Command::Edit(Edit::Capture {
+                data: snap.data,
+                origin: snap.origin,
+                protected: snap.protected,
+                generation,
+                lease,
+            }),
+            false,
+        );
+    }
+    pub(super) fn storage_lock(&mut self) {
+        self.local.capture = None;
+        self.local.control = None;
+        self.local.reload_on_unlock = self.is_saved() || self.library_loading();
+        if self.local.reload_on_unlock {
+            self.local.mode = Mode::Opening;
+            self.policy = Policy::default();
+            self.enqueue(Command::Lock, true);
+        }
+        self.reset_filter();
+    }
+    pub(super) fn storage_unlock(&mut self) -> bool {
+        if !std::mem::take(&mut self.local.reload_on_unlock) {
+            return false;
+        }
+        self.local.mode = Mode::Opening;
+        self.enqueue(Command::Unlock, true);
+        true
+    }
+    pub(super) fn close_storage(&mut self) {
+        if !self.library_blocked()
+            && let Some(worker) = self.local.worker.as_mut()
+        {
+            worker.close()
+        }
+    }
+    pub(super) fn receive_storage(&mut self, reply: Reply) {
+        if self.quit || self.locked || reply.number < self.local.floor {
+            return;
+        }
+        match reply.result {
+            Ok(Response::Locked | Response::NoChange) | Err(Error::Cancelled) => (),
+            Err(Error::Refused(f)) => {
+                self.capture_issue = Some(f);
+                self.message = Some(Error::Refused(f).message());
+            }
+            Err(err) => self.fail_library(err),
+            Ok(Response::Inactive) => {
+                self.local.control = None;
+                self.local.mode = Mode::Temporary;
+                self.local.enabling = None;
+                self.recording = Recording::Off;
+                self.wake();
+            }
+            Ok(Response::Loaded(State { history, settings }, interrupted)) => {
+                self.local.control = None;
+                self.retire_feedback();
+                self.invalidate();
+                self.reset_filter();
+                let initial_enable = self.local.enabling.take();
+                self.local.mode = Mode::Saved;
+                self.local.next_expiry = Some(Instant::now() + Duration::from_secs(60));
+                self.history = history;
+                self.policy.strict = settings.strict;
+                self.policy.excluded = settings.excluded;
+                if initial_enable.is_none() {
+                    self.policy.mask = None;
+                }
+                self.mask_reset_required = settings.mask && self.policy.mask.is_none();
+                self.recording = if self.mask_reset_required {
+                    Recording::Paused
+                } else {
+                    settings.recording
+                };
+                self.send_enabled = false;
+                self.unbind_direct();
+                if let Some(host) = self.host.as_mut() {
+                    host.set_send_enabled(false)
+                }
+                let mut conflict = false;
+                if settings.panel_key != self.panel_key
+                    && (settings.panel_key.is_some() || self.tray())
+                    && let Some(h) = self.host.as_mut()
+                {
+                    if h.bind(Binding::Panel, settings.panel_key).is_ok() {
+                        self.panel_key = settings.panel_key;
+                    } else {
+                        conflict = true
+                    }
+                }
+                self.resume_monitor();
+                if self.visible
+                    && !self.demo
+                    && (self.screen == Screen::Start || initial_enable == Some(self.scope))
+                {
+                    self.open(Invocation::default())
+                }
+                self.message = if interrupted {
+                    Some("上次没有正常退出，记录已暂停，请确认后继续")
+                } else if self.mask_reset_required {
+                    Some("请重新设置遮盖词，再继续记录")
+                } else if conflict {
+                    Some("原面板键已被占用，请在设置中重新绑定")
+                } else {
+                    None
+                };
+                self.wake();
+            }
+            Ok(Response::Committed(history, effect)) => {
+                if effect == Effect::Control && self.local.control == Some(reply.number) {
+                    self.local.control = None;
+                    if self.recording == Recording::On {
+                        self.resume_monitor();
+                    }
+                    self.wake();
+                }
+                if !self.is_saved() {
+                    return;
+                }
+                self.history = history;
+                if let Effect::Captured { generation, id } = effect
+                    && self.local.capture == Some(generation)
+                    && self.recording == Recording::On
+                {
+                    self.latest = Some((generation, id));
+                }
+                if let Effect::Changed = effect {
+                    self.refresh_existing();
+                }
+                self.reconcile_history();
+                self.wake();
+            }
+        }
+    }
+
+    pub(super) fn prune_history(&mut self) {
+        if !self.is_saved() || self.locked || self.quit || self.is_saving() {
+            return;
+        }
+        if self.local.next_expiry.is_none_or(|at| Instant::now() >= at) {
+            self.local.next_expiry = Some(Instant::now() + Duration::from_secs(60));
+            self.reconcile_history();
+            self.enqueue(Command::Edit(Edit::Prune), false);
+        }
+    }
+
+    fn active_filter(&self, id: u64) -> bool {
+        self.history.get(id).is_some_and(|e| {
+            (!self.local.favorites || e.favorite)
+                && self
+                    .local
+                    .group
+                    .as_ref()
+                    .is_none_or(|g| e.group.as_ref() == Some(g))
+        })
+    }
+    pub(super) fn reset_filter(&mut self) {
+        self.local.group = None;
+        self.local.favorites = false;
+        self.local.repeats.clear();
+    }
+    pub(super) fn visible_rows(&mut self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        let mut previous: Option<Arc<Entry>> = None;
+        self.local.repeats.clear();
+        for e in self.history.snapshot() {
+            if e.id > self.observed_at_open {
+                continue;
+            }
+            if !self.active_filter(e.id) {
+                previous = None;
+                continue;
+            }
+            if self.is_saved()
+                && !e.favorite
+                && previous
+                    .as_ref()
+                    .is_some_and(|p| !p.favorite && p.same_run(&e))
+            {
+                let first = *ids.last().unwrap();
+                *self.local.repeats.entry(first).or_insert(1) += 1;
+            } else {
+                ids.push(e.id);
+            }
+            previous = Some(e);
+        }
+        ids
+    }
+    pub(super) fn filtered_new_items(&self) -> usize {
+        if !self.local.favorites {
+            return self.history.count_after(self.observed_at_open);
+        }
+        self.history
+            .snapshot()
+            .iter()
+            .take_while(|e| e.id > self.observed_at_open)
+            .filter(|e| self.active_filter(e.id))
+            .count()
+    }
+    fn refresh_existing(&mut self) {
+        if self.demo || !self.visible || self.screen == Screen::Start {
+            return;
+        }
+        let active = self.selected.entry();
+        if self.local.group.is_some()
+            && !self
+                .groups()
+                .iter()
+                .any(|g| Some(g) == self.local.group.as_ref())
+        {
+            self.local.group = None
+        }
+        self.ids = self.visible_rows();
+        if self.query.is_empty() {
+            self.matches = self.ids.clone();
+            self.selected
+                .select(active.filter(|id| self.ids.contains(id)));
+        } else {
+            self.apply_filter();
+        }
+    }
+    pub fn set_favorites_only(&mut self, only: bool) {
+        if !self.can_manage() || !self.is_saved() {
+            return;
+        }
+        self.release_target();
+        self.local.favorites = only;
+        self.local.group = None;
+        self.observed_at_open = self.history.newest();
+        self.selected.select(None);
+        self.screen = Screen::Cards;
+        self.refresh_existing();
+        self.wake();
+    }
+    pub fn filter_group(&mut self, group: Option<String>) {
+        if !self.can_manage() || !self.is_saved() {
+            return;
+        }
+        if group.as_ref().is_some_and(|g| !self.groups().contains(g)) {
+            return;
+        }
+        self.release_target();
+        self.local.favorites = true;
+        self.local.group = group;
+        self.observed_at_open = self.history.newest();
+        self.selected.select(None);
+        self.screen = Screen::Cards;
+        self.refresh_existing();
+        self.wake();
+    }
+    fn can_manage(&self) -> bool {
+        self.visible
+            && !self.demo
+            && !self.locked
+            && !self.quit
+            && !self.busy()
+            && !self.storage_busy()
+    }
+    fn edit_library(&mut self, edit: Edit) {
+        if !self.is_saved() || !self.can_manage() || self.is_saving() {
+            return;
+        }
+        self.release_target();
+        self.message = None;
+        self.enqueue(Command::Edit(edit), false);
+        self.wake();
+    }
+    pub fn toggle_favorite(&mut self, id: u64) {
+        if !self.matches.contains(&id) {
+            return;
+        }
+        if let Some(e) = self.history.get(id) {
+            self.edit_library(Edit::Favorite(id, !e.favorite));
+        }
+    }
+    pub fn set_entry_group(&mut self, id: u64, group: Option<String>) {
+        if self.matches.contains(&id) && self.history.get(id).is_some() {
+            self.edit_library(Edit::Group(id, group));
+        }
+    }
+    pub fn rename_group(&mut self, old: &str, new: &str) {
+        if group_name(new).is_err() || !self.groups().iter().any(|g| g == old) {
+            self.message = Some("请检查分组名称");
+            return;
+        }
+        if self.groups().iter().any(|g| g != old && g == new.trim()) {
+            self.message = Some("已有同名分组，请换个名称");
+            return;
+        }
+        if self.current_group() == Some(old) && self.can_manage() && !self.is_saving() {
+            self.local.group = Some(new.trim().to_owned());
+        }
+        self.edit_library(Edit::ChangeGroup(old.into(), Some(new.into())));
+    }
+    pub fn dissolve_group(&mut self, name: &str) {
+        self.edit_library(Edit::ChangeGroup(name.into(), None));
+    }
+    pub fn delete_entry(&mut self, id: u64) {
+        if !self.can_manage()
+            || self.is_saving()
+            || !self.matches.contains(&id)
+            || self.history.get(id).is_none()
+        {
+            return;
+        }
+        self.release_target();
+        self.selected.select(None);
+        self.ids.retain(|i| *i != id);
+        self.matches.retain(|i| *i != id);
+        if self.latest.is_some_and(|(_, e)| e == id) {
+            self.latest = None
+        }
+        if self.screen == Screen::Preview {
+            self.screen = Screen::Cards;
+        }
+        self.workers.cancel_search();
+        self.filter = None;
+        // Retire the row from this view immediately, including re-open and
+        // callbacks queued before the command. The worker still owns the
+        // last committed state and reports any failure to persist the edit.
+        self.history.remove(id);
+        if self.is_saved() {
+            self.edit_library(Edit::Delete(id))
+        } else {
+            self.refresh_existing();
+            self.wake();
+        }
+    }
+    pub fn clear_unstarred(&mut self) {
+        if !self.can_manage() || self.is_saving() || !self.is_saved() {
+            return;
+        }
+        self.retire_feedback();
+        self.invalidate();
+        self.history.clear_unstarred();
+        self.enqueue(Command::Edit(Edit::ClearUnstarred), true);
+        self.resume_monitor();
+        self.open(Invocation::default());
+    }
+}
