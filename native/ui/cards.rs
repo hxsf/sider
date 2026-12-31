@@ -518,6 +518,10 @@ impl Panel {
             ("纯文本".into(), INK)
         } else if s.target_available() {
             ("纯文本 · 确认后返回原窗口".into(), INK)
+        } else if s.may_fill_empty() {
+            ("仅在剪贴板仍为空时复制".into(), MUTED)
+        } else if s.destination_pending() {
+            ("请重新确认要复制的内容".into(), MUTED)
         } else if !s.anchor_ready() {
             ("等待系统校验 · 可刷新重试".into(), WARN)
         } else {
@@ -786,7 +790,36 @@ impl Panel {
                 .preview()
                 .is_some_and(|p| !p.steps.is_empty() && !p.bypass);
             let request = s.preview().map(|p| (p.request, p.ready()));
-            ui.key((stamp, paste, request), |ui| {
+            let empty = s.may_fill_empty();
+            let pending = s.destination_pending();
+            ui.key((stamp, paste, request, empty, pending), |ui| {
+                if pending {
+                    if ui
+                        .button("重新确认副本")
+                        .outline()
+                        .disabled(!enabled)
+                        .clicked()
+                        && let Some(view) = s.selected.ready()
+                    {
+                        s.review_destination(view);
+                    }
+                    return;
+                }
+                if empty {
+                    if ui
+                        .button("替换剪贴板并复制")
+                        .primary()
+                        .aria_label("替换剪贴板并复制")
+                        .tooltip("仅在剪贴板仍为空时复制，不发送粘贴按键")
+                        .disabled(!enabled)
+                        .clicked()
+                        && let Some(view) = s.selected.ready()
+                        && let Err(e) = s.copy_to_empty(view)
+                    {
+                        s.message = Some(e.message());
+                    }
+                    return;
+                }
                 let copy = ui
                     .button(if processed && w >= 410. {
                         "复制结果"

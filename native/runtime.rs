@@ -28,6 +28,16 @@ impl Clipboard for Counted {
     fn confirms_empty_start(&self, permit: &Permit) -> bool {
         self.board.confirms_empty_start(permit)
     }
+    fn inspect_empty_destination(&self, permit: &Permit) -> bool {
+        self.board.inspect_empty_destination(permit)
+    }
+    fn fill_empty(&self, data: &Payload, permit: &Permit) -> Written {
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        self.stats.writes.fetch_add(1, Ordering::Relaxed);
+        self.board.fill_empty(data, permit)
+    }
     fn metadata(&self) -> Result<Meta, Fault> {
         self.board.metadata()
     }
@@ -58,6 +68,7 @@ pub enum Message {
     ReadDenied(Lease),
     ReadStalled(Lease),
     Metadata(u64, Result<u64, Fault>),
+    EmptyDestination(u64),
     FieldProof(u64, Result<Meta, Fault>),
     Direct(u64, Result<Option<Payload>, Fault>),
     Wrote(u64, Verified),
@@ -245,7 +256,7 @@ pub enum ReadCommand {
 }
 struct IoOrder {
     id: u64,
-    generation: u64,
+    generation: Option<u64>,
     intent: Intent,
     permit: Permit,
     data: Option<Arc<Payload>>,
@@ -380,13 +391,17 @@ impl Workers {
                 .name("clip-write".into())
                 .spawn(move || {
                     for cmd in orders {
-                        let state = execute_io(
-                            &*board,
-                            cmd.generation,
-                            cmd.intent,
-                            cmd.data.as_deref(),
-                            &cmd.permit,
-                        );
+                        let state = match cmd.generation {
+                            Some(g) => {
+                                execute_io(&*board, g, cmd.intent, cmd.data.as_deref(), &cmd.permit)
+                            }
+                            None => execute_empty_copy(
+                                &*board,
+                                cmd.intent,
+                                cmd.data.as_deref(),
+                                &cmd.permit,
+                            ),
+                        };
                         // Record the worker's metadata check even if a lock or
                         // reset detaches its UI receipt. Never read a body back.
                         if matches!(state, Verified::Written(_)) {
@@ -692,11 +707,19 @@ fn read_loop(
         let proof_only = matches!(cmd, ReadCommand::CheckField(..));
         match cmd {
             ReadCommand::Inspect(id, lease) if lease.valid() => {
-                let result = busy.measure(out, active.as_ref(), || {
-                    board.metadata().map(|m| m.generation)
+                let reply = busy.measure(out, active.as_ref(), || {
+                    let permit = lease.permit(Instant::now() + IO_LIMIT);
+                    match board.metadata() {
+                        Err(Fault::Unavailable)
+                            if board.inspect_empty_destination(&permit) && permit() =>
+                        {
+                            Message::EmptyDestination(id)
+                        }
+                        result => Message::Metadata(id, result.map(|m| m.generation)),
+                    }
                 });
                 if lease.valid() {
-                    out.post(Message::Metadata(id, result))
+                    out.post(reply)
                 }
             }
             ReadCommand::CheckField(id, lease) if lease.valid() => {

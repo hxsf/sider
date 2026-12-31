@@ -116,6 +116,16 @@ pub trait Clipboard: Send + Sync + 'static {
     fn confirms_empty_start(&self, _permit: &Permit) -> bool {
         false
     }
+    /// A separate, optional empty-destination operation. It is never inferred
+    /// from a missing sequence, a capture baseline, or an unavailable provider.
+    fn inspect_empty_destination(&self, _permit: &Permit) -> bool {
+        false
+    }
+    /// Only an explicit copy. Recheck emptiness in the same exclusive section
+    /// as publication or reject the operation without changing anything.
+    fn fill_empty(&self, _data: &Payload, _permit: &Permit) -> Written {
+        Written::Rejected(Fault::Unsupported)
+    }
     /// No body access. Safe to call on a worker. Sensitive markers by format only.
     fn metadata(&self) -> Result<Meta, Fault>;
     /// A platform may deny reading while still permitting a deliberate copy.

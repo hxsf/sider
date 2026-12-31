@@ -37,6 +37,12 @@ enum Baseline {
     Versioned,
 }
 
+#[derive(Clone, Copy)]
+enum Destination {
+    Version(u64),
+    Empty,
+}
+
 enum Step {
     AwaitPanelRelease(Arc<Payload>),
     AwaitDirectRelease,
@@ -106,6 +112,8 @@ pub struct Session<H: Host> {
     visible_serial: u64,
     pub scope: u64,
     anchor: Option<u64>,
+    empty_destination: bool,
+    deferred_destination: Option<Destination>,
     target: Option<Target>,
     conflict: Option<Conflict>,
     operation: Option<Operation>,
@@ -180,6 +188,8 @@ impl<H: Host> Session<H> {
             scope: 1,
             visible_serial: 0,
             anchor: None,
+            empty_destination: false,
+            deferred_destination: None,
             target: None,
             conflict: None,
             operation: None,
@@ -403,6 +413,59 @@ impl<H: Host> Session<H> {
             .filter(Lease::valid)
             .ok_or(Fault::Expired)
     }
+    pub fn may_fill_empty(&self) -> bool {
+        self.empty_destination
+            && self.anchor.is_none()
+            && self.visible
+            && !self.locked
+            && !self.demo
+            && !self.quit
+            && self.target.is_none()
+    }
+    pub fn destination_pending(&self) -> bool {
+        self.deferred_destination.is_some()
+    }
+    fn defer_for_draft(&mut self, base: Destination) -> bool {
+        if self.editing_copy()
+            || self.is_draft()
+            || self.preview().is_some_and(|p| !p.steps.is_empty())
+        {
+            self.forget();
+            self.deferred_destination = Some(base);
+            self.message = Some("核对已完成，请重新确认副本");
+            return true;
+        }
+        false
+    }
+    pub fn review_destination(&mut self, view: ViewKey) {
+        if self.selected.ready() != Some(view)
+            || self.busy()
+            || !self.visible
+            || self.locked
+            || self.demo
+            || self.quit
+            || self.editing_copy()
+            || !matches!(self.screen, Screen::Cards | Screen::Preview)
+        {
+            return;
+        }
+        let Some(base) = self.deferred_destination.take() else {
+            return;
+        };
+        self.release_target();
+        match base {
+            Destination::Version(g) => {
+                self.anchor = Some(g);
+                self.empty_destination = false;
+            }
+            Destination::Empty => {
+                self.anchor = None;
+                self.empty_destination = true;
+            }
+        }
+        self.message = Some("请核对内容后再次确认复制");
+        self.wake();
+    }
     pub fn anchor_ready(&self) -> bool {
         self.anchor.is_some()
     }
@@ -474,6 +537,8 @@ impl<H: Host> Session<H> {
         self.workers.cancel_search();
         self.visible_serial = self.serial();
         self.anchor = None;
+        self.empty_destination = false;
+        self.deferred_destination = None;
         self.conflict = None;
         self.target = None;
         self.demo = false;
@@ -873,6 +938,8 @@ impl<H: Host> Session<H> {
         // Supersede *all* older inspections, even when the new gesture can
         // obtain its change token immediately and needs no worker reply.
         self.visible_serial = self.serial();
+        self.empty_destination = false;
+        self.deferred_destination = None;
         self.anchor = self.host.as_ref().and_then(Host::current_generation);
         self.conflict = None;
         self.message = None;
@@ -1083,6 +1150,14 @@ impl<H: Host> Session<H> {
     }
 
     pub fn submit(&mut self, intent: Intent, view: ViewKey) -> Result<(), Fault> {
+        self.submit_selected(intent, view, false)
+    }
+    /// The dedicated empty-clipboard button is the only source of this intent.
+    /// An old Copy or Paste action never becomes a different authorization.
+    pub fn copy_to_empty(&mut self, view: ViewKey) -> Result<(), Fault> {
+        self.submit_selected(Intent::Copy, view, true)
+    }
+    fn submit_selected(&mut self, intent: Intent, view: ViewKey, empty: bool) -> Result<(), Fault> {
         if self.busy() || self.locked || !self.visible || self.editing_copy() {
             return Err(Fault::Busy);
         }
@@ -1096,12 +1171,19 @@ impl<H: Host> Session<H> {
             if self.screen != Screen::ConfirmReplace || !self.can_replace() {
                 return Err(Fault::Denied);
             }
-            self.conflict.as_ref().unwrap().observed.unwrap()
+            self.conflict.as_ref().unwrap().observed
         } else {
             if !matches!(self.screen, Screen::Cards | Screen::Preview) {
                 return Err(Fault::Denied);
             }
-            self.anchor.ok_or(Fault::Unavailable)?
+            if empty {
+                if !self.may_fill_empty() || intent != Intent::Copy {
+                    return Err(Fault::Expired);
+                }
+                None
+            } else {
+                Some(self.anchor.ok_or(Fault::Unavailable)?)
+            }
         };
         let entry = self.row(view.entry).ok_or(Fault::Expired)?;
         let expiry = if self.history.is_persistent() && !entry.favorite {
@@ -1130,13 +1212,11 @@ impl<H: Host> Session<H> {
         if self.workers.events.pending_panel_close() {
             return Err(Fault::Expired);
         }
-        let mut ticket = Ticket::new(
-            self.serial(),
-            intent,
-            self.target.clone(),
-            generation,
-            lease,
-        )?;
+        let mut ticket = match generation {
+            Some(g) => Ticket::new(self.serial(), intent, self.target.clone(), g, lease)?,
+            None if empty && intent == Intent::Copy => Ticket::empty_copy(self.serial(), lease)?,
+            _ => return Err(Fault::Unavailable),
+        };
         if let Some(deadline) = expiry {
             ticket.deadline = ticket.deadline.min(deadline);
         }
@@ -1147,6 +1227,8 @@ impl<H: Host> Session<H> {
             ticket.deadline = ticket.deadline.min(conflict.deadline);
         }
         self.selected.claim(view)?;
+        self.empty_destination = false;
+        self.deferred_destination = None;
         self.cancel_field_paste();
         self.copy_dismissal = (intent == Intent::Copy).then_some(CopyDismissal::Submitted {
             panel: self.visible_serial,
@@ -1345,12 +1427,12 @@ impl<H: Host> Session<H> {
             Ok(true) => {
                 let permit = op.ticket.write_permit(host);
                 if matches!(op.step, Step::AwaitDirectRelease) {
-                    let read = ReadCommand::Direct(
-                        op.ticket.id,
-                        op.ticket.generation,
-                        self.policy.clone(),
-                        permit,
-                    );
+                    let Some(generation) = op.ticket.generation else {
+                        self.resolve(Verified::Failed(Fault::Unavailable));
+                        return;
+                    };
+                    let read =
+                        ReadCommand::Direct(op.ticket.id, generation, self.policy.clone(), permit);
                     match self.workers.read(read) {
                         Ok(()) => self.operation.as_mut().unwrap().step = Step::Read,
                         Err(e) => self.resolve(Verified::Failed(e)),
@@ -1455,11 +1537,38 @@ impl<H: Host> Session<H> {
                 self.capture_issue = Some(Fault::ReadDenied);
                 self.message = Some(Fault::ReadDenied.message());
             }
+            Message::EmptyDestination(seq)
+                if seq == self.visible_serial
+                    && self.visible
+                    && self.anchor.is_none()
+                    && !self.busy()
+                    && !self.locked
+                    && !self.demo =>
+            {
+                if self.defer_for_draft(Destination::Empty) {
+                    return;
+                }
+                // A later proof of emptiness may not arm an earlier selection.
+                self.forget();
+                if self.selected.entry().is_some() {
+                    self.selected.select(None);
+                    if self.screen == Screen::Preview {
+                        self.cards();
+                    }
+                }
+                self.empty_destination = true;
+                if !self.ids.is_empty() {
+                    self.message = Some("剪贴板为空，请选一条记录后确认复制");
+                }
+            }
             Message::Metadata(seq, result)
                 if seq == self.visible_serial && self.visible && self.anchor.is_none() =>
             {
                 match result {
                     Ok(g) => {
+                        if self.defer_for_draft(Destination::Version(g)) {
+                            return;
+                        }
                         // Browsing while a token is unavailable is safe.
                         // Never attach a later generation to an earlier choice.
                         if self.selected.entry().is_some() {
@@ -1469,6 +1578,8 @@ impl<H: Host> Session<H> {
                             }
                             self.message = Some("已核对剪贴板 · 请重新选择记录");
                         }
+                        self.empty_destination = false;
+                        self.deferred_destination = None;
                         self.anchor = Some(g);
                     }
                     // The separate capture result owns the empty panel's status.

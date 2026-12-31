@@ -195,7 +195,7 @@ pub struct Ticket {
     pub id: u64,
     pub intent: Intent,
     pub target: Option<Target>,
-    pub generation: u64,
+    pub generation: Option<u64>,
     pub lease: Lease,
     pub deadline: Instant,
 }
@@ -217,8 +217,21 @@ impl Ticket {
             id,
             intent,
             target: target.filter(|_| intent.sends()),
-            generation,
+            generation: Some(generation),
             lease,
+            deadline: Instant::now() + OP_LIMIT,
+        })
+    }
+    pub(crate) fn empty_copy(id: u64, lease: Lease) -> Result<Self, Fault> {
+        if !lease.valid() {
+            return Err(Fault::Expired);
+        }
+        Ok(Self {
+            id,
+            lease,
+            generation: None,
+            intent: Intent::Copy,
+            target: None,
             deadline: Instant::now() + OP_LIMIT,
         })
     }
@@ -321,7 +334,34 @@ pub fn execute_io(
     } else {
         WriteMode::User
     };
-    match board.write(expected, data, mode, permit) {
+    verify_publication(board, data, board.write(expected, data, mode, permit))
+}
+
+/// This path never replaces a populated clipboard or dispatches a key event.
+pub(crate) fn execute_empty_copy(
+    board: &dyn Clipboard,
+    intent: Intent,
+    data: Option<&Payload>,
+    permit: &Permit,
+) -> Verified {
+    let Some(data) = data else {
+        return Verified::Failed(Fault::Invalid);
+    };
+    if intent != Intent::Copy
+        || data.html.is_some()
+        || data.text.is_empty()
+        || data.text.len() > FORMAT_LIMIT
+        || data.text.contains('\0')
+    {
+        return Verified::Failed(Fault::Invalid);
+    }
+    if !permit() {
+        return Verified::Failed(Fault::Expired);
+    }
+    verify_publication(board, data, board.fill_empty(data, permit))
+}
+fn verify_publication(board: &dyn Clipboard, data: &Payload, result: Written) -> Verified {
+    match result {
         Written::Rejected(e) => Verified::Failed(e),
         Written::Partial => Verified::Partial,
         Written::Unknown => Verified::Unknown,
@@ -392,7 +432,9 @@ pub fn finish(host: &mut impl Host, ticket: Ticket, verified: Verified) -> Recei
         Verified::Unknown => return Receipt::Unknown,
         Verified::Replaced => return Receipt::Replaced,
         Verified::Written(g) => (g, true),
-        Verified::Untouched(g) if ticket.intent == Intent::Direct && ticket.generation == g => {
+        Verified::Untouched(g)
+            if ticket.intent == Intent::Direct && ticket.generation == Some(g) =>
+        {
             (g, false)
         }
         Verified::Untouched(_) => return Receipt::Rejected(Fault::Invalid),

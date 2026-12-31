@@ -48,6 +48,15 @@ impl Lease {
         }
     }
 
+    fn unversioned_and_empty(&self) -> bool {
+        // Only called while this thread owns the clipboard. A delayed or
+        // unsupported format still counts, and enumeration must not fail.
+        let empty = unsafe {
+            SetLastError(0);
+            EnumClipboardFormats(0) == 0 && GetLastError() == 0
+        };
+        empty && sequence().is_none()
+    }
     fn close(self) -> bool {
         std::mem::forget(self);
         unsafe { CloseClipboard() != 0 }
@@ -262,6 +271,68 @@ impl Board {
     }
 }
 
+impl Board {
+    fn publish_checked(
+        &self,
+        expected: Option<u64>,
+        payload: &Payload,
+        permit: &Permit,
+    ) -> Written {
+        let (text, html) = match self.prepare(payload) {
+            Ok(blocks) => blocks,
+            Err(fault) => return Written::Rejected(fault),
+        };
+        let window = self.window as HWND;
+        if !self.enabled.load(Ordering::Acquire) || !focus::is_ours(window) {
+            return Written::Rejected(Fault::Unavailable);
+        }
+        let lease = match Lease::open(window) {
+            Ok(lease) => lease,
+            Err(fault) => return Written::Rejected(fault),
+        };
+        // Comparison and clear are in the same Win32 clipboard critical section,
+        // with a non-null owner and fully prepared movable allocations.
+        if let Some(generation) = expected {
+            if let Err(fault) = self.verify(generation, permit) {
+                return Written::Rejected(fault);
+            }
+        } else {
+            if !lease.unversioned_and_empty() {
+                return Written::Rejected(Fault::Changed);
+            }
+            if !self.authorized(permit) {
+                return Written::Rejected(Fault::Expired);
+            }
+        }
+        if unsafe { EmptyClipboard() } == 0 {
+            return Written::Rejected(Fault::Unavailable);
+        }
+        // The previous owner may have stalled EmptyClipboard. Revocation
+        // now leaves a partial result. It never grants the next format.
+        let allowed = || unsafe { GetClipboardOwner() == window } && self.authorized(permit);
+        if !allowed()
+            || !text.publish(TEXT)
+            || html.is_some_and(|block| !allowed() || !block.publish(self.html))
+        {
+            // EmptyClipboard may already have removed the previous contents.
+            return Written::Partial;
+        }
+        if !lease.close() {
+            return Written::Unknown;
+        }
+        match sequence() {
+            Some(after)
+                if Some(after) != expected
+                    && unsafe { GetClipboardOwner() } == window
+                    && sequence() == Some(after) =>
+            {
+                Written::Complete(after)
+            }
+            _ => Written::Unknown,
+        }
+    }
+}
+
 impl Clipboard for Board {
     fn confirms_empty_start(&self, permit: &Permit) -> bool {
         // Zero alone may mean access was denied. Never enumerate without
@@ -272,13 +343,7 @@ impl Clipboard for Board {
         let Ok(lease) = Lease::open(self.window as HWND) else {
             return false;
         };
-        // SAFETY: this thread holds the clipboard open. The first enumerated
-        // format, including a delayed or unsupported one, rules out emptiness.
-        let empty = unsafe {
-            SetLastError(0);
-            EnumClipboardFormats(0) == 0 && GetLastError() == 0
-        };
-        let proven = empty && sequence().is_none();
+        let proven = lease.unversioned_and_empty();
         // A publication after close belongs to the new watch. A second
         // sequence check outside the lock would discard that first copy.
         lease.close() && proven && self.authorized(permit)
@@ -332,49 +397,16 @@ impl Clipboard for Board {
         _mode: WriteMode,
         permit: &Permit,
     ) -> Written {
-        let (text, html) = match self.prepare(payload) {
-            Ok(blocks) => blocks,
-            Err(fault) => return Written::Rejected(fault),
-        };
-        let window = self.window as HWND;
-        if !self.enabled.load(Ordering::Acquire) || !focus::is_ours(window) {
-            return Written::Rejected(Fault::Unavailable);
+        self.publish_checked(Some(expected), payload, permit)
+    }
+    fn inspect_empty_destination(&self, permit: &Permit) -> bool {
+        self.confirms_empty_start(permit)
+    }
+    fn fill_empty(&self, data: &Payload, permit: &Permit) -> Written {
+        if data.html.is_some() {
+            return Written::Rejected(Fault::Unsupported);
         }
-        let lease = match Lease::open(window) {
-            Ok(lease) => lease,
-            Err(fault) => return Written::Rejected(fault),
-        };
-        // Comparison and clear are in the same Win32 clipboard critical section,
-        // with a non-null owner and fully prepared movable allocations.
-        if let Err(fault) = self.verify(expected, permit) {
-            return Written::Rejected(fault);
-        }
-        if unsafe { EmptyClipboard() } == 0 {
-            return Written::Rejected(Fault::Unavailable);
-        }
-        // The previous owner may have stalled EmptyClipboard. Revocation
-        // now leaves a partial result. It never grants the next format.
-        let allowed = || unsafe { GetClipboardOwner() == window } && self.authorized(permit);
-        if !allowed()
-            || !text.publish(TEXT)
-            || html.is_some_and(|block| !allowed() || !block.publish(self.html))
-        {
-            // EmptyClipboard may already have removed the previous contents.
-            return Written::Partial;
-        }
-        if !lease.close() {
-            return Written::Unknown;
-        }
-        match sequence() {
-            Some(after)
-                if after != expected
-                    && unsafe { GetClipboardOwner() } == window
-                    && sequence() == Some(after) =>
-            {
-                Written::Complete(after)
-            }
-            _ => Written::Unknown,
-        }
+        self.publish_checked(None, data, permit)
     }
 
     fn can_replace(&self) -> bool {

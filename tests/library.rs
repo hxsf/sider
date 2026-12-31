@@ -17,6 +17,8 @@ use std::{
 #[derive(Default)]
 struct Board {
     generation: u64,
+    unversioned: bool,
+    vacant: bool,
     text: &'static str,
     watching: bool,
     starts: usize,
@@ -56,7 +58,8 @@ impl Host for Device {
         }
     }
     fn current_generation(&self) -> Option<u64> {
-        Some(self.0.lock().unwrap().generation)
+        let b = self.0.lock().unwrap();
+        (!b.unversioned).then_some(b.generation)
     }
     fn send_available(&self) -> bool {
         false
@@ -79,9 +82,28 @@ impl Host for Device {
 }
 
 impl Clipboard for Device {
+    fn inspect_empty_destination(&self, permit: &Permit) -> bool {
+        let board = self.0.lock().unwrap();
+        board.vacant && board.unversioned && permit()
+    }
+    fn fill_empty(&self, data: &Payload, permit: &Permit) -> Written {
+        let mut board = self.0.lock().unwrap();
+        if !permit() {
+            return Written::Rejected(Fault::Expired);
+        }
+        if !board.vacant || !board.unversioned {
+            return Written::Rejected(Fault::Changed);
+        }
+        board.vacant = false;
+        board.unversioned = false;
+        board.writes += 1;
+        board.last = Some((data.text.clone(), WriteMode::User));
+        board.generation += 1;
+        Written::Complete(board.generation)
+    }
     fn metadata(&self) -> Result<Meta, Fault> {
         Ok(Meta {
-            generation: self.current_generation().unwrap(),
+            generation: self.current_generation().ok_or(Fault::Unavailable)?,
             origin: Origin::Verified("Test editor".into()),
             sensitive: false,
             own: self.0.lock().unwrap().last.is_some(),
@@ -169,6 +191,8 @@ impl Rig {
     fn change(&self, text: &'static str) {
         let mut board = self.host.0.lock().unwrap();
         board.generation += 1;
+        board.unversioned = false;
+        board.vacant = false;
         board.text = text;
         board.last = None;
         drop(board);
@@ -324,3 +348,110 @@ fn a_late_load_preserves_the_screen_chosen_while_opening() {
 
 #[path = "library/actions.rs"]
 mod actions;
+
+#[test]
+fn a_missing_version_is_not_an_authorization_to_use_an_empty_destination() {
+    let mut r = Rig::new();
+    r.enable();
+    r.publish("old history");
+    r.app.set_recording(Recording::Paused);
+    r.settle();
+    r.host.0.lock().unwrap().unversioned = true;
+    r.app.open(Invocation::default());
+    r.until(|s| s.message == Some(Fault::Unavailable.message()));
+    assert!(!r.app.may_fill_empty() && !r.app.anchor_ready());
+    r.app.select(r.app.matching()[0]);
+    assert!(
+        r.app
+            .copy_to_empty(r.app.selected.ready().unwrap())
+            .is_err()
+    );
+    assert_eq!(r.app.stats(), (1, 0, 0));
+}
+
+#[test]
+fn a_saved_item_can_fill_a_proven_empty_clipboard_only_if_it_is_still_empty() {
+    for changed in [false, true] {
+        let mut r = Rig::new();
+        r.enable();
+        r.publish("restored");
+        r.app.set_recording(Recording::Paused);
+        r.settle();
+        {
+            let mut b = r.host.0.lock().unwrap();
+            b.unversioned = true;
+            b.vacant = true;
+            b.text = "";
+        }
+        r.app.open(Invocation::default());
+        r.until(Session::may_fill_empty);
+        assert!(!r.app.anchor_ready() && r.app.selected.ready().is_none());
+        r.app.select(r.app.matching()[0]);
+        let key = r.app.selected.ready().unwrap();
+        for mode in [Intent::Copy, Intent::Paste, Intent::Replace] {
+            assert!(r.app.submit(mode, key).is_err());
+        }
+        assert_eq!(r.app.stats().1, 0);
+        if changed {
+            r.change("new content");
+        }
+        r.app.copy_to_empty(key).unwrap();
+        r.until(|s| !s.busy());
+        assert!(!r.app.may_fill_empty());
+        assert!(r.app.copy_to_empty(key).is_err());
+        assert_eq!(r.app.sent_count, 0);
+        let board = r.host.0.lock().unwrap();
+        if changed {
+            assert_eq!(r.app.screen, Screen::Conflict);
+            assert_eq!(board.writes, 0);
+            assert_eq!(board.text, "new content");
+        } else {
+            assert_eq!(board.writes, 1);
+            assert_eq!(r.app.verified_writes(), 1);
+            assert_eq!(board.last, Some(("restored".to_owned(), WriteMode::User)));
+        }
+    }
+}
+
+#[test]
+fn an_empty_destination_reply_preserves_an_edit_and_requires_new_confirmation() {
+    for entered in [false, true] {
+        let mut r = Rig::new();
+        r.enable();
+        r.publish("original");
+        r.app.set_recording(Recording::Paused);
+        r.settle();
+        {
+            let mut board = r.host.0.lock().unwrap();
+            board.unversioned = true;
+            board.vacant = true;
+            board.text = "";
+        }
+        r.app.open(Invocation::default());
+        r.app.select(r.app.matching()[0]);
+        r.app.open_preview();
+        assert_eq!(r.app.begin_edit(true).unwrap(), "original");
+        if entered {
+            r.app.accept_edit("a private draft").unwrap();
+        }
+        r.until(Session::destination_pending);
+        if !entered {
+            assert!(r.app.editing_copy());
+            r.app.accept_edit("a private draft").unwrap();
+        }
+        let key = r.app.selected.ready().unwrap();
+        assert_eq!(r.app.output_text(), Some("a private draft"));
+        assert!(r.app.copy_to_empty(key).is_err());
+        r.app.review_destination(key);
+        assert!(r.app.copy_to_empty(key).is_err());
+        assert_eq!(r.app.stats().1, 0);
+        r.app
+            .copy_to_empty(r.app.selected.ready().unwrap())
+            .unwrap();
+        r.until(|s| !s.busy());
+        assert_eq!(
+            r.host.0.lock().unwrap().last,
+            Some(("a private draft".to_string(), WriteMode::User))
+        );
+    }
+}
