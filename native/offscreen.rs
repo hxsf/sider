@@ -19,6 +19,7 @@ use std::{
 struct Contents {
     generation: u64,
     data: Payload,
+    expected_mode: WriteMode,
     own: bool,
     held: bool,
 }
@@ -52,7 +53,9 @@ impl Clipboard for Board {
 
     fn write(&self, generation: u64, data: &Payload, mode: WriteMode, permit: &Permit) -> Written {
         let mut state = self.0.lock().unwrap();
-        assert!(permit() && state.generation == generation && mode == WriteMode::User);
+        assert!(permit() && state.generation == generation);
+        assert_eq!(mode, state.expected_mode);
+        state.expected_mode = WriteMode::User;
         assert!(data.html.is_none());
         state.data = data.clone();
         state.generation += 1;
@@ -74,6 +77,7 @@ impl Host for Desktop {
         let board = Arc::new(Board(Mutex::new(Contents {
             generation: 1,
             data: Payload::plain("synthetic before consent"),
+            expected_mode: WriteMode::User,
             own: false,
             held: false,
         })));
@@ -791,5 +795,7 @@ fn repeated_reopen_and_search_at_history_limit() {
     }
 }
 
+mod actions;
+mod compose;
 mod library;
 mod review;

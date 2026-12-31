@@ -1,7 +1,9 @@
 //! Immediate-mode surface for the active session. Only explicit buttons
 //! cross into the coordinator. A card is a selection, never a paste gesture.
+mod actions;
 mod activation;
 mod cards;
+mod compose;
 mod library;
 mod preferences;
 mod welcome;
@@ -115,6 +117,9 @@ pub struct Panel {
     field: Option<(u64, usize, usize)>,
     first: usize,
     first_example_scope: Option<u64>,
+    actions_scope: Option<u64>,
+    presented_action: Option<cliploom::model::ViewKey>,
+    compose: Option<compose::Compose>,
     prefs: preferences::Draft,
     library: Option<library::Sheet>,
     clearing: library::Clear,
@@ -124,12 +129,18 @@ impl Panel {
     pub fn scope(&self, s: &State) -> u64 {
         let tab = if s.library_loading() && !s.demo {
             255
+        } else if self.composing(s) {
+            // A distinct private scope also clears CPUI's undo and
+            // accessibility state when we return to the same source page.
+            32
         } else if let Some(sheet) = &self.library {
             sheet.tag()
         } else if s.screen == Screen::Settings {
             self.prefs.tab as u64
         } else if self.is_first_example(s) {
             1
+        } else if self.in_actions(s) {
+            2
         } else {
             0
         };
@@ -146,6 +157,11 @@ impl Panel {
         }
     }
     fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if self.compose.is_some() {
+            s.cancel_edit();
+            self.cancel_compose(ui);
+            return;
+        }
         if self.library.take().is_some() {
             self.editing = false;
             ui.clear_focus();
@@ -199,6 +215,9 @@ impl Panel {
                 }
                 ui.text(title).text_size(18).font_semibold();
                 ui.row().w_fill().h(32).drag_window();
+                if s.screen == Screen::Preview && !s.demo && s.preview().is_some() {
+                    self.compose_tools(ui, s);
+                }
                 self.top_buttons(ui, s);
             });
     }
@@ -211,7 +230,9 @@ impl Panel {
     }
     fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let displays = ui.monitors();
-        let setup = s.screen == Screen::Start || self.is_first_example(s);
+        let setup = s.screen == Screen::Start
+            || self.is_first_example(s)
+            || (self.in_actions(s) && ui.window_size().0 >= 900.);
         if !self.screens.is_empty() {
             if displays != self.screens {
                 s.display_changed();
@@ -299,6 +320,13 @@ impl Panel {
         }
         self.focused = focused;
         let screen = s.screen;
+        let editor = self.composing(s);
+        if self.compose.is_some() && !editor {
+            s.cancel_edit();
+            self.cancel_compose(ui);
+            s.wake();
+            return;
+        }
         let sheet = self.library.as_ref().map(library::Sheet::tag);
         if self.library.as_ref().is_some_and(|page| !page.current(s)) {
             self.library = None;
@@ -334,6 +362,13 @@ impl Panel {
             };
             self.last = Some(screen)
         }
+        let actions = self.in_actions(s);
+        if !actions {
+            self.actions_scope = None;
+        }
+        // Read the exact chord before the activation guard removes modified
+        // Enter. A mixed batch must never turn a bypass into a submission.
+        let bypass = !editor && actions && self.bypass_shortcut(ui, s);
         activation::guard(ui);
         let composing = !ui.input().preedit.is_empty();
         let ime = composing || self.preedit;
@@ -342,7 +377,9 @@ impl Panel {
         // shortcut. Open pickers have first claim on Escape.
         if !ime
             && (screen != Screen::Settings || sheet.is_some())
-            && (sheet.is_none() && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
+            && (editor
+                || sheet.is_none()
+                    && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
                 || ui.key_pressed(Key::Escape))
             && ui.take_key(Key::Escape)
         {
@@ -373,6 +410,10 @@ impl Panel {
             .border(1, STROKE)
             .overflow_hidden()
             .children(|ui| {
+                if editor {
+                    ui.key("compose", |ui| self.draw_compose(ui, s, w, ime));
+                    return;
+                }
                 if let Some(tag) = sheet {
                     ui.key(("library", tag), |ui| self.manage_library(ui, s, w));
                     return;
@@ -384,7 +425,10 @@ impl Panel {
                         ui.key("first-example", |ui| self.first_example(ui, s, w))
                     }
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
-                    Screen::Preview => self.preview(ui, s, w),
+                    Screen::Preview if actions => {
+                        ui.key("actions", |ui| self.action_preview(ui, s, w, ime, bypass))
+                    }
+                    Screen::Preview => self.preview(ui, s, w, ime),
                     Screen::Settings => self.settings(ui, s, w),
                     Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
                     Screen::Clear => self.clear_history(ui, s),
@@ -402,6 +446,8 @@ impl Panel {
         if s.screen != screen
             || !s.visible
             || first_example != self.is_first_example(s)
+            || editor != self.composing(s)
+            || actions != self.in_actions(s)
             || sheet != self.library.as_ref().map(library::Sheet::tag)
         {
             ui.request_repaint();

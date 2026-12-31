@@ -1,0 +1,184 @@
+//! Session-local editor for a fresh manual entry or an approved preview.
+//! A private CPUI scope keeps the textarea's undo history out of other pages.
+use super::*;
+use cliploom::{platform::Fault, session::EDIT_LIMIT};
+use zeroize::Zeroize;
+
+#[derive(Default)]
+pub(super) struct Compose {
+    scope: u64,
+    edit: bool,
+    text: String,
+    error: Option<&'static str>,
+}
+
+impl Drop for Compose {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
+}
+
+impl Panel {
+    pub(super) fn composing(&self, s: &State) -> bool {
+        s.visible
+            && !s.quit
+            && s.editing_copy()
+            && self
+                .compose
+                .as_ref()
+                .is_some_and(|draft| draft.scope == s.scope)
+    }
+
+    pub(super) fn begin_compose(&mut self, ui: &mut Ui<'_>, s: &mut State, edit: bool) {
+        if self.compose.is_some() {
+            return;
+        }
+        match s.begin_edit(edit) {
+            Ok(text) => {
+                self.field = None;
+                s.cancel_field_paste();
+                self.presented_action = None;
+                self.editing = false;
+                ui.clear_focus();
+                self.compose = Some(Compose {
+                    scope: s.scope,
+                    edit,
+                    text,
+                    error: None,
+                });
+            }
+            Err(Fault::TooLarge) => s.message = Some("超过 64 KiB，暂不支持编辑副本"),
+            Err(error) => s.message = Some(error.message()),
+        }
+        ui.request_repaint();
+    }
+
+    pub(super) fn cancel_compose(&mut self, ui: &mut Ui<'_>) {
+        self.compose = None;
+        self.editing = false;
+        ui.clear_focus();
+        ui.request_repaint();
+    }
+
+    pub(super) fn draw_compose(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        if !self.composing(s) {
+            self.cancel_compose(ui);
+            return;
+        }
+        let Some(draft) = &mut self.compose else {
+            return;
+        };
+        if ime {
+            // Keep the committed text. A candidate confirmation is not a
+            // textarea newline or a keyboard activation of the footer.
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
+        ui.row()
+            .w_fill()
+            .h(34)
+            .gap(10)
+            .items_center()
+            .children(|ui| {
+                ui.text(if draft.edit {
+                    "编辑副本"
+                } else {
+                    "手动录入"
+                })
+                .text_size(18)
+                .font_semibold();
+                if w >= 540. {
+                    chip(ui, "纯文本", TEAL, PALE);
+                }
+                ui.row().w_fill().h(32).drag_window();
+                let count = draft.text.chars().count();
+                if w >= 540. {
+                    hint(
+                        ui,
+                        format!("{count} 个字符 · {} / {EDIT_LIMIT} 字节", draft.text.len()),
+                    );
+                } else {
+                    hint(ui, format!("{count} 个字符"));
+                }
+            });
+
+        let input = ui
+            .textarea(&mut draft.text)
+            .aria_label("副本文本")
+            .placeholder("输入文字，回车换行")
+            .w_fill()
+            .h_fill()
+            .autofocus()
+            // CPUI limits characters. Leave one overflow character so a
+            // clipped batch can never be accepted as a complete draft.
+            .max_length(EDIT_LIMIT + 1)
+            .response();
+        self.editing = input.focused();
+        if input.changed() {
+            draft.error = None;
+            ui.request_repaint();
+        }
+        if input.focused() && ui.take_isolated_paste() {
+            draft.error = Some("请直接输入文字，此处不读取系统剪贴板");
+        }
+
+        let too_large = draft.text.len() > EDIT_LIMIT;
+        let error = if too_large {
+            Some("超过 64 KiB，请缩短后再预览")
+        } else {
+            draft.error
+        };
+        let note = error.unwrap_or(if draft.edit {
+            "原记录保持不变，预览不会复制或保存"
+        } else {
+            "仅在本次面板中编辑，预览不会复制或保存"
+        });
+        let status = |ui: &mut Ui<'_>| {
+            ui.text(note)
+                .w_fill()
+                .truncate()
+                .text_color(if error.is_some() { WARN } else { MUTED })
+                .text_size(13);
+        };
+        let compact = w < 580.;
+        if compact {
+            status(ui);
+        }
+        let mut cancel = false;
+        let mut preview = false;
+        ui.row()
+            .w_fill()
+            .h(40)
+            .gap(10)
+            .items_center()
+            .children(|ui| {
+                if compact {
+                    ui.spacer();
+                } else {
+                    status(ui);
+                }
+                cancel = ui.button("取消").outline().disabled(ime).clicked();
+                preview = ui
+                    .button("预览副本")
+                    .primary()
+                    .disabled(ime || s.busy() || too_large || draft.text.is_empty())
+                    .clicked();
+            });
+
+        if cancel {
+            s.cancel_edit();
+            self.cancel_compose(ui);
+        } else if preview {
+            match s.accept_edit(&draft.text) {
+                Ok(()) => {
+                    self.actions_scope = None;
+                    self.cancel_compose(ui);
+                }
+                Err(error) => {
+                    draft.error = Some(error.message());
+                    ui.request_repaint();
+                }
+            }
+        }
+    }
+}

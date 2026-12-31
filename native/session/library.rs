@@ -181,7 +181,7 @@ impl<H: Host> Session<H> {
         self.enqueue(command, true);
         self.wake();
     }
-    fn enqueue(&mut self, cmd: Command, barrier: bool) {
+    pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
         let controls = matches!(&cmd, Command::Edit(Edit::Configure(..)));
         let Some(lib) = self.local.worker.as_mut() else {
             return;
@@ -290,6 +290,15 @@ impl<H: Host> Session<H> {
         }
         match reply.result {
             Ok(Response::Locked | Response::NoChange) | Err(Error::Cancelled) => (),
+            Ok(Response::CopyRefused(request, error)) => {
+                if self.preview().is_some_and(|p| p.request == request) && !self.busy() {
+                    self.message = Some(match error {
+                        Error::Cancelled => "这份副本已过期，未保存",
+                        other => other.message(),
+                    });
+                    self.wake();
+                }
+            }
             Err(Error::Refused(f)) => {
                 self.capture_issue = Some(f);
                 self.message = Some(Error::Refused(f).message());
@@ -368,6 +377,9 @@ impl<H: Host> Session<H> {
                     return;
                 }
                 self.history = history;
+                if let Effect::SavedCopy { request } = effect {
+                    self.copy_saved(request);
+                }
                 if let Effect::Captured { generation, id } = effect
                     && self.local.capture == Some(generation)
                     && self.recording == Recording::On

@@ -1,0 +1,190 @@
+//! Drafts never enter the history collection. Event zero is reserved for one
+//! ephemeral editor result, not allocated by the database or clipboard.
+use super::*;
+use crate::storage::{Command, Edit};
+
+pub const EDIT_LIMIT: usize = 64 * 1024;
+#[derive(Default)]
+pub(super) struct Draft {
+    editing: Option<Editor>,
+    item: Option<Arc<Entry>>,
+    parent: Option<u64>,
+    saved: Option<u64>,
+}
+struct Editor {
+    scope: u64,
+    screen: Screen,
+    original: Option<ViewKey>,
+}
+impl<H: Host> Session<H> {
+    pub(super) fn draft_row(&self) -> Option<&Arc<Entry>> {
+        if let Some(parent) = self.draft.parent {
+            self.history.get(parent)?;
+        }
+        self.draft.item.as_ref()
+    }
+    pub(super) fn discard_draft(&mut self) {
+        self.draft = Draft::default();
+        if self.selected.entry() == Some(0) {
+            self.selected.select(None);
+        }
+    }
+    pub fn editing_copy(&self) -> bool {
+        self.draft.editing.as_ref().is_some_and(|e| {
+            self.visible
+                && !self.quit
+                && !self.locked
+                && !self.demo
+                && e.scope == self.scope
+                && e.screen == self.screen
+                && e.original.is_none_or(|key| {
+                    self.selected.ready() == Some(key) && self.row(key.entry).is_some()
+                })
+        })
+    }
+    pub fn begin_edit(&mut self, edit: bool) -> Result<String, Fault> {
+        if self.busy() || self.editing_copy() || self.searching() {
+            return Err(Fault::Busy);
+        }
+        if !self.visible
+            || self.locked
+            || self.quit
+            || self.demo
+            || self.storage_busy()
+            || !matches!(self.screen, Screen::Cards | Screen::Preview)
+            || self.recording == Recording::Off
+            || self.mask_reset_required
+        {
+            return Err(Fault::Denied);
+        }
+        let value = if edit {
+            let text = self.output_text().ok_or(Fault::Expired)?;
+            if text.len() > EDIT_LIMIT {
+                return Err(Fault::TooLarge);
+            }
+            text.to_owned()
+        } else {
+            String::new()
+        };
+        self.release_target();
+        self.message = None;
+        self.draft.editing = Some(Editor {
+            scope: self.scope,
+            screen: self.screen,
+            original: if edit {
+                Some(self.selected.ready().ok_or(Fault::Expired)?)
+            } else {
+                None
+            },
+        });
+        Ok(value)
+    }
+    pub fn cancel_edit(&mut self) {
+        self.draft.editing = None;
+    }
+    pub fn accept_edit(&mut self, text: &str) -> Result<(), Fault> {
+        if !self.editing_copy() || self.busy() || self.mask_reset_required || self.storage_busy() {
+            return Err(Fault::Expired);
+        }
+        if text.len() > EDIT_LIMIT {
+            return Err(Fault::TooLarge);
+        }
+        let data = self.policy.protect(Payload::plain(text))?;
+        let from = self.draft.editing.as_ref().and_then(|e| e.original);
+        let parent = match from.map(|key| key.entry) {
+            Some(0) => self.draft.parent,
+            other => other,
+        };
+        let original = parent
+            .map(|id| self.history.get(id).ok_or(Fault::Expired))
+            .transpose()?;
+        let item = Entry {
+            id: 0,
+            data: Arc::new(data),
+            origin: Origin::Manual,
+            protected: self.policy.mask.is_some() || original.is_some_and(|v| v.protected),
+            seen: Instant::now(),
+            created_ms: original.map_or_else(now_ms, |v| v.created_ms),
+            favorite: original.is_some_and(|v| v.favorite),
+            group: None,
+        };
+        self.discard_preview();
+        self.draft = Draft {
+            editing: None,
+            item: Some(Arc::new(item)),
+            parent,
+            saved: None,
+        };
+        self.selected.select(Some(0));
+        self.screen = Screen::Preview;
+        self.rebuild_preview(false);
+        Ok(())
+    }
+    pub fn is_draft(&self) -> bool {
+        self.selected.entry() == Some(0) && self.draft_row().is_some()
+    }
+
+    pub fn can_save_copy(&self) -> bool {
+        self.screen == Screen::Preview
+            && !self.busy()
+            && !self.editing_copy()
+            && !self.demo
+            && self.is_saved()
+            && !self.is_saving()
+            && self.recording == Recording::On
+            && !self.mask_reset_required
+            && self.primed()
+            && self.preview().is_some_and(|p| {
+                p.ready()
+                    && Some(p.view) == self.selected.ready()
+                    && self.draft.saved != Some(p.request)
+                    && (self.is_draft() || !p.steps.is_empty() && !p.bypass)
+            })
+    }
+    pub fn save_copy(&mut self, view: ViewKey) -> Result<(), Fault> {
+        if !self.can_save_copy() {
+            return Err(Fault::Denied);
+        }
+        let preview = self
+            .preview()
+            .filter(|p| p.view == view)
+            .ok_or(Fault::Expired)?;
+        let request = preview.request;
+        let data = self.output_payload(view)?;
+        let parent = if view.entry == 0 {
+            self.draft.parent
+        } else {
+            Some(view.entry)
+        };
+        let entry = self.row(view.entry).ok_or(Fault::Expired)?;
+        let protected = entry.protected || self.policy.mask.is_some();
+        let expires = (!entry.favorite).then(|| entry.created_ms.saturating_add(RETENTION_MS));
+        let lease = self.monitored_lease()?;
+        self.release_target();
+        self.enqueue(
+            Command::Edit(Edit::SaveCopy {
+                data,
+                source: parent,
+                protected,
+                expires,
+                lease,
+                request,
+            }),
+            false,
+        );
+        if self.library_blocked() {
+            return Err(Fault::Unavailable);
+        }
+        self.message = None;
+        self.wake();
+        Ok(())
+    }
+    pub(super) fn copy_saved(&mut self, request: u64) {
+        if self.preview().is_some_and(|p| p.request == request) {
+            self.draft.saved = Some(request);
+            if !self.busy() {
+                self.message = Some("已另存到历史 · 系统剪贴板未改变");
+            }
+        }
+    }
+}

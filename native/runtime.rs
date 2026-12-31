@@ -426,6 +426,7 @@ impl Workers {
                             }
                             let name = match &row.origin {
                                 Origin::Inferred(s) | Origin::Verified(s) => s.as_str(),
+                                Origin::Manual => "手动录入",
                                 _ => "",
                             };
                             if fold_search(name).contains(&needle)

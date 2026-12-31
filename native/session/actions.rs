@@ -95,6 +95,7 @@ impl<H: Host> Session<H> {
 
     fn can_transform(&self) -> bool {
         self.screen == Screen::Preview
+            && !self.editing_copy()
             && !self.busy()
             && self
                 .preview()
@@ -165,7 +166,7 @@ impl<H: Host> Session<H> {
         }
         self.rebuild_preview(skip)
     }
-    fn rebuild_preview(&mut self, bypass: bool) {
+    pub(super) fn rebuild_preview(&mut self, bypass: bool) {
         let Some(row) = self.selected_row().cloned() else {
             return;
         };

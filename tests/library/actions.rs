@@ -157,3 +157,115 @@ fn derived_outputs_are_filtered_before_they_can_be_reused() {
     assert_eq!(r.app.output_text(), Some("private label"));
     assert_eq!(r.app.stats(), (1, 0, 0));
 }
+
+#[test]
+fn cancelling_or_previewing_an_edit_neither_saves_it_nor_changes_the_clipboard() {
+    let mut r = Rig::previewing(LINK);
+    r.app.apply_step(CleanLink);
+    let key = r.computed();
+    assert_eq!(r.app.begin_edit(true).unwrap(), CLEAN);
+    assert!(r.app.editing_copy());
+    assert!(r.app.submit(Intent::Copy, key).is_err());
+    r.app.cancel_edit();
+    assert_eq!(r.app.output_text(), Some(CLEAN));
+    assert!(!r.app.editing_copy());
+    r.app.begin_edit(true).unwrap();
+    assert_eq!(r.app.accept_edit(""), Err(Fault::Invalid));
+    assert_eq!(
+        r.app
+            .accept_edit(&"a".repeat(cliploom::session::EDIT_LIMIT + 1)),
+        Err(Fault::TooLarge)
+    );
+    r.app.accept_edit("one-time note").unwrap();
+    assert_eq!(r.app.output_text(), Some("one-time note"));
+    assert!(r.app.is_draft() && r.app.can_save_copy());
+    let draft = r.app.selected.ready().unwrap();
+    r.app.cards();
+    assert_eq!(r.app.count(), 1);
+    assert_eq!(r.app.row(key.entry).unwrap().data.text, LINK);
+    assert_eq!(r.app.stats(), (1, 0, 0));
+    assert!(r.app.submit(Intent::Copy, draft).is_err());
+    assert!(r.app.row(draft.entry).is_none());
+    assert!(!r.app.is_draft());
+}
+
+#[test]
+fn explicit_save_creates_one_independent_manual_item_without_changing_the_board() {
+    let mut r = Rig::previewing("original");
+    r.app.begin_edit(true).unwrap();
+    r.app.accept_edit("  another title  ").unwrap();
+    r.app.apply_step(Trim);
+    let view = r.computed();
+    r.app.save_copy(view).unwrap();
+    assert!(r.app.save_copy(view).is_err());
+    r.settle();
+    assert!(!r.app.can_save_copy());
+    assert_eq!(r.app.new_items(), 1);
+    assert_eq!(r.app.count(), 2);
+    assert_eq!(r.app.stats(), (1, 0, 0));
+    r.app.refresh();
+    assert_eq!(r.app.matching().len(), 2);
+    let saved = r.app.row(r.app.matching()[0]).unwrap();
+    assert_eq!(saved.data.text, "another title");
+    assert_eq!(saved.origin, Origin::Manual);
+    assert_ne!(saved.id, view.entry);
+    assert_eq!(
+        r.app.row(r.app.matching()[1]).unwrap().data.text,
+        "original"
+    );
+}
+
+#[test]
+fn manual_input_starts_with_no_selection_and_only_an_explicit_copy_writes() {
+    let mut r = Rig::new();
+    r.enable();
+    assert_eq!(r.app.count(), 0);
+    assert!(r.app.begin_edit(false).unwrap().is_empty());
+    r.app.accept_edit("新的记录").unwrap();
+    let view = r.computed();
+    assert_eq!(r.app.stats(), (0, 0, 0));
+    r.app.submit(Intent::Copy, view).unwrap();
+    r.accepted();
+    assert_eq!(
+        r.host.0.lock().unwrap().last,
+        Some(("新的记录".into(), WriteMode::User))
+    );
+    assert_eq!(r.app.count(), 0);
+    assert!(r.app.row(view.entry).is_none());
+}
+
+#[test]
+fn a_stale_editor_cannot_move_between_sessions_or_save_a_temporary_card() {
+    let mut r = Rig::new();
+    r.app.set_recording(Recording::On);
+    r.until(Session::primed);
+    r.publish("temporary");
+    r.app.open(Invocation::default());
+    r.app.begin_edit(true).unwrap();
+    r.app.accept_edit("ephemeral").unwrap();
+    let key = r.computed();
+    assert!(!r.app.can_save_copy());
+    assert!(r.app.save_copy(key).is_err());
+    r.app.begin_edit(true).unwrap();
+    r.app.dismiss();
+    r.app.open(Invocation::default());
+    assert!(r.app.accept_edit("stale").is_err());
+    assert!(r.app.row(key.entry).is_none());
+    assert!(r.app.submit(Intent::Copy, key).is_err());
+    assert_eq!(r.app.stats(), (1, 0, 0));
+}
+
+#[test]
+fn a_late_save_settles_history_without_leaving_progress_on_another_screen() {
+    let mut r = Rig::previewing(LINK);
+    r.app.apply_step(CleanLink);
+    let view = r.computed();
+    r.app.save_copy(view).unwrap();
+    assert!(r.app.is_saving());
+    r.app.cards();
+    r.settle();
+    assert_eq!(r.app.count(), 2);
+    assert_eq!(r.app.new_items(), 1);
+    assert!(r.app.library_note().is_none() && r.app.message.is_none());
+    assert_eq!(r.app.stats(), (1, 0, 0));
+}

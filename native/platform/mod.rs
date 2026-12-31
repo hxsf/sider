@@ -68,6 +68,8 @@ pub enum Fault {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Origin {
+    /// Deliberate local save. Never platform-supplied source evidence.
+    Manual,
     Verified(String),
     Inferred(String),
     Unknown,

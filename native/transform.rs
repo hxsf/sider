@@ -2,6 +2,7 @@
 //! manual instructions. There are no platform, storage or dispatch handles.
 pub mod json;
 pub mod links;
+mod markdown;
 mod text;
 
 use crate::{
@@ -17,6 +18,7 @@ pub enum Action {
     CleanLink,
     PrettyJson,
     CompactJson,
+    Markdown,
     Trim,
     TrimLines,
     RemoveEmpty,
@@ -31,6 +33,7 @@ impl Action {
             Self::CleanLink => "清理跟踪参数",
             Self::PrettyJson => "JSON 排版",
             Self::CompactJson => "压缩 JSON",
+            Self::Markdown => "HTML 转 Markdown",
             Self::Trim => "修剪首尾",
             Self::TrimLines => "逐行修剪",
             Self::RemoveEmpty => "删除空行",
@@ -141,6 +144,14 @@ impl Work {
                         continue;
                     }
                 },
+                Action::Markdown => {
+                    preview.notice = Some("保留常用排版和链接文字，忽略样式及链接地址".into());
+                    last.html
+                        .as_deref()
+                        .ok_or("没有可用的 HTML，请使用纯文本")
+                        .and_then(markdown::convert)
+                        .map_err(str::to_owned)
+                }
                 Action::PrettyJson | Action::CompactJson => {
                     json::format(&last.text, step.action == Action::PrettyJson)
                         .map_err(|e| e.message())

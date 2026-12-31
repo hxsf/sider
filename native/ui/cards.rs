@@ -206,6 +206,9 @@ impl Panel {
                         self.first = 0
                     }
                 }
+                if w >= 900. {
+                    self.new_note(ui, s, w);
+                }
                 ui.row().w_fill().h(32).drag_window();
                 if !s.demo {
                     if s.library_blocked() {
@@ -261,7 +264,7 @@ impl Panel {
             ui.clear_focus();
             ui.request_repaint();
         }
-        if original != s.screen || !s.visible || self.library.is_some() {
+        if original != s.screen || !s.visible || self.library.is_some() || s.editing_copy() {
             return;
         }
         let margin = if ui.window_size().1 < 352. {
@@ -345,6 +348,7 @@ impl Panel {
         // On small panels reserve a separate line for navigation and receipts.
         // A one-column panel must still let a pointer reach older cards.
         let stacked = count > 0 && w <= 745.;
+        let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
         if stacked {
             ui.row()
                 .w_fill()
@@ -352,15 +356,17 @@ impl Panel {
                 .gap(6)
                 .items_center()
                 .children(|ui| {
-                    Self::navigation(ui, s, w, status, count);
+                    self.navigation(ui, s, w, status, count);
                     self.entry_actions(ui, s, w);
+                    if self.library.is_none() {
+                        keyboard &= self.action_entry(ui, s, w);
+                    }
                 });
         }
-        if self.library.is_some() {
+        if self.library.is_some() || s.screen != original {
             return;
         }
         let enabled = s.selected.ready().is_some() && !s.busy();
-        let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
         ui.row()
             .w_fill()
             .h(40)
@@ -370,12 +376,18 @@ impl Panel {
                 if stacked {
                     ui.spacer()
                 } else {
-                    Self::navigation(ui, s, w, status, count);
+                    self.navigation(ui, s, w, status, count);
                     if count > 0 {
                         self.entry_actions(ui, s, w);
                     }
                 }
                 if count > 0 && self.library.is_none() {
+                    if !stacked {
+                        keyboard &= self.action_entry(ui, s, w);
+                        if s.screen != original {
+                            return;
+                        }
+                    }
                     let preview = ui
                         .button(if w >= 900. { "预览  Space" } else { "预览" })
                         .icon(I::Eye)
@@ -384,12 +396,13 @@ impl Panel {
                         .response();
                     keyboard &= !preview.focused();
                     if preview.clicked() {
-                        s.screen = Screen::Preview
+                        s.open_preview();
+                        return;
                     }
                     self.actions(ui, s, enabled, w)
                 }
             });
-        if original != s.screen || !s.visible || self.library.is_some() {
+        if original != s.screen || !s.visible || self.library.is_some() || s.editing_copy() {
             return;
         }
         if keyboard {
@@ -398,7 +411,9 @@ impl Panel {
             } else if ui.key_pressed(Key::Right) {
                 s.move_selection(1)
             } else if ui.key_pressed(Key::Space) && enabled {
-                s.screen = Screen::Preview
+                s.open_preview()
+            } else if enabled && Self::actions_shortcut(ui) {
+                self.open_actions(ui, s, None);
             } else if ui.key_pressed(Key::Enter)
                 && enabled
                 && s.target_available()
@@ -409,7 +424,14 @@ impl Panel {
         }
     }
 
-    fn navigation(ui: &mut Ui<'_>, s: &mut State, w: f32, status: Option<usize>, count: usize) {
+    fn navigation(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        w: f32,
+        status: Option<usize>,
+        count: usize,
+    ) {
         if count > 1 || (count == 1 && w > 745.) {
             if ui
                 .button("上一条")
@@ -492,6 +514,8 @@ impl Panel {
                 .into(),
                 MUTED,
             )
+        } else if s.target_available() && (746.0..1100.0).contains(&w) {
+            ("纯文本".into(), INK)
         } else if s.target_available() {
             ("纯文本 · 确认后返回原窗口".into(), INK)
         } else if !s.anchor_ready() {
@@ -515,6 +539,89 @@ impl Panel {
             .truncate()
             .text_size(13)
             .text_color(color);
+        if w < 900. {
+            self.new_note(ui, s, w);
+        }
+    }
+
+    fn new_note(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        if s.demo || s.library_blocked() || s.recording == Recording::Off {
+            return;
+        }
+        let input = ui
+            .button("手动录入")
+            .aria_label("手动录入")
+            .small()
+            .ghost()
+            .icon(I::FilePlus)
+            .tooltip(if s.mask_reset_required() {
+                "请先重新设置遮盖词"
+            } else {
+                "手动录入一段文字"
+            })
+            .disabled(s.busy() || s.searching() || s.mask_reset_required());
+        if (if w >= 1100. || s.matching().is_empty() {
+            input
+        } else {
+            input.icon_only()
+        })
+        .clicked()
+        {
+            self.begin_compose(ui, s, false)
+        }
+    }
+
+    pub(super) fn compose_tools(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let Some(p) = s.preview() else { return };
+        let enabled = p.ready()
+            && !s.busy()
+            && Some(p.view) == s.selected.ready()
+            && !s.mask_reset_required();
+        let long = p
+            .result
+            .as_ref()
+            .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
+        let save = s.is_saved() && (s.is_draft() || !p.steps.is_empty() && !p.bypass);
+        let key = p.view;
+        let stamp = (key.session, key.revision, p.request);
+        let narrow = ui.window_size().0 < 680.;
+        ui.key(("draft-tools", stamp), |ui| {
+            let b = ui
+                .button("编辑副本")
+                .aria_label("编辑副本")
+                .icon(I::Edit)
+                .small()
+                .outline()
+                .tooltip(if long {
+                    "超过 64 KiB，暂不支持编辑副本"
+                } else {
+                    "编辑一份临时副本"
+                })
+                .disabled(!enabled || long);
+            if (if narrow { b.icon_only() } else { b }).clicked() {
+                self.begin_compose(ui, s, true);
+                return;
+            }
+            if save {
+                let b = ui
+                    .button("另存到历史")
+                    .aria_label("另存到历史")
+                    .icon(I::Save)
+                    .small()
+                    .outline()
+                    .tooltip(if s.recording == Recording::Paused {
+                        "记录已暂停"
+                    } else {
+                        "新增一条手动记录，不改剪贴板"
+                    })
+                    .disabled(!s.can_save_copy());
+                if (if narrow { b.icon_only() } else { b }).clicked()
+                    && let Err(e) = s.save_copy(key)
+                {
+                    s.message = Some(e.message());
+                }
+            }
+        });
     }
 
     fn field_intent(&mut self, ui: &mut Ui<'_>, s: &mut State, input: &cpui::Response, ime: bool) {
@@ -675,14 +782,24 @@ impl Panel {
             // to another selection or a newly available permission.
             let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
             let paste = s.target_available();
-            ui.key((stamp, paste), |ui| {
+            let processed = s
+                .preview()
+                .is_some_and(|p| !p.steps.is_empty() && !p.bypass);
+            let request = s.preview().map(|p| (p.request, p.ready()));
+            ui.key((stamp, paste, request), |ui| {
                 let copy = ui
-                    .button(if w < 630. {
+                    .button(if processed && w >= 410. {
+                        "复制结果"
+                    } else if w < 630. || (paste && w < 850.) {
                         "复制"
                     } else {
                         "复制纯文本"
                     })
-                    .aria_label("复制纯文本")
+                    .aria_label(if processed {
+                        "复制结果"
+                    } else {
+                        "复制纯文本"
+                    })
                     .tooltip(if s.can_hide() {
                         "复制纯文本并收起面板，不发送粘贴按键"
                     } else {
@@ -705,18 +822,29 @@ impl Panel {
                         4
                     } else if w < 500. {
                         7
-                    } else if w > 860. {
-                        20
-                    } else {
+                    } else if w >= 1100. {
+                        16
+                    } else if w >= 900. {
                         10
+                    } else {
+                        7
                     };
                     let target = display_name(app, max);
-                    let label = if w >= 780. {
-                        format!("粘贴到 {target}  Enter")
+                    let verb = if processed && w >= 640. {
+                        "粘贴结果到"
                     } else {
-                        format!("粘贴到 {target}")
+                        "粘贴到"
                     };
-                    let action = format!("以纯文本粘贴到 {}", display_name(app, 80));
+                    let label = if w >= 850. {
+                        format!("{verb} {target}  Enter")
+                    } else {
+                        format!("{verb} {target}")
+                    };
+                    let action = if processed {
+                        format!("将处理结果粘贴到 {}", display_name(app, 80))
+                    } else {
+                        format!("以纯文本粘贴到 {}", display_name(app, 80))
+                    };
                     let paste = ui
                         .button(label)
                         .primary()
@@ -737,7 +865,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn preview(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+    pub(super) fn preview(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         let Some(row) = s.selected_row().cloned() else {
             s.cards();
             return;
@@ -745,6 +873,7 @@ impl Panel {
         let plain = &row.data.text;
         let (kind, _, label, _) = classify(prefix(plain, 512));
         let title = match (s.demo, kind) {
+            _ if s.is_draft() => "临时副本",
             (true, _) => "示例预览",
             (_, Kind::Link) => "链接预览",
             (_, Kind::Json | Kind::Command) => "代码预览",
@@ -752,10 +881,12 @@ impl Panel {
             _ => "纯文本预览",
         };
         self.title(ui, s, title);
-        if s.screen != Screen::Preview {
+        if s.screen != Screen::Preview || !s.visible || s.editing_copy() {
             return;
         }
         let target = s.target_name().filter(|_| s.target_available());
+        let mut enter_actions = !ime && !s.busy() && Self::actions_shortcut(ui);
+        let mut quick = None;
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             chip(ui, label, TEAL, PALE);
             ui.text(format!(
@@ -773,7 +904,31 @@ impl Panel {
             } else if w > 540. && !s.demo {
                 hint(ui, "仅复制");
             }
+            if let Some(step) = Self::suggestion(plain)
+                && ui
+                    .button(step.title())
+                    .small()
+                    .outline()
+                    .disabled(s.busy())
+                    .clicked()
+            {
+                quick = Some(step);
+                enter_actions = true;
+            }
+            if ui
+                .button("动作")
+                .small()
+                .outline()
+                .disabled(s.busy())
+                .clicked()
+            {
+                enter_actions = true;
+            }
         });
+        if enter_actions {
+            self.open_actions(ui, s, quick);
+            return;
+        }
         let end = plain.floor_char_boundary(16384.min(plain.len()));
         if end < plain.len() {
             ui.text(format!(
@@ -804,14 +959,39 @@ impl Panel {
             m
         } else if s.demo {
             "示例内容 · 不写入系统"
+        } else if s.is_draft() {
+            "临时副本 · 返回时丢弃"
         } else if row.protected {
             "已应用保护 · 仅纯文本"
         } else {
             "仅纯文本"
         };
+        self.preview_footer(ui, s, w, ime, msg);
+    }
+
+    pub(super) fn preview_footer(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        w: f32,
+        ime: bool,
+        msg: &str,
+    ) {
+        let enabled = !s.busy()
+            && s.preview()
+                .is_some_and(|p| p.ready() && s.selected.ready() == Some(p.view));
         let stacked = w < 640.;
+        let msg = if s.demo || s.busy() {
+            msg
+        } else {
+            s.library_note().unwrap_or(msg)
+        };
         if stacked {
-            hint(ui, msg);
+            ui.text(msg)
+                .text_size(13)
+                .text_color(MUTED)
+                .w_fill()
+                .truncate();
         }
         ui.row()
             .w_fill()
@@ -834,18 +1014,22 @@ impl Panel {
                     .outline()
                     .clicked()
                 {
-                    self.escape(ui, s)
+                    self.escape(ui, s);
+                    return;
                 }
-                self.actions(ui, s, !s.busy(), w);
+                self.actions(ui, s, enabled, w);
             });
-        if s.screen == Screen::Preview
-            && !s.busy()
-            && ui.window_focused()
-            && ui.input().preedit.is_empty()
-        {
+        if s.screen == Screen::Preview && !s.busy() && ui.window_focused() && !ime {
             if ui.key_pressed(Key::Space) {
                 s.cards()
-            } else if ui.key_pressed(Key::Enter) && s.target_available() && s.anchor_ready() {
+            } else if enabled
+                && ui.key_pressed(Key::Enter)
+                // A worker reply can arrive between collecting input and
+                // drawing this frame. Require the previous visible result.
+                && (!self.in_actions(s) || self.presented_action == s.selected.ready())
+                && s.target_available()
+                && s.anchor_ready()
+            {
                 Self::submit(s, Intent::Paste)
             }
         }
@@ -897,8 +1081,8 @@ impl Panel {
                 })
                 .w_fill()
                 .text_color(MUTED);
-                if let Some(row) = s.selected_row() {
-                    ui.text(prefix(&row.data.text, 100))
+                if let Some(output) = s.output_text() {
+                    ui.text(prefix(output, 100))
                         .w_fill()
                         .truncate()
                         .font_medium();
@@ -944,7 +1128,7 @@ impl Panel {
     }
 }
 
-fn prefix(text: &str, max: usize) -> &str {
+pub(super) fn prefix(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max.min(text.len()))]
 }
 
@@ -1023,6 +1207,7 @@ fn source(row: &Entry) -> String {
     match &row.origin {
         Origin::Verified(s) => display_name(s, 32),
         Origin::Inferred(s) => format!("推测 · {}", display_name(s, 24)),
+        Origin::Manual => "手动录入".to_string(),
         Origin::Unknown => "来源未知".to_string(),
     }
 }

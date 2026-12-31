@@ -307,7 +307,7 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
             sql(entry.id)?
         };
         let (source_type, label) = match &entry.origin {
-            Origin::Unknown => (0, ""),
+            Origin::Unknown | Origin::Manual => (0, ""),
             Origin::Inferred(s) => (1, s.as_str()),
             Origin::Verified(s) => (2, s.as_str()),
         };
@@ -323,6 +323,16 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
                 entry.group
             ],
         )?;
+        if entry.origin == Origin::Manual {
+            // Additive metadata keeps B10 readable. Old builds show an
+            // unknown source and still cascade deletion of this reference.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS manual_entries (
+                event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE
+            )",
+            )?;
+            tx.execute("INSERT INTO manual_entries VALUES(?1)", [sql(entry.id)?])?;
+        }
     }
     let mut removed = false;
     for entry in old.iter().filter(|e| !kept.contains(&e.id)) {
@@ -360,6 +370,17 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
         }
         content.insert(id, (Arc::new(data), protected));
     }
+    let mut manual = HashSet::new();
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='manual_entries')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let mut stmt = db.prepare("SELECT event_id FROM manual_entries")?;
+        for id in stmt.query_map([], |r| unsigned(r, 0))? {
+            manual.insert(id?);
+        }
+    }
     let mut stmt = db.prepare(
         "SELECT id,created,origin,source,content_id,favorite,bucket FROM events ORDER BY id DESC",
     )?;
@@ -368,14 +389,15 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
     let mut ids = Vec::new();
     while let Some(row) = rs.next()? {
         let (data, protected) = content.get(&unsigned(row, 4)?).ok_or(Error::Invalid)?;
+        let id = unsigned(row, 0)?;
         let label: String = row.get(3)?;
         let origin = match row.get::<_, i64>(2)? {
+            0 if label.is_empty() && manual.remove(&id) => Origin::Manual,
             0 if label.is_empty() => Origin::Unknown,
             1 => Origin::Inferred(label),
             2 => Origin::Verified(label),
             _ => return Err(Error::Invalid),
         };
-        let id = unsigned(row, 0)?;
         ids.push(id);
         entries.push(Arc::new(Entry {
             id,
@@ -387,6 +409,9 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
             favorite: row.get(5)?,
             group: row.get(6)?,
         }));
+    }
+    if !manual.is_empty() {
+        return Err(Error::Invalid);
     }
     let history = History::from_parts(serial, entries).map_err(|_| Error::Invalid)?;
     let kept: HashSet<_> = history.stored_rows().iter().map(|e| e.id).collect();

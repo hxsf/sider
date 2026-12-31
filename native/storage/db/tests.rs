@@ -188,3 +188,46 @@ fn large_writes_that_fail_do_not_publish_partial_rows() {
     assert!(abnormal && db.state.history.get(id).is_some());
     assert_eq!(db.state.history.len(), 1);
 }
+
+#[test]
+fn manual_metadata_can_be_added_without_changing_legacy_events_and_is_deleted_with_its_row() {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let original = append(&mut db, SENTINEL);
+    db.finish().unwrap();
+    let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty);
+    let mut next = db.state.clone();
+    let id = next
+        .history
+        .insert(Payload::plain("manual copy"), Origin::Manual, false)
+        .unwrap();
+    db.save(next, || true).unwrap();
+    let legacy: (i64, String) = db
+        .db
+        .query_row(
+            "SELECT origin,source FROM events WHERE id=?1",
+            [sql(id).unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(legacy, (0, String::new()));
+    db.finish().unwrap();
+    let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty);
+    assert_eq!(db.state.history.get(id).unwrap().origin, Origin::Manual);
+    assert!(matches!(
+        db.state.history.get(original).unwrap().origin,
+        Origin::Inferred(_)
+    ));
+    let mut next = db.state.clone();
+    next.history.remove(id);
+    db.save(next, || true).unwrap();
+    let count: i64 = db
+        .db
+        .query_row("SELECT count(*) FROM manual_entries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    db.finish().unwrap();
+}

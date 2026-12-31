@@ -1,6 +1,8 @@
 //! Serial coordinator. All fields are owned by the main event loop, except
 //! revocable permits and immutable worker input. No system body reads here.
 mod actions;
+mod compose;
+pub use compose::EDIT_LIMIT;
 mod library;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
 use library::Local;
@@ -90,6 +92,7 @@ pub struct Session<H: Host> {
     history: History,
     local: Local,
     actions: actions::Actions,
+    draft: compose::Draft,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -164,6 +167,7 @@ impl<H: Host> Session<H> {
             history: History::default(),
             local: Local::default(),
             actions: actions::Actions::default(),
+            draft: compose::Draft::default(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -408,6 +412,8 @@ impl<H: Host> Session<H> {
     pub fn row(&self, id: u64) -> Option<&Arc<Entry>> {
         if self.demo {
             self.examples.iter().find(|r| r.id == id)
+        } else if id == 0 {
+            self.draft_row()
         } else {
             self.history.get(id)
         }
@@ -456,6 +462,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
         self.yield_after_hide = false;
@@ -597,6 +604,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
         self.epoch().revoke();
@@ -821,6 +829,7 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn cards(&mut self) {
+        self.discard_draft();
         self.discard_preview();
         if self.screen == Screen::Preview {
             self.cancel_panel_wait();
@@ -955,6 +964,7 @@ impl<H: Host> Session<H> {
         )
     }
     pub fn apply_filter(&mut self) {
+        self.discard_draft();
         self.discard_preview();
         self.cancel_copy_dismissal();
         self.cancel_field_paste();
@@ -980,6 +990,7 @@ impl<H: Host> Session<H> {
         self.cancel_field_paste();
         if self.matches.contains(&id) && self.row(id).is_some() && !self.busy() {
             self.cancel_conflict();
+            self.discard_draft();
             self.discard_preview();
             self.selected.select(Some(id));
             self.message = None;
@@ -1072,7 +1083,7 @@ impl<H: Host> Session<H> {
     }
 
     pub fn submit(&mut self, intent: Intent, view: ViewKey) -> Result<(), Fault> {
-        if self.busy() || self.locked || !self.visible {
+        if self.busy() || self.locked || !self.visible || self.editing_copy() {
             return Err(Fault::Busy);
         }
         if self.demo || self.recording == Recording::Off || intent == Intent::Direct {
@@ -1092,7 +1103,7 @@ impl<H: Host> Session<H> {
             }
             self.anchor.ok_or(Fault::Unavailable)?
         };
-        let entry = self.history.get(view.entry).ok_or(Fault::Expired)?;
+        let entry = self.row(view.entry).ok_or(Fault::Expired)?;
         let expiry = if self.history.is_persistent() && !entry.favorite {
             let remaining = entry
                 .created_ms
@@ -1231,11 +1242,7 @@ impl<H: Host> Session<H> {
         }
         if self.visible {
             self.message = Some(r.summary());
-            if let Some(id) = self
-                .selected
-                .entry()
-                .filter(|&id| self.history.get(id).is_some())
-            {
+            if let Some(id) = self.selected.entry().filter(|&id| self.row(id).is_some()) {
                 self.selected.select(Some(id));
                 if r == Receipt::Rejected(Fault::Changed) {
                     self.show_conflict();
@@ -1274,7 +1281,7 @@ impl<H: Host> Session<H> {
             }
             return;
         }
-        if !op.ticket.valid() || op.source.is_some_and(|id| self.history.get(id).is_none()) {
+        if !op.ticket.valid() || op.source.is_some_and(|id| self.row(id).is_none()) {
             self.resolve(Verified::Failed(Fault::Expired));
             return;
         }
@@ -1408,7 +1415,7 @@ impl<H: Host> Session<H> {
             .operation
             .as_ref()
             .and_then(|op| op.source)
-            .is_some_and(|id| self.history.get(id).is_none())
+            .is_some_and(|id| self.row(id).is_none())
         {
             self.invalidate();
             self.resume_monitor();
@@ -1420,7 +1427,7 @@ impl<H: Host> Session<H> {
             if self
                 .selected
                 .entry()
-                .is_some_and(|id| self.history.get(id).is_none())
+                .is_some_and(|id| self.row(id).is_none())
             {
                 self.cancel_conflict();
                 self.selected.select(None);

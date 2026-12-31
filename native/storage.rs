@@ -98,6 +98,14 @@ pub(crate) enum Edit {
         generation: u64,
         lease: Lease,
     },
+    SaveCopy {
+        data: std::sync::Arc<Payload>,
+        protected: bool,
+        source: Option<u64>,
+        expires: Option<u64>,
+        lease: Lease,
+        request: u64,
+    },
     Favorite(u64, bool),
     Group(u64, Option<String>),
     ChangeGroup(String, Option<String>),
@@ -110,6 +118,7 @@ pub(crate) enum Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
     Captured { generation: u64, id: u64 },
+    SavedCopy { request: u64 },
     Changed,
     Control,
     Expired,
@@ -118,6 +127,7 @@ impl Edit {
     fn size(&self) -> usize {
         match self {
             Self::Capture { data, .. } => data.size(),
+            Self::SaveCopy { data, .. } => data.size(),
             _ => 0,
         }
     }
@@ -137,6 +147,23 @@ impl Edit {
                 }
                 let id = h.insert(data, origin, protected)?;
                 return Ok(Effect::Captured { generation, id });
+            }
+            Self::SaveCopy {
+                data,
+                protected,
+                source,
+                request,
+                ..
+            } => {
+                if state.settings.recording != Recording::On
+                    || source.is_some_and(|id| h.get(id).is_none())
+                    || state.settings.mask && !protected
+                    || data.html.is_some()
+                {
+                    return Err(Error::Refused(Fault::Expired));
+                }
+                h.insert(Payload::plain(data.text.clone()), Origin::Manual, protected)?;
+                return Ok(Effect::SavedCopy { request });
             }
             Self::Favorite(id, on) => h.set_favorite(id, on)?,
             Self::Group(id, name) => h.set_group(id, name)?,
@@ -190,6 +217,7 @@ pub(crate) enum Response {
     Inactive,
     Loaded(State, bool),
     Committed(History, Effect),
+    CopyRefused(u64, Error),
     Locked,
     NoChange,
 }
@@ -231,7 +259,17 @@ impl Library {
                     } else {
                         0
                     };
-                    let result = worker.execute(command);
+                    let copy = if let Command::Edit(Edit::SaveCopy { request, .. }) = &command {
+                        Some(*request)
+                    } else {
+                        None
+                    };
+                    let result = match (copy, worker.execute(command)) {
+                        (Some(request), Err(error @ (Error::Refused(_) | Error::Cancelled))) => {
+                            Ok(Response::CopyRefused(request, error))
+                        }
+                        (_, other) => other,
+                    };
                     if let Err(e) = &result
                         && !matches!(e, Error::Cancelled | Error::Refused(_))
                     {
@@ -361,11 +399,14 @@ impl Worker {
                     .database
                     .as_mut()
                     .ok_or(self.last_error.unwrap_or(Error::Unavailable))?;
-                let lease = match &change {
-                    Edit::Capture { lease, .. } => Some(lease.clone()),
-                    _ => None,
+                let (lease, expires) = match &change {
+                    Edit::Capture { lease, .. } => (Some(lease.clone()), None),
+                    Edit::SaveCopy { lease, expires, .. } => (Some(lease.clone()), *expires),
+                    _ => (None, None),
                 };
-                let permit = || lease.as_ref().is_none_or(Lease::valid);
+                let permit = || {
+                    lease.as_ref().is_none_or(Lease::valid) && expires.is_none_or(|t| now_ms() < t)
+                };
                 if !permit() {
                     return Err(Error::Cancelled);
                 }
