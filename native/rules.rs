@@ -129,6 +129,9 @@ pub struct SourceCheck {
 pub struct Report {
     pub request: u64,
     pub positive: bool,
+    /// Observed on the reviewed paste path only. A stop is not a positive
+    /// example for the skipped draft or permission to change either rule.
+    pub stopped_by: Option<Pin>,
     pub summary: String,
     pub trace: Vec<String>,
     pub history: Option<String>,

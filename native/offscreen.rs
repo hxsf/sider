@@ -858,6 +858,7 @@ mod fill;
 mod library;
 #[cfg(any(target_os = "macos", windows))]
 mod load;
+mod merge;
 #[cfg(any(target_os = "macos", windows))]
 mod pictures;
 mod reuse;

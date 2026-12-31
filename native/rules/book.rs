@@ -1,6 +1,6 @@
 //! Ordered definitions only. The publisher is responsible for validating the
 //! proposed execution plan and its evidence before admitting a change.
-use super::{Op, Pin, Spec};
+use super::{Hook, Op, Pin, Spec, plan};
 use crate::storage::Error;
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,7 @@ impl Record {
 pub enum Change {
     Draft { id: Option<u64>, spec: Spec },
     Publish(u64),
+    Merge { parent: Pin, draft: u64 },
     Activate(Pin),
     Enable(u64, bool),
     Move(u64, isize),
@@ -91,6 +92,40 @@ impl Book {
         Ok(&mut self.entries[index])
     }
 
+    /// U33. Build an immutable proposal from the *current* parent, preserving
+    /// every workflow pin. The session must still validate all references and
+    /// trial the replacement in its original position before it can be saved.
+    pub fn merge_candidate(&self, parent: Pin, draft: u64) -> Result<Spec, &'static str> {
+        let first = self.index(parent.id)?;
+        let last = self.index(draft)?;
+        if first >= last {
+            return Err("只能合并排在停止规则之后的草稿");
+        }
+        let a = &self.entries[first];
+        let b = &self.entries[last];
+        if !a.enabled || a.active != Some(parent.revision) {
+            return Err(STALE);
+        }
+        if a.draft.is_some() {
+            return Err("前面的规则已有草稿，请先处理该草稿");
+        }
+        if a.versions.len() >= MAX_VERSIONS {
+            return Err("每条规则或工作流最多保留 128 个版本");
+        }
+        if b.enabled || b.active.is_some() || !b.versions.is_empty() {
+            return Err("只能合并尚未发布的独立草稿");
+        }
+        let original = a.published().ok_or(STALE)?;
+        let tail = b.draft.as_ref().ok_or(STALE)?;
+        if original.hook != Hook::Paste || !original.stop || tail.hook != Hook::Paste {
+            return Err("只可追加到命中后停止的粘贴规则");
+        }
+        if original.conditions.tests.is_empty() || original.conditions != tail.conditions {
+            return Err("两条规则需要相同的明确条件和匹配方式");
+        }
+        plan::merge(self, original, tail)
+    }
+
     /// Publish a new value only after checking the whole candidate, including
     /// its encoded size. Never roll the book generation back with a rule.
     pub fn apply(&mut self, expected: u64, change: Change) -> Result<(), &'static str> {
@@ -116,6 +151,12 @@ impl Book {
                 r.versions.push(r.draft.take().ok_or("请先保存草稿")?);
                 r.active = Some(r.versions.len() as u64);
                 r.enabled = true;
+            }
+            Change::Merge { parent, draft } => {
+                let replacement = self.merge_candidate(parent, draft)?;
+                let r = next.edit(parent.id)?;
+                r.versions.push(replacement);
+                r.active = Some(r.versions.len() as u64);
             }
             Change::Activate(pin) => {
                 let r = next.edit(pin.id)?;

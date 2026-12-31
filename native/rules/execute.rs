@@ -42,6 +42,7 @@ pub(crate) struct Outcome {
     pub transient: bool,
     pub blocked: bool,
     positive: bool,
+    stopped_by: Option<Pin>,
 }
 impl Outcome {
     fn empty() -> Self {
@@ -57,6 +58,7 @@ impl Outcome {
             transient: false,
             blocked: false,
             positive: false,
+            stopped_by: None,
         }
     }
     fn fail(&mut self, e: impl Into<String>) {
@@ -65,6 +67,7 @@ impl Outcome {
         self.system = None;
         self.output = None;
         self.positive = false;
+        self.stopped_by = None;
         self.error = Some(e.into());
     }
     fn report(self, request: u64) -> Report {
@@ -85,6 +88,7 @@ impl Outcome {
         Report {
             request,
             positive: self.positive,
+            stopped_by: self.stopped_by,
             summary,
             trace: self.trace,
             history: self.history.map(text),
@@ -289,7 +293,7 @@ impl Environment {
         let mut system = input.data.clone();
         let mut history = input.data.clone();
         let mut wants_system = false;
-        let mut stopped = false;
+        let mut stopped = None;
         let mut budget = 32 * 1024 * 1024usize;
         let simulation = proposal.is_some();
         let copy = matches!(hook, Hook::Copy | Hook::Block);
@@ -319,9 +323,25 @@ impl Environment {
                     }
                     continue;
                 }
-                if stopped {
+                if let Some((pin, complete)) = stopped {
                     if simulation {
-                        job.result.trace.push(format!("{heading} · 未到达"))
+                        job.result.trace.push(format!("{heading} · 未到达"));
+                        // This is the proposed book. The session separately
+                        // verifies that revision one really is a new draft.
+                        if complete
+                            && hook == Hook::Paste
+                            && proposal == Some(record.id)
+                            && record.enabled
+                            && record.versions.len() == 1
+                            && record.draft.is_none()
+                            && !spec.conditions.tests.is_empty()
+                            && self
+                                .book
+                                .pinned(pin)
+                                .is_some_and(|a| a.conditions == spec.conditions)
+                        {
+                            job.result.stopped_by = Some(pin);
+                        }
                     }
                     continue;
                 }
@@ -420,7 +440,15 @@ impl Environment {
                     job.result.positive = completed
                 }
                 if spec.stop {
-                    stopped = true;
+                    // A skipped action still stops subsequent rules, but it
+                    // cannot stand as evidence for an in-place merge.
+                    stopped = Some((
+                        Pin {
+                            id: record.id,
+                            revision: record.active.unwrap(),
+                        },
+                        completed && record.enabled && record.draft.is_none(),
+                    ));
                 }
             }
         }

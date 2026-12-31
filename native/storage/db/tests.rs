@@ -416,3 +416,29 @@ fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_referenc
     assert!(db.state.history.get(legacy).is_some());
     db.finish().unwrap();
 }
+
+#[test]
+fn incomplete_profile_is_identified_and_preserved_instead_of_reporting_disk_pressure() {
+    use crate::storage::{Command, Worker};
+    let area = Fixture::new();
+    let live = area.0.join("library");
+    fs::create_dir(&live).unwrap();
+    let mut worker = Worker::new(Some(area.0.clone()));
+    assert!(matches!(
+        worker.execute(Command::Discover),
+        Err(Error::Invalid)
+    ));
+    assert_eq!(fs::read_dir(&live).unwrap().count(), 0);
+    let data = live.join("history.db");
+    fs::write(&data, b"incomplete fixture").unwrap();
+    assert!(matches!(
+        worker.execute(Command::Retry),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        worker.execute(Command::Enable(settings())),
+        Err(Error::Invalid)
+    ));
+    assert_eq!(fs::read_dir(&live).unwrap().count(), 1);
+    assert_eq!(fs::read(data).unwrap(), b"incomplete fixture");
+}

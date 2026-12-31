@@ -763,7 +763,7 @@ impl<H: Host> Session<H> {
             self.forget();
             self.visible = true;
             self.screen = Screen::Settings;
-            self.message = Some("锁屏已清除遮盖词 · 请重新设置或明确停用遮盖");
+            self.message = Some("请重新设置遮盖词或明确停用遮盖");
             self.wake();
             return;
         }

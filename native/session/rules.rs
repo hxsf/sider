@@ -18,12 +18,22 @@ pub(super) struct Automation {
     pub(super) book: Arc<Book>,
     pub(super) last: Option<Spec>,
     proof: Option<Proof>,
+    merge: Option<Merge>,
     pub(super) allow_writeback: bool,
+}
+// Permission to *simulate* one exact pairing. It never grants publication.
+struct Merge {
+    parent: Pin,
+    draft: u64,
+    scope: u64,
+    base: u64,
+    lease: Lease,
 }
 struct Proof {
     request: u64,
     base: u64,
     scope: u64,
+    independent: Option<u64>,
     next: Arc<Book>,
     lease: Lease,
     report: Option<Box<Report>>,
@@ -132,7 +142,10 @@ impl<H: Host> Session<H> {
         self.check_rule_context()?;
         if matches!(
             change,
-            Change::Publish(_) | Change::Activate(_) | Change::Enable(_, true)
+            Change::Publish(_)
+                | Change::Activate(_)
+                | Change::Enable(_, true)
+                | Change::Merge { .. }
         ) {
             return Err("请先按当前顺序联测，再确认发布或启用");
         }
@@ -141,6 +154,12 @@ impl<H: Host> Session<H> {
         self.commit_rule_book(next, activate)
     }
     pub fn discard_simulation(&mut self) {
+        self.automation.merge = None;
+        self.reset_rule_sample();
+    }
+    /// Editing the sample or a required field retires the proof. The chosen
+    /// pair remains in scope only while the same merge page is open.
+    pub fn reset_rule_sample(&mut self) {
         if self
             .automation
             .proof
@@ -150,12 +169,58 @@ impl<H: Host> Session<H> {
             self.workers.cancel_search()
         }
     }
-    pub fn simulate_rule(&mut self, change: Change, sample: &Sample) -> Result<u64, &'static str> {
-        self.discard_simulation();
+    pub fn merge_candidate(&self, request: u64) -> Option<Change> {
+        let report = self
+            .simulation()
+            .filter(|r| r.request == request && !r.positive)?;
+        let draft = self.automation.proof.as_ref()?.independent?;
+        Some(Change::Merge {
+            parent: report.stopped_by?,
+            draft,
+        })
+    }
+    pub fn prepare_merge(&mut self, request: u64) -> Result<Change, &'static str> {
         self.check_rule_context()?;
+        let Some(Change::Merge { parent, draft }) = self.merge_candidate(request) else {
+            return Err("请先联测未启用的独立草稿，核对停止位置和适用范围");
+        };
+        let change = Change::Merge { parent, draft };
+        self.candidate_rules(change.clone())?;
+        let proof = self.automation.proof.take().ok_or("联测已过期")?;
+        if !proof.lease.valid() {
+            return Err("联测已过期");
+        }
+        self.automation.merge = Some(Merge {
+            parent,
+            draft,
+            scope: proof.scope,
+            base: proof.base,
+            lease: proof.lease,
+        });
+        Ok(change)
+    }
+    pub fn simulate_rule(&mut self, change: Change, sample: &Sample) -> Result<u64, &'static str> {
+        self.reset_rule_sample();
+        if !matches!(change, Change::Merge { .. }) {
+            self.automation.merge = None;
+        }
+        self.check_rule_context()?;
+        let lease = self.epoch().lease();
         let id = match change {
             Change::Publish(id) | Change::Enable(id, true) => id,
             Change::Activate(pin) => pin.id,
+            Change::Merge { parent, draft } => {
+                if !self.automation.merge.as_ref().is_some_and(|m| {
+                    m.parent == parent
+                        && m.draft == draft
+                        && m.base == self.rules().revision
+                        && m.scope == self.scope
+                        && m.lease.valid()
+                }) {
+                    return Err("请从最新联测报告重新选择原位合并");
+                }
+                parent.id
+            }
             _ => return Err("请先选择草稿或要启用的版本"),
         };
         if sample.text.is_empty()
@@ -171,7 +236,11 @@ impl<H: Host> Session<H> {
         {
             return Err("请提供有效样本，正文和 HTML 分别不超过 64 KiB");
         }
+        let independent = matches!(change, Change::Publish(_)).then_some(id);
         let next = self.candidate_rules(change)?;
+        if !lease.valid() || self.workers.events.pending_panel_close() {
+            return Err("联测已过期");
+        }
         let revision = next
             .record(id)
             .and_then(|r| r.active)
@@ -183,8 +252,9 @@ impl<H: Host> Session<H> {
             request,
             base: self.rules().revision,
             scope: self.scope,
+            independent,
             next,
-            lease: self.epoch().lease(),
+            lease,
             report: None,
         });
         self.workers.simulate(Simulation {
@@ -208,9 +278,9 @@ impl<H: Host> Session<H> {
         }
         proof.report.as_deref()
     }
-    pub(super) fn receive_simulation(&mut self, report: Box<Report>) {
+    pub(super) fn receive_simulation(&mut self, mut report: Box<Report>) {
         let base = self.rules().revision;
-        if let Some(p) = self.automation.proof.as_mut()
+        if let Some(p) = self.automation.proof.as_ref()
             && p.request == report.request
             && p.scope == self.scope
             && p.base == base
@@ -218,7 +288,20 @@ impl<H: Host> Session<H> {
             && self.visible
             && self.screen == Screen::Settings
         {
-            p.report = Some(report);
+            // An activation of an old version can look identical to a first
+            // publication in the candidate book. Consult the live book too.
+            if let Some(parent) = report.stopped_by {
+                let valid = p.independent.is_some_and(|draft| {
+                    self.candidate_rules(Change::Merge { parent, draft })
+                        .is_ok()
+                });
+                if !valid || report.positive || report.missing.is_some() {
+                    report.stopped_by = None;
+                }
+            }
+            if let Some(p) = self.automation.proof.as_mut() {
+                p.report = Some(report);
+            }
             self.wake();
         }
     }

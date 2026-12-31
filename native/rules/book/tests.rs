@@ -1,5 +1,6 @@
 use super::*;
 use crate::rules::{Hook, Route, Step};
+use crate::transform::Action;
 
 fn spec(name: &str, hook: Hook, op: Op) -> Spec {
     Spec {
@@ -41,6 +42,161 @@ fn commit(db: &mut Connection, before: &Book, after: &Book) {
     save(&tx, before, after).unwrap();
     tx.commit().unwrap();
     assert!(load(db).unwrap() == *after);
+}
+
+fn merge_pair() -> (Book, Pin, u64) {
+    let mut book = Book::default();
+    let flow = add(
+        &mut book,
+        spec("共享", Hook::Flow, Op::Transform(Action::Trim)),
+    );
+    apply(&mut book, Change::Publish(flow));
+    let mut a = spec(
+        "原规则",
+        Hook::Paste,
+        Op::Workflow(Pin {
+            id: flow,
+            revision: 1,
+        }),
+    );
+    a.stop = true;
+    a.conditions = Spec::default().conditions;
+    let id = add(&mut book, a);
+    apply(&mut book, Change::Publish(id));
+    let mut b = spec(
+        "后续步骤",
+        Hook::Paste,
+        Op::Template(Pin { id: 0, revision: 1 }),
+    );
+    b.conditions = Spec::default().conditions;
+    let draft = add(&mut book, b);
+    (book, Pin { id, revision: 1 }, draft)
+}
+
+#[test]
+fn merge_keeps_the_order_pins_old_version_and_unpublished_draft_across_storage() {
+    let (mut book, parent, draft) = merge_pair();
+    let before = book.clone();
+    let mut db = Connection::open_in_memory().unwrap();
+    commit(&mut db, &Book::default(), &before);
+    let proposed = book.merge_candidate(parent, draft).unwrap();
+    assert!(book == before);
+    apply(&mut book, Change::Merge { parent, draft });
+    let a = &book.entries[1];
+    assert!(a.enabled && a.id == parent.id && a.active == Some(2));
+    assert!(book.pinned(parent) == before.pinned(parent) && a.published() == Some(&proposed));
+    assert!(proposed.stop && proposed.name == "原规则" && proposed.steps.len() == 2);
+    assert_eq!(proposed.steps[0], before.pinned(parent).unwrap().steps[0]);
+    assert_eq!(
+        proposed.steps[1],
+        before.entries[2].draft.as_ref().unwrap().steps[0]
+    );
+    assert!(book.entries[0] == before.entries[0] && book.entries[2] == before.entries[2]);
+    commit(&mut db, &before, &book);
+    let mut restored = load(&db).unwrap();
+    reject(&mut restored, Change::Merge { parent, draft });
+    reject(
+        &mut restored,
+        Change::Merge {
+            parent: Pin {
+                revision: 2,
+                ..parent
+            },
+            draft,
+        },
+    );
+    apply(&mut restored, Change::Activate(parent));
+    assert!(restored.entries[1].published() == before.pinned(parent));
+}
+
+#[test]
+fn merge_refuses_unreviewable_parents_different_scopes_and_duplicate_effective_steps() {
+    let (book, parent, draft) = merge_pair();
+    let change = Change::Merge { parent, draft };
+    for other in [
+        Change::Enable(parent.id, false),
+        Change::Move(draft, -1),
+        Change::Publish(draft),
+        Change::Draft {
+            id: Some(parent.id),
+            spec: book.pinned(parent).unwrap().clone(),
+        },
+    ] {
+        let mut changed = book.clone();
+        apply(&mut changed, other);
+        reject(&mut changed, change.clone());
+    }
+    // A paste uses one lane. A disabled trailing step and a different
+    // route cannot disguise a repetition of the pinned workflow's tail.
+    let mut duplicate = spec("重复", Hook::Paste, Op::Transform(Action::Trim));
+    duplicate.conditions = Spec::default().conditions;
+    duplicate.steps[0].route = Route::History;
+    duplicate.steps.push(Step {
+        enabled: false,
+        ..Step::new(Op::Transform(Action::Upper))
+    });
+    let mut different = book.record(draft).unwrap().draft.clone().unwrap();
+    different.conditions.tests[0].not = true;
+    let mut empty = book.record(draft).unwrap().draft.clone().unwrap();
+    empty.steps[0].enabled = false;
+    let paste = |op| Spec {
+        conditions: Spec::default().conditions,
+        ..spec("追加", Hook::Paste, op)
+    };
+    for invalid in [
+        duplicate,
+        different,
+        empty,
+        sample("非粘贴"),
+        paste(Op::Workflow(parent)),
+        paste(Op::Transform(Action::Markdown)),
+    ] {
+        let mut changed = book.clone();
+        apply(
+            &mut changed,
+            Change::Draft {
+                id: Some(draft),
+                spec: invalid,
+            },
+        );
+        reject(&mut changed, change.clone());
+    }
+    let mut unrestricted = book.clone();
+    unrestricted.entries[1].versions[0].conditions = Default::default();
+    unrestricted.entries[2].draft.as_mut().unwrap().conditions = Default::default();
+    reject(&mut unrestricted, change);
+}
+
+#[test]
+fn a_merge_proposal_is_not_proof_that_a_custom_template_version_exists() {
+    use crate::template::catalog::{Catalog, Change as TemplateChange};
+    let (mut book, parent, draft) = merge_pair();
+    let mut templates = Catalog::default();
+    templates
+        .apply(TemplateChange::Create {
+            name: "自建模板".into(),
+            body: "{{标题}}：{{内容}}".into(),
+        })
+        .unwrap();
+    let pin = Pin {
+        id: templates.current()[0].id,
+        revision: 1,
+    };
+    let mut b = book.record(draft).unwrap().draft.clone().unwrap();
+    b.steps[0].op = Op::Template(pin);
+    apply(
+        &mut book,
+        Change::Draft {
+            id: Some(draft),
+            spec: b,
+        },
+    );
+    apply(&mut book, Change::Merge { parent, draft });
+    let merged = book.record(parent.id).unwrap().published().unwrap();
+    assert_eq!(merged.steps[1].op, Op::Template(pin));
+    assert!(plan::validate(&book, &templates).is_ok());
+    assert!(plan::validate(&book, &Catalog::default()).is_err());
+    assert!(plan::expand(merged, &book, &Catalog::default()).is_err());
 }
 
 #[test]

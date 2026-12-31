@@ -70,6 +70,116 @@ fn sample(text: &str) -> Sample {
 }
 
 #[test]
+fn t27_a_complete_paste_stop_identifies_its_active_version_and_the_merged_trial_runs_once() {
+    let mut book = Book::default();
+    let mut a = Spec {
+        hook: Hook::Paste,
+        stop: true,
+        ..Spec::default()
+    };
+    let mut old = a.clone();
+    old.steps[0].op = Op::Transform(Action::Trim);
+    let first = publish(&mut book, None, old);
+    let parent = publish(&mut book, Some(first.id), a.clone());
+    a.name = "手动链接".into();
+    a.stop = false;
+    a.steps = vec![Step::new(Op::Template(Pin { id: 0, revision: 1 }))];
+    book.apply(book.revision, Change::Draft { id: None, spec: a })
+        .unwrap();
+    let draft = book.entries.last().unwrap().id;
+
+    let mut standalone = book.clone();
+    standalone
+        .apply(standalone.revision, Change::Publish(draft))
+        .unwrap();
+    let env = environment(standalone, Catalog::default());
+    let pin = Pin {
+        id: draft,
+        revision: 1,
+    };
+    let mut example = sample("https://example.com/a?utm_source=sample#intro");
+    let stopped = env.simulate(1, pin, &example, || true).unwrap();
+    assert_eq!(stopped.stopped_by, Some(parent));
+    assert!(!stopped.positive && stopped.missing.is_none());
+    assert!(stopped.trace.iter().any(|row| row.contains("未到达")));
+    let signed = sample("https://example.com/a?utm_source=x&X-Amz-Signature=sample");
+    let skipped = env.simulate(2, pin, &signed, || true).unwrap();
+    assert!(skipped.trace.iter().any(|row| row.contains("已跳过")));
+    assert!(skipped.stopped_by.is_none() && !skipped.positive);
+    assert!(
+        env.simulate(3, parent, &example, || true)
+            .unwrap()
+            .stopped_by
+            .is_none()
+    );
+
+    book.apply(book.revision, Change::Merge { parent, draft })
+        .unwrap();
+    let env = environment(book, Catalog::default());
+    let merged = Pin {
+        revision: 3,
+        ..parent
+    };
+    let need = env.simulate(4, merged, &example, || true).unwrap();
+    assert!(need.missing.is_some() && !need.positive && need.output.is_none());
+    assert!(need.stopped_by.is_none());
+    example.answers.push(vec![Some("临时标题".into())]);
+    let reviewed = env.simulate(5, merged, &example, || true).unwrap();
+    assert!(reviewed.positive && reviewed.stopped_by.is_none());
+    assert!(reviewed.output.as_deref() == Some("[临时标题](https://example.com/a#intro)"));
+    assert_eq!(
+        reviewed
+            .trace
+            .iter()
+            .filter(|s| s.contains(Action::CleanLink.title()))
+            .count(),
+        1
+    );
+    let saved = serde_json::to_string(&*env.book).unwrap();
+    assert!(!saved.contains("临时标题") && !saved.contains("example.com"));
+    let live = env
+        .run(Hook::Paste, &input(&example.text), None, || true)
+        .unwrap();
+    assert!(live.missing.is_some() && live.output.is_none());
+}
+
+#[test]
+fn a_failed_or_unreached_paste_rule_never_supplies_a_merge_parent() {
+    let mut b = Book::default();
+    let first = Spec {
+        hook: Hook::Paste,
+        stop: true,
+        steps: vec![Step::new(Op::Transform(Action::PrettyJson))],
+        ..Spec::default()
+    };
+    publish(&mut b, None, first);
+    let next = Spec {
+        hook: Hook::Paste,
+        stop: true,
+        ..Spec::default()
+    };
+    publish(&mut b, None, next.clone());
+    let later = publish(
+        &mut b,
+        None,
+        Spec {
+            stop: false,
+            ..next
+        },
+    );
+    let env = environment(b, Catalog::default());
+    let failed = env
+        .simulate(
+            9,
+            later,
+            &sample("https://example.com/?utm_source=x"),
+            || true,
+        )
+        .unwrap();
+    assert!(failed.stopped_by.is_none() && failed.output.is_none() && !failed.positive);
+}
+
+#[test]
 fn t29_predicates_read_the_original_while_each_lane_accumulates_its_own_actions() {
     let source = " A \n A ";
     let mut b = Book::default();
@@ -306,6 +416,7 @@ fn stop_hides_later_copy_rules_but_not_exclusions_or_a_separate_paste() {
 
     let stopped = env.simulate(1, later, &sample("mixed"), || true).unwrap();
     assert!(!stopped.positive);
+    assert!(stopped.stopped_by.is_none());
     assert!(
         stopped
             .trace
@@ -328,6 +439,7 @@ fn stop_hides_later_copy_rules_but_not_exclusions_or_a_separate_paste() {
         assert!(!rejected.positive && rejected.history.is_none() && rejected.system.is_none());
         let proof = env.simulate(3, guard, &sample(text), || true).unwrap();
         assert!(proof.positive && proof.history.is_none() && proof.system.is_none());
+        assert!(proof.stopped_by.is_none());
     }
 }
 

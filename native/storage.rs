@@ -84,10 +84,10 @@ impl Error {
         match self {
             Self::Locked => "本机历史尚未解锁。解锁后点重试。",
             Self::Missing => "找不到本机历史的钥匙。原库已保留，请先恢复原钥匙。",
-            Self::Invalid => "无法核对本机历史，原库已保留。",
+            Self::Invalid => "本机历史不完整或无法核对，原库已保留。请检查原有文件后重试。",
             Self::Version => "资料库版本不兼容，请使用对应版本的 Cliploom。",
             Self::InUse => "本机历史正在另一个桌面中使用，请先退出另一份应用。",
-            Self::Io => "本机历史读写失败，记录已暂停。请检查剩余空间后重试。",
+            Self::Io => "本机历史读写失败，记录已暂停。请检查文件和剩余空间后重试。",
             Self::Unavailable => "暂时无法打开本机历史。请检查系统状态后重试。",
             Self::Cancelled => "操作已取消。",
             Self::Refused(Fault::TooLarge) => "历史容量已满，请先清理部分收藏。",
@@ -527,14 +527,23 @@ impl Worker {
             self.database = Some(if live.try_exists()? {
                 let idfile = live.join("key.id");
                 let file = live.join("history.db");
-                if !fs::symlink_metadata(&live)?.is_dir()
-                    || !fs::symlink_metadata(&file)?.is_file()
-                    || !fs::symlink_metadata(&idfile)?.is_file()
-                    || fs::metadata(&idfile)?.len() != 32
-                {
+                if !fs::symlink_metadata(&live)?.is_dir() {
                     return Err(Error::Invalid);
                 }
-                let id = fs::read_to_string(idfile)?;
+                // Missing pieces of an existing library require recovery,
+                // not a retry with a new empty database.
+                let required = |e: std::io::Error| match e.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData => {
+                        Error::Invalid
+                    }
+                    _ => Error::Io,
+                };
+                let db = fs::symlink_metadata(&file).map_err(required)?;
+                let id_meta = fs::symlink_metadata(&idfile).map_err(required)?;
+                if !db.is_file() || db.len() == 0 || !id_meta.is_file() || id_meta.len() != 32 {
+                    return Err(Error::Invalid);
+                }
+                let id = fs::read_to_string(idfile).map_err(required)?;
                 let key = if retry {
                     keys::load_interactive(&live, &id)
                 } else {

@@ -378,3 +378,93 @@ fn a_pause_racing_publication_keeps_the_settled_version_and_does_not_resume_or_r
     assert!(r.app.publish_rule(request).is_err());
     assert_eq!(r.app.stats(), (1, 0, 0));
 }
+
+const RAW_FOR_MERGE: &str = "https://example.com/merge?utm_source=preview&id=3#ok";
+
+fn stopped_pair() -> (Rig, Pin, u64) {
+    let mut r = start();
+    let first = Spec {
+        hook: Hook::Paste,
+        stop: true,
+        ..Spec::default()
+    };
+    let id = enable(&mut r, first.clone(), RAW_FOR_MERGE);
+    let second = Spec {
+        name: "仅追加标题".into(),
+        stop: false,
+        steps: vec![Step::new(Op::Template(Pin { id: 0, revision: 1 }))],
+        ..first
+    };
+    let draft = draft(&mut r, second);
+    (r, Pin { id, revision: 1 }, draft)
+}
+
+#[test]
+fn merge_needs_a_stopped_trial_explicit_choice_and_a_new_complete_result_before_commit() {
+    let (mut r, parent, draft) = stopped_pair();
+    let change = Change::Merge { parent, draft };
+    let mut input = sample(RAW_FOR_MERGE);
+    let original = r.app.rules().clone();
+    assert!(r.app.change_rule(change.clone()).is_err());
+    assert!(r.app.simulate_rule(change.clone(), &input).is_err());
+    let stopped = trial(&mut r, draft, &input);
+    assert_eq!(r.app.simulation().unwrap().stopped_by, Some(parent));
+    assert!(r.app.publish_rule(stopped).is_err());
+    assert!(r.app.prepare_merge(stopped + 1).is_err());
+    let proposal = r.app.prepare_merge(stopped).unwrap();
+    assert!(r.app.simulation().is_none());
+    assert!(r.app.prepare_merge(stopped).is_err());
+    let missing = r.app.simulate_rule(proposal, &input).unwrap();
+    r.until(|s| s.simulation().is_some());
+    assert!(r.app.simulation().unwrap().missing.is_some());
+    assert!(r.app.publish_rule(missing).is_err());
+    r.app.reset_rule_sample();
+    input.answers.push(vec![Some("OneUseTitle".into())]);
+    let ready = r.app.simulate_rule(change.clone(), &input).unwrap();
+    r.until(|s| s.simulation().is_some());
+    assert_eq!(
+        r.app.simulation().unwrap().output.as_deref(),
+        Some("[OneUseTitle](https://example.com/merge?id=3#ok)")
+    );
+    assert!(r.app.publish_rule(stopped).is_err());
+    assert!(r.app.publish_rule(missing).is_err());
+    assert!(r.app.rules() == &original);
+    r.app.publish_rule(ready).unwrap();
+    assert!(r.app.rules() == &original && !r.watching());
+    r.ready();
+    let book = r.app.rules();
+    assert_eq!(book.revision, original.revision + 1);
+    assert!(book.pinned(parent) == original.pinned(parent));
+    assert_eq!(book.entries[0].active, Some(2));
+    assert!(book.entries[0].published().unwrap().stop);
+    assert_eq!(book.entries[0].published().unwrap().steps.len(), 2);
+    assert!(book.record(draft) == original.record(draft));
+    assert!(!serde_json::to_string(book).unwrap().contains("OneUseTitle"));
+    assert!(r.app.publish_rule(ready).is_err());
+    assert!(r.app.simulate_rule(change, &input).is_err());
+    let again = trial(&mut r, draft, &input);
+    assert!(r.app.merge_candidate(again).is_none());
+    assert_eq!(r.app.stats(), (0, 0, 0));
+    assert_eq!(r.app.count(), 0);
+}
+
+#[test]
+fn changing_the_pair_or_leaving_the_trial_retires_the_merge_choice() {
+    let (mut r, parent, draft) = stopped_pair();
+    let input = sample(RAW_FOR_MERGE);
+    let request = trial(&mut r, draft, &input);
+    let pair = r.app.prepare_merge(request).unwrap();
+    let different = Change::Merge {
+        parent,
+        draft: draft + 1,
+    };
+    assert!(r.app.simulate_rule(different, &input).is_err());
+    r.app.discard_simulation();
+    assert!(r.app.simulate_rule(pair.clone(), &input).is_err());
+    let request = trial(&mut r, draft, &input);
+    r.app.prepare_merge(request).unwrap();
+    apply(&mut r, Change::Move(draft, -1));
+    assert!(r.app.simulate_rule(pair, &input).is_err());
+    assert!(r.app.rules().record(draft).unwrap().active.is_none());
+    assert_eq!(r.app.stats(), (0, 0, 0));
+}

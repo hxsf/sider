@@ -24,19 +24,23 @@ const TOO_LONG: &str = "每条规则或工作流展开后最多执行 16 步";
 
 /// Built-in definitions share the reserved ID zero and have distinct revisions.
 pub fn definition(pin: Pin, templates: &Catalog) -> Option<Arc<Definition>> {
+    find_definition(pin, Some(templates))
+}
+
+fn find_definition(pin: Pin, templates: Option<&Catalog>) -> Option<Arc<Definition>> {
     if pin.id == 0 {
         template::builtins()
             .into_iter()
             .find(|d| d.revision == pin.revision)
     } else {
-        templates.get(pin.id, pin.revision)
+        templates?.get(pin.id, pin.revision)
     }
 }
 
 /// Check every restorable version, including inactive ones. A paused book
 /// must be safe to resume, so pause never exempts a plan from validation.
 pub fn validate(book: &Book, templates: &Catalog) -> Result<(), &'static str> {
-    let mut planner = Planner::new(book, templates);
+    let mut planner = Planner::new(book, Some(templates));
     let mut cost = Cost::default();
     for record in &book.entries {
         let flow = record.versions.first().map(|s| s.hook == Hook::Flow);
@@ -62,7 +66,29 @@ pub fn validate(book: &Book, templates: &Catalog) -> Result<(), &'static str> {
 }
 
 pub fn expand(spec: &Spec, book: &Book, templates: &Catalog) -> Result<Vec<Step>, &'static str> {
-    Ok(Planner::new(book, templates).expand(spec, false)?.steps)
+    Ok(Planner::new(book, Some(templates))
+        .expand(spec, false)?
+        .steps)
+}
+
+/// Compare the effective paste operations, including pinned flows, without
+/// flattening the stored definitions. Copy routes have no effect on paste.
+pub(super) fn merge(book: &Book, original: &Spec, tail: &Spec) -> Result<Spec, &'static str> {
+    let mut planner = Planner::new(book, None);
+    let a = planner.expand(original, false)?.steps;
+    let b = planner.expand(tail, false)?.steps;
+    if a.len() >= b.len()
+        && a[a.len() - b.len()..]
+            .iter()
+            .zip(&b)
+            .all(|(x, y)| x.op == y.op)
+    {
+        return Err("前面的规则末尾已有这些步骤，无需重复合并");
+    }
+    let mut merged = original.clone();
+    merged.steps.extend_from_slice(&tail.steps);
+    planner.expand(&merged, false)?;
+    Ok(merged)
 }
 
 #[derive(Default)]
@@ -147,14 +173,14 @@ struct Expanded {
 
 struct Planner<'a> {
     book: &'a Book,
-    templates: &'a Catalog,
+    templates: Option<&'a Catalog>,
     stack: Vec<Pin>,
     flows: HashMap<Pin, Expanded>,
     required: HashMap<Pin, bool>,
 }
 
 impl<'a> Planner<'a> {
-    fn new(book: &'a Book, templates: &'a Catalog) -> Self {
+    fn new(book: &'a Book, templates: Option<&'a Catalog>) -> Self {
         Self {
             book,
             templates,
@@ -168,7 +194,7 @@ impl<'a> Planner<'a> {
         if let Some(required) = self.required.get(&pin) {
             return Ok(*required);
         }
-        let def = definition(pin, self.templates).ok_or("找不到引用的模板版本")?;
+        let def = find_definition(pin, self.templates).ok_or("找不到引用的模板版本")?;
         let parsed = pattern::parse(&def.body)?;
         let required = parsed.fields().iter().any(|field| field.required);
         self.required.insert(pin, required);
@@ -209,6 +235,14 @@ impl<'a> Planner<'a> {
             match step.op {
                 Op::Transform(Action::Template) => return Err("套用模板必须指定模板版本"),
                 Op::Transform(_) => (),
+                // Book::merge_candidate only owns the rule book. Check the
+                // shape of custom pins there, then require the exact catalog
+                // entry in validate() and every executable expansion.
+                Op::Template(pin) if self.templates.is_none() && pin.id != 0 => {
+                    if pin.revision == 0 {
+                        return Err("找不到引用的模板版本");
+                    }
+                }
                 Op::Template(pin) => {
                     self.requires_answer(pin)?;
                 }

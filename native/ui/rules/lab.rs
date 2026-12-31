@@ -5,6 +5,8 @@ use crate::ui::cards::prefix;
 use cliploom::rules::{Missing, Report, Sample};
 use zeroize::Zeroize;
 
+mod merge;
+
 pub(super) const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";
 
 pub(super) struct Lab {
@@ -67,7 +69,13 @@ impl Lab {
     }
 
     pub(super) fn tag(&self) -> u64 {
-        if self.filling() { self.field_tag } else { 136 }
+        if self.filling() {
+            self.field_tag
+        } else if self.merging() {
+            139
+        } else {
+            136
+        }
     }
     pub(super) fn filling(&self) -> bool {
         self.missing.is_some()
@@ -94,14 +102,19 @@ impl Lab {
                 ("发布流程", "已发布流程，原有引用保持不变")
             }
             Change::Publish(_) => ("发布并启用", "已发布并启用"),
+            Change::Merge { .. } => ("发布合并版本", "已原位发布新版，独立草稿未启用"),
             Change::Activate(_) if self.disabled => ("确认切换", "已切换版本，仍保持停用"),
             Change::Activate(_) => ("确认切换", "已切换版本，其他规则的引用保持不变"),
             _ => ("确认启用", "已启用规则"),
         }
     }
 
-    fn status(&self, s: &State) -> &'static str {
-        if self.filling() {
+    fn status(&self, s: &State, can_merge: bool) -> &'static str {
+        if self.merging() {
+            "直接增强缺标题等必填值时会停止，面板可补填"
+        } else if can_merge {
+            "可保留独立草稿，或并入前面的停止规则"
+        } else if self.filling() {
             "实填值仅用于本次联测"
         } else if self.current {
             if self.disabled {
@@ -152,7 +165,8 @@ impl Lab {
     }
 
     fn invalidate(&mut self, s: &mut State) {
-        s.discard_simulation();
+        s.reset_rule_sample();
+        self.show_report = false;
         self.request = None;
         self.received = None;
         self.presented = None;
@@ -163,11 +177,14 @@ impl Lab {
     }
 
     fn run(&mut self, s: &mut State) {
+        if self.merging() && !self.filling() {
+            self.clear_answers();
+        }
         self.presented = None;
         self.received = None;
         self.request = None;
         self.error = None;
-        s.discard_simulation();
+        s.reset_rule_sample();
         if self.sample.text.is_empty() || self.sample.text.len() > 64 * 1024 {
             self.error = Some("请输入样本文字，最多 64 KiB");
         } else if self.sample.source.len() > 256 || self.sample.target.len() > 256 {
@@ -200,6 +217,7 @@ impl Lab {
             ui.request_repaint();
             return Event::Stay;
         }
+        let explaining = self.merging() && self.request.is_none() && !self.filling();
         let mut back = false;
         ui.row()
             .w_fill()
@@ -216,17 +234,27 @@ impl Lab {
                         "返回规则列表"
                     },
                 );
-                ui.text("隔离联测").font_semibold().text_size(17);
-                ui.text(format!("{} · v{}", self.name, self.version))
-                    .truncate()
-                    .w_fill();
+                ui.text(if self.merging() {
+                    "原位合并"
+                } else {
+                    "隔离联测"
+                })
+                .font_semibold()
+                .text_size(17);
+                ui.text(self.title()).truncate().w_fill();
                 if !narrow {
                     chip(ui, self.hook.label(), TEAL, PALE);
                 } else if ui
-                    .button(if self.show_report { "样本" } else { "报告" })
+                    .button(if self.show_report {
+                        "样本"
+                    } else if explaining {
+                        "合并说明"
+                    } else {
+                        "报告"
+                    })
                     .small()
                     .outline()
-                    .disabled(busy || self.request.is_none())
+                    .disabled(busy || self.request.is_none() && !explaining)
                     .clicked()
                 {
                     self.show_report = !self.show_report;
@@ -236,6 +264,18 @@ impl Lab {
             return Event::Back;
         }
 
+        if self.merging() {
+            ui.text(if s.rules().paused {
+                "保留原顺位、命中后停止和暂停，独立草稿不启用"
+            } else if narrow {
+                "保留原顺位和命中后停止，独立草稿不启用"
+            } else {
+                "保留原顺位和命中后停止，独立草稿不启用。重新联测通过后，须单独确认发布。"
+            })
+            .text_size(13)
+            .text_color(TEAL)
+            .w_fill();
+        }
         let mut changed = false;
         ui.row().fill().gap(10).children(|ui| {
             if !narrow || !self.show_report {
@@ -279,6 +319,17 @@ impl Lab {
                     w - margin - 10. - (w * 0.40).clamp(306., 420.)
                 };
                 ui.column().w(width).h_fill().gap(6).children(|ui| {
+                    if explaining {
+                        ui.scroll()
+                            .fill()
+                            .bg(WHITE)
+                            .rounded(12)
+                            .border(1, STROKE)
+                            .p(10)
+                            .gap(7)
+                            .children(|ui| self.describe_merge(ui, s));
+                        return;
+                    }
                     ui.row()
                         .w_fill()
                         .h(32)
@@ -322,9 +373,11 @@ impl Lab {
                             .gap(7)
                             .children(|ui| {
                                 if let Some(report) = report {
-                                    render_report(ui, report, self.outputs, self.current);
+                                    render_report(ui, report, self.outputs, self.current, s.rules());
                                 } else if self.request.is_some() {
                                     hint(ui, "正在试算…");
+                                } else if self.filling() {
+                                    hint(ui, "实填值只用于本轮，点「继续联测」查看结果。");
                                 } else {
                                     ui.text("核对命中顺序与每一步的结果").font_medium().w_fill();
                                     ui.text("来源和目标留空表示未知。填写的来源只在联测样本中视作已核实。")
@@ -355,11 +408,19 @@ impl Lab {
             .report(s)
             .filter(|r| !self.current && r.positive && r.missing.is_none())
             .map(|r| r.request);
-        let seen = self.presented == ready;
-        self.presented = ready;
+        let offer = self
+            .report(s)
+            .filter(|r| {
+                matches!(self.change, Change::Publish(_)) && s.merge_candidate(r.request).is_some()
+            })
+            .map(|r| r.request);
+        let seen = self.presented == ready.or(offer);
+        self.presented = ready.or(offer);
         let mut rerun = false;
         let mut commit = false;
-        let note = self.error.unwrap_or_else(|| self.status(s));
+        let note = self
+            .error
+            .unwrap_or_else(|| self.status(s, offer.is_some()));
         if narrow {
             ui.text(note)
                 .w_fill()
@@ -399,6 +460,8 @@ impl Lab {
                 rerun = ui
                     .button(if self.filling() {
                         "继续联测"
+                    } else if self.merging() {
+                        "原位联测"
                     } else {
                         "运行联测"
                     })
@@ -407,6 +470,16 @@ impl Lab {
                     .disabled(busy || changed)
                     .clicked();
                 if self.current {
+                    return;
+                }
+                if let Some(request) = offer {
+                    commit = ui.key(("merge", request), |ui| {
+                        ui.button("原位合并…")
+                            .small()
+                            .primary()
+                            .disabled(busy || changed)
+                            .clicked()
+                    });
                     return;
                 }
                 commit = ui.key(("publish", ready), |ui| {
@@ -421,11 +494,16 @@ impl Lab {
             self.run(s);
             ui.request_repaint();
             s.wake();
-        } else if commit
-            && seen
-            && let Some(request) = ready
-        {
-            return Event::Change(self.change.clone(), Some(request), success);
+        } else if commit && seen && !busy && !changed {
+            if let Some(request) = offer {
+                self.enter_merge(s, request);
+                if self.merging() {
+                    self.show_report = narrow;
+                }
+                ui.request_repaint();
+            } else if let Some(request) = ready {
+                return Event::Change(self.change.clone(), Some(request), success);
+            }
         }
         Event::Stay
     }
@@ -568,7 +646,7 @@ fn fields(ui: &mut Ui<'_>, need: &Missing, answers: &mut [Option<String>], busy:
     changed
 }
 
-fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool) {
+fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool, book: &Book) {
     if let Some(check) = &r.source_check {
         ui.column().w_fill().gap(3).children(|ui| {
             ui.text(format!("按样本 · {}", check.sample))
@@ -588,12 +666,21 @@ fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool) {
         });
         line(ui);
     }
+    let stopped = r.stopped_by.and_then(|pin| {
+        let a = book.pinned(pin)?;
+        Some(format!(
+            "「{}」v{} 命中后停止，独立草稿未到达",
+            a.name, pin.revision
+        ))
+    });
     ui.text(if current && r.positive {
         "已完成当前版本试算"
     } else {
-        &r.summary
+        stopped.as_deref().unwrap_or(&r.summary)
     })
     .font_medium()
+    .text_size(13)
+    .line_height(18)
     .w_fill()
     .text_color(if r.positive { TEAL } else { WARN });
     if outputs {

@@ -106,13 +106,19 @@ impl Panel {
             if m.pending.is_some() {
                 // Leaving after submitting a transaction cannot undo it.
                 self.rules = None;
+            } else if let Page::Simulate(lab) = &mut m.page
+                && lab.filling()
+            {
+                s.reset_rule_sample();
+                lab.reset_fields();
+                m.notice = None;
             } else {
                 s.discard_simulation();
                 m.notice = None;
-                match &mut m.page {
-                    Page::Index => self.rules = None,
-                    Page::Simulate(lab) if lab.filling() => lab.reset_fields(),
-                    _ => m.page = Page::Index,
+                if matches!(m.page, Page::Index) {
+                    self.rules = None;
+                } else {
+                    m.page = Page::Index;
                 }
             }
         }
