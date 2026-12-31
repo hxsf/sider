@@ -255,7 +255,7 @@ impl Panel {
         let message = s.message.unwrap_or(if s.demo {
             "仅演示 · 不改动系统剪贴板"
         } else if s.transient_output() {
-            "含模板填写内容 · 仅本次使用"
+            "仅本次使用 · 不会另存到历史"
         } else if p.bypass {
             "仅跳过本次动作，隐私保护仍生效"
         } else if !p.has_steps() {

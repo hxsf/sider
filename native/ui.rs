@@ -2,6 +2,7 @@
 //! cross into the coordinator. A card is a selection, never a paste gesture.
 mod actions;
 mod activation;
+mod archive;
 mod cards;
 mod compose;
 mod fill;
@@ -116,6 +117,8 @@ pub struct Panel {
     last: Option<Screen>,
     screens: Vec<cpui::Monitor>,
     setup_layout: bool,
+    archive_layout: bool,
+    archive: archive::Archive,
     focused: bool,
     editing: bool,
     preedit: bool,
@@ -150,6 +153,8 @@ impl Panel {
             32
         } else if let Some(sheet) = &self.library {
             sheet.tag()
+        } else if s.in_archive() && s.screen == Screen::Cards {
+            self.archive_tag()
         } else if s.screen == Screen::Settings {
             self.prefs.tab as u64
         } else if self.is_first_example(s) {
@@ -204,6 +209,10 @@ impl Panel {
         }
         if s.busy() {
             self.hide(s);
+            return;
+        }
+        if s.in_archive() && s.screen == Screen::Cards {
+            self.back_archive(ui, s);
             return;
         }
         match s.screen {
@@ -276,7 +285,9 @@ impl Panel {
     }
     fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let displays = ui.monitors();
-        let setup = s.screen == Screen::Start
+        let archive = s.in_archive();
+        let setup = archive
+            || s.screen == Screen::Start
             || self.is_first_example(s)
             || ((self.in_actions(s)
                 || self.managing_rules(s)
@@ -286,11 +297,12 @@ impl Panel {
         if !self.screens.is_empty() {
             if displays != self.screens {
                 s.display_changed();
-            } else if setup == self.setup_layout {
+            } else if setup == self.setup_layout && archive == self.archive_layout {
                 return;
             }
         }
         self.setup_layout = setup;
+        self.archive_layout = archive;
         self.screens = displays.to_vec();
         let target = s.panel_point().and_then(|(x, y)| {
             #[cfg(target_os = "windows")]
@@ -307,10 +319,21 @@ impl Panel {
             .or_else(|| displays.first().copied())
         {
             let r = m.work_area;
-            let w = (r.w - 32.).clamp(360., if setup { 1000. } else { 1680. });
+            let w = (r.w - 32.).clamp(
+                360.,
+                if archive {
+                    1160.
+                } else if setup {
+                    1000.
+                } else {
+                    1680.
+                },
+            );
             // A setup decision gets its own centered card. The working panel
             // sits above the dock; only narrow navigation needs an extra row.
-            let preferred = if setup {
+            let preferred = if archive {
+                760.
+            } else if setup {
                 460.
             } else if w <= 745. {
                 360.
@@ -377,6 +400,8 @@ impl Panel {
         }
         self.focused = focused;
         let screen = s.screen;
+        let archive = s.in_archive();
+        let archive_tag = self.archive_tag();
         let filling = self.filling(s);
         if self.fill.is_some() && !filling {
             self.cancel_fill(ui, s);
@@ -524,6 +549,9 @@ impl Panel {
                     Screen::Demo if first_example => {
                         ui.key("first-example", |ui| self.first_example(ui, s, w))
                     }
+                    Screen::Cards if archive => ui.key(("archive", archive_tag), |ui| {
+                        self.draw_archive(ui, s, w, ime)
+                    }),
                     Screen::Demo | Screen::Cards => self.deck(ui, s, w, ime),
                     Screen::Preview if s.picture_selected() => self.picture_preview(ui, s, w, ime),
                     Screen::Preview if actions => {
@@ -551,6 +579,8 @@ impl Panel {
             || first_example != self.is_first_example(s)
             || editor != self.composing(s)
             || filling != self.filling(s)
+            || archive != s.in_archive()
+            || archive_tag != self.archive_tag()
             || rules != self.managing_rules(s)
             || templates != self.managing_templates(s)
             || actions != self.in_actions(s)

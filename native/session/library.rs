@@ -58,6 +58,40 @@ impl<H: Host> Session<H> {
     pub fn library_available(&self) -> bool {
         self.local.worker.is_some()
     }
+    pub fn in_archive(&self) -> bool {
+        self.archive
+    }
+    pub fn open_archive(&mut self) {
+        if !self.can_manage()
+            || self.recording == Recording::Off
+            || self.screen != Screen::Cards
+            || self.archive
+            || self.editing_copy()
+        {
+            return;
+        }
+        self.release_target();
+        self.discard_draft();
+        self.discard_preview();
+        self.scope = self.scope.wrapping_add(1);
+        self.archive = true;
+        let selected = self.selected.entry().filter(|id| self.row(*id).is_some());
+        self.selected.begin();
+        self.selected.select(selected);
+        self.message = None;
+        self.wake()
+    }
+    pub fn close_archive(&mut self) {
+        if !self.archive || !self.can_manage() {
+            return;
+        }
+        self.release_target();
+        self.cards();
+        self.archive = false;
+        self.scope = self.scope.wrapping_add(1);
+        self.message = None;
+        self.wake()
+    }
     pub fn library_loading(&self) -> bool {
         self.local.mode == Mode::Opening
     }

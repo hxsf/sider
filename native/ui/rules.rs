@@ -25,10 +25,17 @@ pub(super) struct Manager {
 
 enum Page {
     Index,
-    Edit(Box<Editor>),
+    Edit(Box<Editor>, Option<Reuse>),
     Versions(u64),
     Confirm(Confirm),
     Simulate(Box<Lab>),
+}
+
+// A reusable plan may include a verified source or the former target. An
+// unsaved editor must expire with its source, even after it has been opened.
+struct Reuse {
+    lease: cliploom::model::Lease,
+    from_last: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +64,7 @@ impl Panel {
             scope: s.scope,
             local: s.is_saved(),
             revision: s.rules().revision,
-            page: initial.map_or(Page::Index, |spec| Page::editor(None, spec)),
+            page: initial.map_or(Page::Index, |spec| Page::reuse(s, spec, false)),
             pending: None,
             notice: None,
         });
@@ -79,7 +86,7 @@ impl Panel {
                 Page::Versions(_) => 133,
                 Page::Confirm(_) => 134,
                 Page::Simulate(lab) => lab.tag(),
-                Page::Edit(editor) => 144 + editor.tag(),
+                Page::Edit(editor, _) => 144 + editor.tag(),
             },
         }
     }
@@ -172,11 +179,31 @@ fn available(s: &State) -> bool {
 
 impl Page {
     fn editor(id: Option<u64>, spec: Spec) -> Self {
-        Self::Edit(Box::new(Editor::new(id, spec)))
+        Self::Edit(Box::new(Editor::new(id, spec)), None)
+    }
+    fn reuse(s: &State, spec: Spec, from_last: bool) -> Self {
+        Self::Edit(
+            Box::new(Editor::new(None, spec)),
+            Some(Reuse {
+                lease: s.epoch().lease(),
+                from_last,
+            }),
+        )
     }
 }
 
 impl Manager {
+    fn retire_expired_editor(&mut self, s: &State) -> bool {
+        if let Page::Edit(_, Some(reuse)) = &self.page
+            && (!reuse.lease.valid() || reuse.from_last && s.last_manual_rule().is_none())
+        {
+            self.page = Page::Index;
+            self.notice = Some(("手动动作已过期，未保存草稿", WARN));
+            s.wake();
+            return true;
+        }
+        false
+    }
     fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> Event {
         if self.pending.is_some() {
             if s.updating_rules() {
@@ -186,6 +213,9 @@ impl Manager {
                 return Event::Stay;
             }
             self.settle(s);
+            return Event::Stay;
+        }
+        if self.retire_expired_editor(s) {
             return Event::Stay;
         }
         if self.revision != s.rules().revision {
@@ -207,7 +237,7 @@ impl Manager {
             Page::Index => list::index(ui, s, w, busy, self.notice),
             Page::Versions(id) => list::versions(ui, s, *id, busy, w),
             Page::Confirm(action) => list::confirm(ui, s, *action, busy),
-            Page::Edit(editor) => match editor.draw(ui, s, w, ime) {
+            Page::Edit(editor, _) => match editor.draw(ui, s, w, ime) {
                 EditEvent::Stay => Event::Stay,
                 EditEvent::Cancel => Event::Back,
                 EditEvent::Save(id, spec) if !busy => Event::Change(
@@ -231,6 +261,9 @@ impl Manager {
         request: Option<u64>,
         notice: &'static str,
     ) {
+        if self.retire_expired_editor(s) {
+            return;
+        }
         let mut expected = s.rules().clone();
         let result = expected
             .apply(self.revision, change.clone())

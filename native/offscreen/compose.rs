@@ -209,3 +209,54 @@ fn a_multibyte_overflow_requires_correction_before_the_masked_preview() {
     assert!(f.state().selected_row().unwrap().protected && !f.exposed("sample"));
     assert_eq!(f.state().stats(), (0, 0, 0));
 }
+
+#[test]
+fn paused_text_is_read_only_on_click_and_copied_only_after_review() {
+    for (w, h) in [(1680., 324.), (768., 324.), (360., 360.)] {
+        let mut f = Fixture::new_library(w, h);
+        f.click("在本机保留历史");
+        f.wait(|s| s.primed() && !s.is_saving());
+        f.shell.session.as_mut().unwrap().set_send(true);
+        f.wait(Session::primed);
+        f.toggle();
+        f.publish("retained 1");
+        f.publish("retained 2");
+        f.toggle();
+        f.click("暂停记录");
+        f.wait(Session::can_use_once);
+        f.toggle();
+        {
+            let mut body = f.board.0.lock().unwrap();
+            body.generation += 1;
+            body.data = Payload {
+                text: "new while paused".into(),
+                html: Some("<b>new while paused</b>".into()),
+                image: None,
+            };
+        }
+        (f.signal)(NativeEvent::Changed);
+        f.toggle();
+        assert!(f.state().target_available());
+        assert_eq!(f.state().stats(), (2, 0, 0));
+        let stale = f.button("仅用一次剪贴板文字");
+        f.click("仅用一次剪贴板文字");
+        f.wait(|s| s.is_draft() && s.preview().is_some_and(|p| p.ready()));
+        assert!(!f.state().target_available());
+        assert!(f.state().transient_output() && !f.state().can_save_copy());
+        assert!(!f.action(stale, Action::Click));
+        assert!(!f.exposed("保留格式") && f.exposed("仅本次使用"));
+        assert_eq!(f.state().output_text(), Some("new while paused"));
+        assert_eq!(f.state().stats(), (3, 0, 0));
+        f.click("复制纯文本");
+        f.wait(|s| !s.visible && !s.busy());
+        assert_eq!(f.state().stats(), (3, 1, 0));
+        assert_eq!(f.state().recording, Recording::Paused);
+        assert_eq!(f.state().count(), 2);
+        f.toggle();
+        assert!(!f.exposed("new while paused") && f.state().row(0).is_none());
+        f.click("从下一次复制继续记录");
+        f.wait(Session::primed);
+        assert_eq!(f.state().stats(), (3, 1, 0));
+        assert_eq!(f.state().count(), 2);
+    }
+}

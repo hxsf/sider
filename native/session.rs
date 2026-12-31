@@ -5,6 +5,7 @@ mod compose;
 pub use compose::EDIT_LIMIT;
 mod library;
 mod live;
+mod once;
 mod pictures;
 mod rules;
 mod templates;
@@ -58,6 +59,9 @@ struct Operation {
     ticket: Ticket,
     step: Step,
     source: Option<u64>,
+    // Some(None) explicitly retires an older reusable command when an
+    // occurrence-specific manual edit cannot be turned into a rule.
+    reusable: Option<Option<crate::rules::Spec>>,
     detached: bool,
 }
 // A one-shot UI effect. Cancelling it never cancels, retries or changes a write.
@@ -108,12 +112,14 @@ pub struct Session<H: Host> {
     automation: rules::Automation,
     live: live::Live,
     images: pictures::Pictures,
+    archive: bool,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
     filter: Option<u64>,
     latest: Option<(u64, u64)>,
     field: Option<FieldPaste>,
+    once: Option<once::Pending>,
     pub demo: bool,
     pub selected: Selection,
     observed_at_open: u64,
@@ -190,11 +196,13 @@ impl<H: Host> Session<H> {
             automation: Default::default(),
             live: Default::default(),
             images: Default::default(),
+            archive: false,
             ids: vec![],
             matches: vec![],
             filter: None,
             latest: None,
             field: None,
+            once: None,
             demo: false,
             selected: Selection::default(),
             observed_at_open: 0,
@@ -390,7 +398,7 @@ impl<H: Host> Session<H> {
         self.panel_key.is_some() || self.tray()
     }
     pub fn busy(&self) -> bool {
-        self.operation.is_some()
+        self.operation.is_some() || self.once.is_some()
     }
     pub fn stalled(&self) -> bool {
         self.operation
@@ -546,6 +554,8 @@ impl<H: Host> Session<H> {
         }
     }
     fn reset_view(&mut self) {
+        self.cancel_once();
+        self.archive = false;
         self.images.clear();
         self.discard_simulation();
         self.discard_draft();
@@ -698,8 +708,10 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.cancel_once();
         self.images.clear();
         self.stop_active_rules();
+        self.automation.last = None;
         self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
@@ -976,6 +988,8 @@ impl<H: Host> Session<H> {
         if !self.visible || self.busy() || self.demo || self.recording == Recording::Off {
             return;
         }
+        self.discard_draft();
+        self.discard_preview();
         self.screen = Screen::Cards;
         self.cancel_field_paste();
         // Supersede *all* older inspections, even when the new gesture can
@@ -1290,14 +1304,19 @@ impl<H: Host> Session<H> {
             let conflict = self.conflict.as_ref().ok_or(Fault::Expired)?;
             ticket.deadline = ticket.deadline.min(conflict.deadline);
         }
+        let reusable = self
+            .preview()
+            .filter(|p| !p.bypass && !p.steps.is_empty())
+            .map(|_| self.manual_rule().ok());
         self.selected.claim(view)?;
         self.empty_destination = false;
         self.deferred_destination = None;
         self.cancel_field_paste();
-        self.copy_dismissal = (intent == Intent::Copy).then_some(CopyDismissal::Submitted {
-            panel: self.visible_serial,
-            screen: self.screen,
-        });
+        self.copy_dismissal =
+            (intent == Intent::Copy && !self.archive).then_some(CopyDismissal::Submitted {
+                panel: self.visible_serial,
+                screen: self.screen,
+            });
         // Do not return focus while Enter/Space is held. Repeated keydown
         // events would otherwise reach the receiver before the paste request.
         let step = if intent.sends() {
@@ -1311,6 +1330,7 @@ impl<H: Host> Session<H> {
             ticket,
             step,
             source: Some(view.entry),
+            reusable,
             detached: false,
         });
         self.workers.pace(true);
@@ -1341,6 +1361,7 @@ impl<H: Host> Session<H> {
             ticket,
             step: Step::AwaitDirectRelease,
             source: None,
+            reusable: None,
             detached: false,
         });
         self.workers.pace(true);
@@ -1361,11 +1382,21 @@ impl<H: Host> Session<H> {
         )
         .then(|| op.ticket.permit());
         self.workers.pace(false);
+        let remember = op.ticket.permit();
         let r = if let Some(host) = self.host.as_mut() {
             finish(host, op.ticket, verified)
         } else {
             Receipt::Rejected(Fault::Unavailable)
         };
+        if !op.detached
+            && matches!(r, Receipt::Copied | Receipt::Dispatched)
+            && remember()
+            && !self.locked
+            && !self.quit
+            && let Some(plan) = op.reusable
+        {
+            self.automation.last = plan;
+        }
         // A complete dispatch and an uncertain dispatch are distinct. Neither
         // tells us whether the receiver inserted anything.
         if r.after_paste() {
@@ -1661,6 +1692,9 @@ impl<H: Host> Session<H> {
                 }
             },
             Message::Processed(reply) => self.accept_processed(*reply),
+            Message::DirectInput(id, snap) if self.once.as_ref().is_some_and(|p| p.id == id) => {
+                self.finish_once(snap);
+            }
             Message::DirectInput(id, snap) => self.direct_rules(id, snap),
             Message::Wrote(id, status) if self.handles_rewrite(id) => self.rewrite_finished(status),
             Message::Preview(reply) => self.receive_preview(*reply),
@@ -1736,7 +1770,10 @@ impl<H: Host> Session<H> {
             NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
             NativeEvent::Panel(inv)
                 if !self.locked
-                    && (!self.busy() || self.stalled() || self.waiting_for_panel_release()) =>
+                    && (!self.busy()
+                        || self.once.is_some()
+                        || self.stalled()
+                        || self.waiting_for_panel_release()) =>
             {
                 if self.visible {
                     self.dismiss()
@@ -1782,14 +1819,21 @@ impl<H: Host> Session<H> {
         if let Some(host) = self.host.as_mut() {
             host.tick()
         }
+        self.expire_once();
         let sending = self
             .operation
             .as_ref()
             .is_some_and(|op| op.ticket.intent.sends() && op.ticket.lease.valid());
         // A transient failure in this pass retires every related capability,
         // even if a second system probe would already report success.
-        let lost_send =
-            (self.direct_key.is_some() || sending || self.target.is_some()) && !self.can_send();
+        let lost_send = (self.direct_key.is_some()
+            || sending
+            || self.target.is_some()
+            || self.send_enabled && self.automation.last.is_some())
+            && !self.can_send();
+        if lost_send {
+            self.automation.last = None;
+        }
         if self.direct_key.is_some() && lost_send {
             // Never silently reactivate a global key on a later permission grant.
             self.unbind_direct();

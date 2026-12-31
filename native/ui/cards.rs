@@ -206,6 +206,12 @@ impl Panel {
                         self.first = 0
                     }
                 }
+                if !s.demo && !s.library_blocked() && w >= 520. {
+                    self.archive_button(ui, s, w);
+                    if s.in_archive() {
+                        return;
+                    }
+                }
                 if w >= 900. {
                     self.new_note(ui, s, w);
                 }
@@ -264,7 +270,12 @@ impl Panel {
             ui.clear_focus();
             ui.request_repaint();
         }
-        if original != s.screen || !s.visible || self.library.is_some() || s.editing_copy() {
+        if original != s.screen
+            || !s.visible
+            || self.library.is_some()
+            || s.editing_copy()
+            || s.in_archive()
+        {
             return;
         }
         let margin = if ui.window_size().1 < 352. {
@@ -403,7 +414,12 @@ impl Panel {
                     self.actions(ui, s, enabled, w)
                 }
             });
-        if original != s.screen || !s.visible || self.library.is_some() || s.editing_copy() {
+        if original != s.screen
+            || !s.visible
+            || self.library.is_some()
+            || s.editing_copy()
+            || s.in_archive()
+        {
             return;
         }
         if keyboard {
@@ -546,16 +562,72 @@ impl Panel {
                 (format!("复制后面板收起，按 {key} 粘贴"), MUTED)
             }
         };
+        if !s.demo && s.recording == Recording::Paused && !s.library_blocked() {
+            let once = ui
+                .button(if w >= 900. {
+                    "仅用一次剪贴板文字"
+                } else {
+                    "仅用一次"
+                })
+                .aria_label("仅用一次剪贴板文字")
+                .icon(I::Clipboard)
+                .small()
+                .outline()
+                .tooltip("只读取当前文字，预览后可手动复制。保持暂停，不加入历史")
+                .disabled(!s.can_use_once());
+            if (if w < 500. && count > 0 {
+                once.icon_only()
+            } else {
+                once
+            })
+            .clicked()
+            {
+                ui.clear_focus();
+                self.editing = false;
+                if let Err(e) = s.request_once() {
+                    s.message = Some(e.message());
+                }
+                ui.request_repaint();
+            }
+        }
         ui.text(msg)
             .w_fill()
             .truncate()
             .text_size(13)
             .text_color(color);
+        if w < 520. && !s.demo && !s.library_blocked() {
+            self.archive_button(ui, s, w);
+            if s.in_archive() {
+                return;
+            }
+        }
         if w < 900. {
             self.new_note(ui, s, w);
         }
     }
 
+    fn archive_button(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
+        let button = ui
+            .button("资料库")
+            .aria_label("资料库")
+            .small()
+            .icon(I::Folders)
+            .outline()
+            .tooltip("浏览和整理记录，复制后保持打开")
+            .disabled(s.busy() || s.editing_copy());
+        if (if w >= 1000. {
+            button
+        } else {
+            button.icon_only()
+        })
+        .clicked()
+        {
+            ui.clear_focus();
+            self.editing = false;
+            s.open_archive();
+            ui.request_repaint();
+        }
+    }
     fn new_note(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) {
         if s.demo || s.library_blocked() || s.recording == Recording::Off {
             return;
@@ -837,7 +909,7 @@ impl Panel {
             });
     }
 
-    fn actions(&mut self, ui: &mut Ui<'_>, s: &mut State, enabled: bool, w: f32) {
+    pub(super) fn actions(&mut self, ui: &mut Ui<'_>, s: &mut State, enabled: bool, w: f32) {
         if s.picture_selected() || s.rich_output() {
             Self::copy_representation(ui, s, enabled);
             return;
@@ -903,7 +975,9 @@ impl Panel {
                     } else {
                         "复制纯文本"
                     })
-                    .tooltip(if s.can_hide() {
+                    .tooltip(if s.in_archive() {
+                        "只复制到剪贴板，资料库保持打开"
+                    } else if s.can_hide() {
                         "复制纯文本并收起面板，不发送粘贴按键"
                     } else {
                         "复制纯文本，不发送粘贴按键"
@@ -1105,7 +1179,7 @@ impl Panel {
         } else if s.demo {
             "示例内容 · 不写入系统"
         } else if s.transient_output() {
-            "含模板填写内容 · 仅本次使用"
+            "仅本次使用 · 不会另存到历史"
         } else if s.is_draft() {
             "临时副本 · 返回时丢弃"
         } else if row.protected {

@@ -1,6 +1,8 @@
 //! One storage owner per profile. No clipboard or UI object is accessible to
 //! this worker. Only final, policy-filtered payloads and metadata go in.
 mod db;
+#[cfg(all(test, target_os = "macos"))]
+mod guest;
 mod keys;
 use crate::rules::{book::Book, plan};
 use crate::{

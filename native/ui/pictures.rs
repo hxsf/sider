@@ -56,7 +56,13 @@ pub(super) fn description(pic: &Picture) -> String {
     format!("{} · {} × {} 像素", pic.kind.label(), pic.width, pic.height)
 }
 
-fn image(ui: &mut Ui<'_>, pic: &Picture, bitmap: Option<&Bitmap>, width: f32, height: f32) {
+pub(super) fn image(
+    ui: &mut Ui<'_>,
+    pic: &Picture,
+    bitmap: Option<&Bitmap>,
+    width: f32,
+    height: f32,
+) {
     if let Some(bitmap) = bitmap {
         let (w, h) = (pic.width.max(1) as f32, pic.height.max(1) as f32);
         let scale = (width.max(1.) / w).min(height.max(1.) / h).min(1.);

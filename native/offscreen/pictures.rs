@@ -16,7 +16,7 @@ fn rich() -> Payload {
 
 // The orange disk and diagonal ridges make a crop, stretch, or swapped
 // channel obvious in the rendered review frames. The sky has partial alpha.
-fn landscape(w: u32, h: u32) -> Payload {
+pub(super) fn landscape(w: u32, h: u32) -> Payload {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h as i32 {
         for x in 0..w as i32 {

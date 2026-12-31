@@ -349,6 +349,8 @@ fn a_late_load_preserves_the_screen_chosen_while_opening() {
 
 #[path = "library/actions.rs"]
 mod actions;
+#[path = "library/once.rs"]
+mod once;
 
 #[test]
 fn a_missing_version_is_not_an_authorization_to_use_an_empty_destination() {

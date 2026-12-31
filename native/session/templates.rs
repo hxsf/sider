@@ -55,6 +55,9 @@ impl<H: Host> Session<H> {
         self.discard_simulation();
         let mut candidate = self.templates.clone();
         candidate.apply(change.clone())?;
+        if change.delete_id().is_some() {
+            self.automation.last = None;
+        }
         self.release_target();
         if self.is_saved() {
             self.enqueue(

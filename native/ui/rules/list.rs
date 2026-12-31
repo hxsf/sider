@@ -39,6 +39,22 @@ pub(super) fn index(
                 hint(ui, format!("{} / 64", book.entries.len()));
             }
             ui.row().w_fill().h(30).drag_window();
+            if let Some(spec) = s.last_manual_rule() {
+                let last = ui
+                    .button(if narrow {
+                        "上次动作"
+                    } else {
+                        "上次手动动作"
+                    })
+                    .aria_label("上次手动动作")
+                    .small()
+                    .outline()
+                    .tooltip("用最近一次成功复制或粘贴的手动配置新建规则，不包含原文和填写值")
+                    .disabled(busy || full);
+                if last.clicked() {
+                    event = Event::Open(Page::reuse(s, spec, true));
+                }
+            }
             let label = if book.paused {
                 "恢复普通规则"
             } else {

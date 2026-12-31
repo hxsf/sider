@@ -16,6 +16,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Automation {
     pub(super) book: Arc<Book>,
+    pub(super) last: Option<Spec>,
     proof: Option<Proof>,
     pub(super) allow_writeback: bool,
 }
@@ -235,6 +236,19 @@ impl<H: Host> Session<H> {
 
     /// A manual step is reusable as configuration only. Neither occurrences
     /// in a particular URL, filled answers, nor an inferred source is copied.
+    pub fn last_manual_rule(&self) -> Option<Spec> {
+        if !self.visible
+            || self.locked
+            || self.quit
+            || self.demo
+            || self.storage_busy()
+            || self.screen != Screen::Settings
+        {
+            return None;
+        }
+        self.automation.last.clone()
+    }
+
     pub fn manual_rule(&self) -> Result<Spec, &'static str> {
         if self.demo
             || !self.can_transform()

@@ -111,6 +111,26 @@ impl<H: Host> Session<H> {
             applied: vec![],
         };
         let transient = from.is_some() && self.transient_output();
+        self.preview_draft(item, parent, transient);
+        Ok(())
+    }
+    pub(super) fn preview_once(&mut self, snapshot: Snapshot) {
+        // A single-use request promises only plain text. It must not also
+        // enable the original rich representation or retain a history ID.
+        let item = Entry {
+            id: 0,
+            data: Arc::new(Payload::plain(snapshot.data.text)),
+            origin: snapshot.origin,
+            protected: snapshot.protected,
+            seen: Instant::now(),
+            created_ms: now_ms(),
+            favorite: false,
+            group: None,
+            applied: vec![],
+        };
+        self.preview_draft(item, None, true);
+    }
+    fn preview_draft(&mut self, item: Entry, parent: Option<u64>, transient: bool) {
         self.discard_preview();
         self.draft = Draft {
             transient,
@@ -122,7 +142,6 @@ impl<H: Host> Session<H> {
         self.selected.select(Some(0));
         self.screen = Screen::Preview;
         self.rebuild_preview(false);
-        Ok(())
     }
     pub fn is_draft(&self) -> bool {
         self.selected.entry() == Some(0) && self.draft_row().is_some()

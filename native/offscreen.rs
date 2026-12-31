@@ -851,11 +851,13 @@ fn repeated_reopen_and_search_at_history_limit() {
 }
 
 mod actions;
+mod archive;
 mod compose;
 mod fill;
 mod library;
 #[cfg(any(target_os = "macos", windows))]
 mod pictures;
+mod reuse;
 mod review;
 mod rule_editor;
 mod templates;
