@@ -1,6 +1,6 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B18 日用试用版](m1/README.md) · 0.5.0-alpha.8**　Apple Silicon Mac 按 **Control + Option + V**，Windows ARM64 按 **Ctrl + Alt + V** 呼出快捷面板。按卡片上的 Command 或 Ctrl 加数字选中，再单独确认复制。连续取用多条记录时，点「资料库」或文件夹图标。
+**[B22 日用试用版](m1/README.md) · 0.5.0-alpha.12**　Apple Silicon Mac 按 **Control + Option + V**，Windows ARM64 按 **Ctrl + Alt + V** 呼出快捷面板。按卡片上的 Command 或 Ctrl 加数字选中，再单独确认复制。连续取用多条记录时，点「资料库」或文件夹图标。
 
 | 想做什么 | 从这里开始 |
 |---|---|
@@ -11,11 +11,13 @@
 | 清理网址、排版 JSON、整理名单或修改一份副本 | [动作与编辑](m1/actions.md) |
 | 制作 Markdown 链接或自建带变量的模板 | [套用和自建模板](m1/templates.md) |
 | 自动整理历史，联测并发布可复用流程 | [规则与流程](m1/rules.md) |
-| 核对 B18 试用包、客机结果和离屏负载 | [B18 选卡与遮盖恢复实测](m1/quick-validation.md) · [构建说明](m1/build.md) |
+| 合并同一范围内被前一条规则挡住的步骤 | [原位联测与发布](m1/merge.md) |
+| 核对 B22 试用包、输入与搜索 | [B22 双端实测](m1/input.md) · [构建说明](m1/build.md) |
+| 核对数字选择、遮盖恢复与千条记录离屏计时 | [B18 选卡与遮盖恢复](m1/quick-validation.md) |
 | 查看已支持的功能和待验项目 | [M1 进度与证据](m1/progress.md) |
 | 查看较早版本的验收记录 | [B17 资料库实测](m1/archive-validation.md) · [B16 图片与富文本实测](m1/media-validation.md) · [B15 规则实测](m1/rules-validation.md) · [B11 至 B14 日用实测](m1/daily-validation.md) |
 
-B18 两台 ARM64 客机均验证数字选卡后手动复制的系统回读。Windows 用新库验证重开后恢复遮盖和收藏。Mac 在独立不可用库下验证临时编辑，另以临时记录验证选卡。
+日常试用可以先看[中文搜索和选词](m1/input.md)、[如何恢复暂停的记录](m1/quick-validation.md)和[把未到达的步骤并入前一条规则](m1/merge.md)。
 
 **B10 本机历史**　保留[原试用步骤](m1/README.md#三分钟试用重开应用找回收藏)和[两台客机重开后的实测记录](m1/validation.md)。
 

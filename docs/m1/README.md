@@ -1,17 +1,17 @@
 # Cliploom M1 · 日用指南
 
-**B18 · 0.5.0-alpha.8 · Apple Silicon Mac 和 Windows ARM64**
+**B22 · 0.5.0-alpha.12 · Apple Silicon Mac 和 Windows ARM64**
 
 只在几个窗口间临时搬运内容，选「开启本次记录」。想在明天继续用今天的内容，选「在本机保留历史」。首次打开时记录关闭，两种方式都从准备好后的新复制开始。**图片记录默认关闭，文字默认复制为纯文本。**
 
-[资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [B18 实测与文件核对](quick-validation.md) · [M1 进度](progress.md)
+[资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Quick-arm64-B18.zip`，打开 Cliploom.app | Control + Option + V | Command + V |
-| Windows ARM64 | 运行 `Cliploom-M1-Quick-ARM64-B18.exe` | Ctrl + Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B22.zip`，打开 Cliploom.app | Control + Option + V | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B22.zip`，运行 Cliploom.exe | Ctrl + Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点复制按钮，再回到目标窗口用系统粘贴键。电源图标退出应用。
 
@@ -114,6 +114,8 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 
 ## 搜索、选择和分组
 
+在 Mac 快捷面板直接输入拼音即可开始搜索。也可按 **Command + F** 或 Windows 的 **Ctrl + F** 聚焦搜索框。选词后再按一次回车，选中最新的可用结果。搜索仍在进行时不会提前提交。选中后按空格预览。详见[系统拼音与搜索操作](input.md)。
+
 - **查找**　在搜索框输入正文中的字词或来源名。支持中文单字、全半角和大小写匹配。来源标作「推测」或「未知」时，不能据此确认提供内容的应用。
 - **选择**　搜索框回车先移到结果。卡片区可用左右方向键选择、空格预览。默认仅复制模式下，确认请点复制按钮，或用 Tab 移到按钮后按回车。
 - **有新记录时**　当前卡片保持原位。点新增条数刷新，关键词会保留，选择会清空。相邻的相同普通记录可显示为一张带次数的卡片。删除时仅删除当前这次复制，不会连带删除另一次。
@@ -167,4 +169,4 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 
 当前日用包包含[分阶段计划](../0.3/06-integration.md)中的资料库、本机历史、动作与编辑、变量模板、规则与顺序流程，以及静态图片与富文本。两端实测使用 ARM64 虚拟机和合成内容。独立 Windows 真机、原生 MSVC 构建、x64 和跨账户迁移仍待验证。
 
-[B18 选卡与遮盖恢复](quick-validation.md) · [B17 资料库实测](archive-validation.md) · [B16 图片与富文本实测](media-validation.md) · [B15 规则实测](rules-validation.md) · [B11 至 B14 实测](daily-validation.md) · [B10 本机历史实测](validation.md) · [源码构建](build.md) · [存储设计](../0.3/05-storage.md) · [M0 试用记录](../m0/preview.md) · [项目首页](../../README.md)
+[B22 输入与搜索](input.md) · [B19 原位合并](merge.md) · [B18 选卡与遮盖恢复](quick-validation.md) · [B17 资料库实测](archive-validation.md) · [B16 图片与富文本实测](media-validation.md) · [B15 规则实测](rules-validation.md) · [B11 至 B14 实测](daily-validation.md) · [B10 本机历史实测](validation.md) · [源码构建](build.md) · [存储设计](../0.3/05-storage.md) · [M0 试用记录](../m0/preview.md) · [项目首页](../../README.md)
