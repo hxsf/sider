@@ -11,11 +11,13 @@ pub(super) fn draw(
     ui: &mut Ui<'_>,
     p: &Preview,
     input: &str,
+    source: &str,
     editable: bool,
     tall: bool,
     edit: &mut Option<Edit>,
 ) {
     let last = p.steps.last().copied();
+    let short = ui.window_size().1 < SHORT_DESKTOP;
     let json = matches!(last, Some(Action::PrettyJson | Action::CompactJson));
     let title = if p.frozen {
         "仅复制当前结果"
@@ -76,22 +78,24 @@ pub(super) fn draw(
                 skin.accent = ACTIVE;
                 skin.font_size_sm = 14.;
                 ui.with_theme(skin, |ui| {
-                    for (label, original) in [("原文", true), ("处理结果", false)] {
-                        let on = p.bypass == original;
-                        let b = ui
-                            .button(label)
-                            .aria_label(if original {
-                                "查看原文"
-                            } else {
-                                "查看处理结果"
-                            })
-                            .w(100)
-                            .small()
-                            .disabled(!editable);
-                        if (if on { b.primary() } else { b.ghost() }).clicked() && !on {
-                            *edit = Some(Edit::Bypass(original));
+                    ui.key(("output", p.request, p.view.revision, p.pending), |ui| {
+                        for (text, original) in [(source, true), ("处理结果", false)] {
+                            let on = p.bypass == original;
+                            let b = ui
+                                .button(format!("使用{text}"))
+                                .aria_description(if on {
+                                    "当前输出，复制或粘贴需另行确认"
+                                } else {
+                                    "切换本次输出，复制或粘贴需另行确认"
+                                })
+                                .w(124)
+                                .small()
+                                .disabled(!editable);
+                            if (if on { b.primary() } else { b.ghost() }).clicked() && !on {
+                                *edit = Some(Edit::Bypass(original));
+                            }
                         }
-                    }
+                    });
                 });
                 ui.spacer();
                 hint(ui, "纯文本输出");
@@ -103,7 +107,13 @@ pub(super) fn draw(
     ui.key(("comparison", p.steps.len(), p.bypass), |ui| {
         ui.scroll()
             .fill()
-            .gap(if tall { 12 } else { 7 })
+            .gap(if tall {
+                12
+            } else if short {
+                3
+            } else {
+                7
+            })
             .children(|ui| {
                 let result = p.result.as_ref().map(|d| d.text.as_str());
                 let auto = p.automatic && !p.matched.is_empty() && !p.bypass;
@@ -113,7 +123,14 @@ pub(super) fn draw(
                     block(ui, &automatic.text, WASH, tall, None);
                 } else if !auto || p.bypass {
                     let original_link = p.steps.as_slice() == [Action::CleanLink] && !p.automatic;
-                    caption(ui, if original_link { "原链接" } else { "原文" });
+                    caption(
+                        ui,
+                        if original_link && source == "原文" {
+                            "原链接"
+                        } else {
+                            source
+                        },
+                    );
                     let marks = original_link.then(|| deleted(input, result?, p)).flatten();
                     exact_removals = marks.is_some();
                     block(ui, input, if json { CODE } else { WASH }, tall, marks);
@@ -229,10 +246,17 @@ fn caption(ui: &mut Ui<'_>, text: &str) {
 fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(&str, bool)>>) {
     let color = if bg == RESULT { TEAL } else { INK };
     let shown = prefix(text, LIMIT);
+    let short = ui.window_size().1 < SHORT_DESKTOP;
     ui.column()
         .w_fill()
         .px(16)
-        .py(if tall { 17 } else { 11 })
+        .py(if tall {
+            17
+        } else if short {
+            6
+        } else {
+            11
+        })
         .rounded(10)
         .bg(bg)
         .children(|ui| {

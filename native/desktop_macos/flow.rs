@@ -187,11 +187,21 @@ impl Flow {
             }
             Step::Conflict(old) if s.screen == Screen::Conflict && !s.busy() => {
                 assert!(
-                    in_tree(ctx, "剪贴板已更新") && !s.can_replace() && !in_tree(ctx, "仍要替换…")
+                    in_tree(ctx, "剪贴板已更新")
+                        && !s.can_replace()
+                        && !in_tree(ctx, "仍要替换…")
+                        && !in_tree(ctx, "仅复制旧结果…")
                 );
                 if s.count() == 2 {
                     self.unchanged(b, s, 2, 0);
-                    click(ctx, "保留新内容");
+                    click(
+                        ctx,
+                        if in_tree(ctx, "保留当前内容") {
+                            "保留当前内容"
+                        } else {
+                            "保留新内容"
+                        },
+                    );
                     self.step = Step::Keep;
                 } else {
                     self.unchanged(b, s, 3, 0);
@@ -201,15 +211,29 @@ impl Flow {
                 }
             }
             Step::Keep if !s.visible => {
-                assert!(!in_tree(ctx, "保留新内容") && !in_tree(ctx, "合成记录"));
+                assert!(
+                    !in_tree(ctx, "保留新内容")
+                        && !in_tree(ctx, "保留当前内容")
+                        && !in_tree(ctx, "合成记录")
+                );
                 return false;
             }
             Step::UpdateAgain(old) if s.count() == 4 => {
                 assert_eq!(s.screen, Screen::Conflict);
                 assert!(
-                    in_tree(ctx, "剪贴板已更新") && !s.can_replace() && !in_tree(ctx, "仍要替换…")
+                    in_tree(ctx, "剪贴板已更新")
+                        && !s.can_replace()
+                        && !in_tree(ctx, "仍要替换…")
+                        && !in_tree(ctx, "仅复制旧结果…")
                 );
-                click(ctx, "刷新重选");
+                click(
+                    ctx,
+                    if in_tree(ctx, "返回历史并刷新") {
+                        "返回历史并刷新"
+                    } else {
+                        "刷新重选"
+                    },
+                );
                 self.step = Step::Refresh(old);
             }
             Step::Refresh(old) if s.screen == Screen::Cards && s.anchor_ready() => {

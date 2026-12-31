@@ -12,7 +12,6 @@ pub(super) enum Decision {
 impl Editor {
     pub(super) fn desktop_header(&mut self, ui: &mut Ui<'_>, s: &State, w: f32, ime: bool) -> bool {
         let existing = self.id.and_then(|id| s.rules().record(id));
-        let published = existing.and_then(|r| r.published());
         let flow = self.spec.hook == Hook::Flow;
         let mut undo = false;
         ui.row()
@@ -62,7 +61,7 @@ impl Editor {
             (Hook::Block, "禁止保存"),
         ]
         .into_iter()
-        .filter(|(h, _)| published.is_none_or(|v| (*h == Hook::Flow) == (v.hook == Hook::Flow)))
+        .filter(|(h, _)| self.allows_hook(*h))
         .collect::<Vec<_>>();
         ui.row()
             .w_fill()
@@ -120,7 +119,7 @@ impl Editor {
                 ui.scroll()
                     .fill()
                     .gap(10)
-                    .children(|ui| sample::flow(ui, s, &self.spec));
+                    .children(|ui| sample::flow(ui, s, &self.definition()));
             });
             return;
         }
@@ -191,6 +190,7 @@ impl Editor {
         };
         for (i, test) in group.tests.iter_mut().enumerate() {
             let label = format!("条件 {}", i + 1);
+            let inactive = !paste && test.field == Field::Target;
             ui.key(("condition", i), |ui| {
                 ui.row()
                     .w_fill()
@@ -203,10 +203,13 @@ impl Editor {
                             .text_color(MUTED)
                             .text_align(cpui::Align::Center);
                         if ui
-                            .select(&mut test.field, &choices)
+                            .select(
+                                &mut test.field,
+                                if inactive { &TARGET_ROW[..] } else { &choices },
+                            )
                             .w(205)
                             .aria_label(format!("{label} · 字段"))
-                            .disabled(ime)
+                            .disabled(ime || inactive)
                             .changed()
                         {
                             test.value = if test.field == Field::Kind {
@@ -225,7 +228,7 @@ impl Editor {
                         ui.select(&mut test.not, &[(false, yes), (true, no)])
                             .w(150)
                             .aria_label(format!("{label} · 取反"))
-                            .disabled(ime);
+                            .disabled(ime || inactive);
                         let value = if test.field == Field::Kind {
                             let mut kind = test.value.as_str();
                             let v = ui
@@ -242,12 +245,9 @@ impl Editor {
                             let v = ui
                                 .text_input(&mut test.value)
                                 .w_fill()
+                                .disabled(inactive)
                                 .aria_label(format!("{label} · 值"))
-                                .placeholder(match test.field {
-                                    Field::Source | Field::Target => "输入应用全名",
-                                    Field::Regex => "输入正则表达式，最多 256 字节",
-                                    _ => "输入要匹配的文字",
-                                })
+                                .placeholder(placeholder(test.field))
                                 .max_length(4097)
                                 .response();
                             if v.changed() {
@@ -292,7 +292,18 @@ impl Editor {
                     group.tests.push(empty_test());
                 }
                 ui.spacer();
-                ui.text(help).text_size(13).text_color(MUTED);
+                let prompt = if !paste && group.has_target() {
+                    Some(PASTE_TARGET)
+                } else if group.tests.iter().any(pending_source) {
+                    Some(SOURCE_CHOICE)
+                } else if group.tests.iter().any(name_warning) {
+                    Some(WINDOWS_NAME)
+                } else {
+                    None
+                };
+                ui.text(prompt.unwrap_or(help))
+                    .text_size(13)
+                    .text_color(if prompt.is_some() { WARN } else { MUTED });
             });
         if let Some(i) = remove {
             group.tests.remove(i);
@@ -443,6 +454,8 @@ impl Editor {
                         .aria_label("命中后停止")
                         .min_h(32)
                         .disabled(ime);
+                } else if let Some(note) = self.conversion_note() {
+                    ui.text(note).text_size(13).w_fill().text_color(WARN);
                 } else {
                     hint(
                         ui,
@@ -466,12 +479,18 @@ impl Editor {
                 {
                     next = Decision::Save;
                 }
+                let pending = self.spec.hook != Hook::Flow
+                    && self.spec.conditions.tests.iter().any(pending_source);
                 if ui
                     .button("模拟运行")
                     .w(178)
                     .primary()
-                    .disabled(disabled)
-                    .tooltip("先保存草稿，再用独立样本联测。不会直接启用。")
+                    .disabled(disabled || pending)
+                    .tooltip(if pending {
+                        SOURCE_CHOICE
+                    } else {
+                        "先保存草稿，再用独立样本联测。不会直接启用。"
+                    })
                     .clicked()
                 {
                     next = Decision::Simulate;

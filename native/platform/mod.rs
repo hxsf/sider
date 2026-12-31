@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 mod application;
 mod key;
+mod notice;
+pub use crate::engine::Receipt as Notice;
 pub use application::application_name;
 pub use key::Key;
 
@@ -58,6 +60,9 @@ pub enum Fault {
     Unsupported,
     TooLarge,
     Sensitive,
+    MissingLinkTitle,
+    MissingRequired,
+    RuleStopped,
     Invalid,
     Conflict,
     Expired,
@@ -107,8 +112,13 @@ pub enum Written {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Sent {
+    /// The whole paste request was posted. Insertion remains unverified.
     Dispatched,
+    /// The platform declined before calling the system input API.
     None,
+    /// The system input API was called and accepted zero events.
+    Zero,
+    /// An attempted request was partial or its result cannot be established.
     Unknown,
 }
 
@@ -169,6 +179,13 @@ pub trait Host: Sized + 'static {
     fn tick(&mut self) {}
     /// Brief status-only acknowledgement after a confirmed plain copy and hide.
     fn copy_feedback(&mut self) {}
+    /// Status only. Never activate, hold a target or include any user data.
+    fn show_notice(&mut self, notice: Notice) {
+        if notice.is_copy() {
+            self.copy_feedback();
+        }
+    }
+    fn dismiss_notice(&mut self) {}
     /// Screen hint only. Physical desktop pixels on Windows, logical points on macOS.
     fn panel_point(&self) -> Option<(f32, f32)> {
         None

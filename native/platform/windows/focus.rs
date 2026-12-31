@@ -546,7 +546,7 @@ impl Focus {
         // No automatic fallback, extra input, or repeated request on partial delivery.
         match unsafe { SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) } {
             4 => Sent::Dispatched,
-            0 => Sent::None,
+            0 => Sent::Zero,
             _ => Sent::Unknown,
         }
     }

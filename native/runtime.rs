@@ -313,6 +313,7 @@ pub struct Workers {
     query_number: Arc<AtomicU64>,
     query_wake: SyncSender<()>,
     fast: Arc<AtomicBool>,
+    feedback_until: Arc<Mutex<Option<Instant>>>,
     clock: thread::Thread,
     stop: Arc<AtomicBool>,
 }
@@ -380,6 +381,7 @@ impl Workers {
         let search = Arc::new(Mutex::new(None::<Compute>));
         let query_number = Arc::new(AtomicU64::new(0));
         let fast = Arc::new(AtomicBool::new(false));
+        let feedback_until = Arc::new(Mutex::new(None::<Instant>));
 
         {
             let pending = signals.pending.clone();
@@ -520,6 +522,7 @@ impl Workers {
         // A clock, not an animation loop. A hidden idle window is never woken
         // just to poll the clipboard or check a second-instance activation.
         let clock = {
+            let feedback_until = feedback_until.clone();
             let (stop, fast, sink, wake) = (
                 stop.clone(),
                 fast.clone(),
@@ -548,12 +551,18 @@ impl Workers {
                             check_at = due.map_or(activation_at, |at| activation_at.min(at));
                         }
                         let spin = fast.load(Ordering::Acquire);
-                        if spin {
+                        // A visible copy receipt is a short exception to
+                        // idle sleep. Recheck only its token on the owning
+                        // thread. No new timer thread or hidden panel draw.
+                        let feedback = feedback_until.lock().unwrap().is_some_and(|t| now < t);
+                        if spin || feedback {
                             wake.wake()
                         }
                         let wait = check_at.saturating_duration_since(Instant::now());
                         thread::park_timeout(if spin {
                             wait.min(Duration::from_millis(10))
+                        } else if feedback {
+                            wait.min(Duration::from_millis(150))
                         } else {
                             wait
                         });
@@ -576,9 +585,14 @@ impl Workers {
             clock,
             stop,
             fast,
+            feedback_until,
             replace: board.can_replace(),
             board,
         })
+    }
+    pub(crate) fn feedback_until(&self, until: Option<Instant>) {
+        *self.feedback_until.lock().unwrap() = until;
+        self.clock.unpark();
     }
     pub fn pace(&self, active: bool) {
         if self.fast.swap(active, Ordering::AcqRel) != active {

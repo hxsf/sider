@@ -1,5 +1,5 @@
-//! Display and search aliases only. Keep the original identifier and source
-//! evidence intact for storage, exclusions and rule evaluation.
+//! Display aliases also support search and conservative pre-read exclusions.
+//! Storage and rule evaluation retain the original identifier and evidence.
 use super::Origin;
 
 impl Origin {

@@ -1357,11 +1357,17 @@ impl Panel {
                     && !self.in_actions(s)
                     && w >= 850.
                     && ui.window_size().1 >= 440.;
+                let history_copy = original
+                    && !processed
+                    && s.selected_row()
+                        .is_some_and(|row| !row.protected && !row.applied.is_empty());
                 let document =
                     !overlay && self.in_actions(s) && w >= 880. && ui.window_size().1 >= 400.;
                 let copy = ui
                     .button(if archive {
                         "仅复制"
+                    } else if history_copy {
+                        "复制历史副本"
                     } else if (original || desktop) && !processed && !plain_only {
                         "复制原文"
                     } else if processed && w >= 410. {
@@ -1371,7 +1377,9 @@ impl Panel {
                     } else {
                         "复制纯文本"
                     })
-                    .aria_label(if processed {
+                    .aria_label(if history_copy {
+                        "复制历史副本"
+                    } else if processed {
                         "复制结果"
                     } else {
                         "复制纯文本"
@@ -1443,7 +1451,9 @@ impl Panel {
                     let label = if original {
                         format!(
                             "{} {}",
-                            if plain_only {
+                            if history_copy {
+                                "粘贴历史副本至"
+                            } else if plain_only {
                                 "粘贴文本至"
                             } else {
                                 "粘贴原文至"
@@ -1465,7 +1475,12 @@ impl Panel {
                     } else {
                         format!("{verb} {target}")
                     };
-                    let action = if processed {
+                    let action = if history_copy {
+                        format!(
+                            "粘贴历史副本至 {}",
+                            display_name(&application_label(app), 80)
+                        )
+                    } else if processed {
                         format!("将处理结果粘贴到 {}", display_name(app, 80))
                     } else {
                         format!("以纯文本粘贴到 {}", display_name(app, 80))
@@ -1477,7 +1492,13 @@ impl Panel {
                         .tooltip(action)
                         .disabled(!enabled || !s.anchor_ready());
                     if (if original {
-                        paste.w(if w >= 950. { 244 } else { 184 })
+                        paste.w(if history_copy {
+                            if w >= 950. { 266 } else { 228 }
+                        } else if w >= 950. {
+                            244
+                        } else {
+                            184
+                        })
                     } else if document {
                         paste.w(228)
                     } else if desktop {
@@ -1600,6 +1621,10 @@ impl Panel {
                         })
                         .collect::<Vec<_>>()
                         .join(" → ");
+                    ui.text("复制时已整理 · 仅保留历史副本，无法恢复处理前的内容")
+                        .w_fill()
+                        .font_medium()
+                        .text_size(14);
                     ui.text(format!("历史处理 · {names}"))
                         .w_fill()
                         .text_color(TEAL)
@@ -1957,6 +1982,19 @@ fn brightness(c: Color) -> f32 {
     0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
 }
 
+fn swatch_ink(background: Color) -> Color {
+    // The swatch is the user's color. Only the lettering may change.
+    let level = brightness(background) + 0.05;
+    if 1.05 / level >= 4.5 {
+        WHITE
+    } else if level / (brightness(INK) + 0.05) >= 4.5 {
+        INK
+    } else {
+        // If white fails, black is guaranteed at least 4.66:1.
+        Color::hex(0)
+    }
+}
+
 impl CardPaint {
     fn for_icon(art: Option<&Artwork>, dark: bool) -> Self {
         let (base, border, hover) = if dark {
@@ -2207,11 +2245,10 @@ fn card(
                                 Kind::Color(c) => {
                                     ui.column().fill().bg(c).rounded(8).p(13).children(|ui| {
                                         ui.spacer();
-                                        let light = brightness(c);
                                         ui.text(text)
                                             .text_size(23)
                                             .font_medium()
-                                            .text_color(if light > 0.25 { INK } else { WHITE });
+                                            .text_color(swatch_ink(c));
                                     });
                                 }
                                 Kind::Link => {
@@ -2442,6 +2479,40 @@ mod tests {
                             "contrast for #{rgb:06x} (dark={dark})"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mid_gray_swatches_keep_the_exact_sample_and_change_only_the_ink() {
+        for (text, rgb) in [("#888888", 0x888888), ("#898989", 0x898989)] {
+            let Kind::Color(sample) = classify(text).0 else {
+                panic!("missing color for {text}")
+            };
+            assert_eq!(sample, Color::hex(rgb));
+            assert_eq!(swatch_ink(sample), Color::hex(0));
+        }
+        assert_eq!(swatch_ink(TEAL), WHITE);
+        assert_eq!(swatch_ink(WHITE), INK);
+    }
+
+    #[test]
+    fn swatch_text_meets_contrast_on_every_gray_and_a_color_grid() {
+        let check = |rgb| {
+            let sample = Color::hex(rgb);
+            let a = brightness(sample) + 0.05;
+            let b = brightness(swatch_ink(sample)) + 0.05;
+            let contrast = a.max(b) / a.min(b);
+            assert!(contrast >= 4.5, "#{rgb:06x} contrast {contrast}");
+        };
+        for gray in 0..=255 {
+            check(gray * 0x010101);
+        }
+        for r in (0..=255).step_by(17) {
+            for g in (0..=255).step_by(17) {
+                for b in (0..=255).step_by(17) {
+                    check((r << 16) | (g << 8) | b);
                 }
             }
         }

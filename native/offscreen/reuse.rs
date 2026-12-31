@@ -16,7 +16,11 @@ const TARGET: &str = "合成验收接收端长名称测试";
 const TITLE: &str = "filled-only-for-this-preview";
 
 fn cards(automatic: bool) -> Fixture {
-    let mut f = Fixture::new(768., 324.);
+    cards_from(automatic, Origin::Unknown, 768., 324.)
+}
+
+fn cards_from(automatic: bool, origin: Origin, w: f32, h: f32) -> Fixture {
+    let mut f = Fixture::new(w, h);
     f.click("开启本次记录");
     f.wait(Session::primed);
     let app = f.shell.session.as_mut().unwrap();
@@ -47,6 +51,7 @@ fn cards(automatic: bool) -> Fixture {
     }
     f.wait(Session::primed);
     f.toggle();
+    f.board.0.lock().unwrap().origin = origin;
     f.publish(SOURCE);
     f.toggle();
     assert!(f.state().target_available());
@@ -57,7 +62,11 @@ fn settings(f: &mut Fixture) {
     if !f.state().visible {
         f.toggle();
     }
-    f.click("偏好设置");
+    f.click(if f.surface.snapshot().width >= 1100 {
+        "资料库"
+    } else {
+        "偏好设置"
+    });
     f.click("规则与流程");
     assert_eq!(f.state().screen, Screen::Settings);
     assert!(!f.state().target_available());
@@ -89,7 +98,7 @@ fn successful_copy_reuses_only_manual_steps_and_the_exact_unfilled_template() {
     f.frame();
     let rendered = format!("[{TITLE}]({CLEAN})");
     f.wait(|s| s.output_text() == Some(rendered.as_str()));
-    f.click("应用模板");
+    f.click("继续处理");
     f.click("转为大写");
     let output = rendered.to_uppercase();
     f.wait(|s| s.output_text() == Some(output.as_str()));
@@ -101,11 +110,18 @@ fn successful_copy_reuses_only_manual_steps_and_the_exact_unfilled_template() {
         hook: Hook::Paste,
         conditions: Conditions {
             mode: MatchMode::All,
-            tests: vec![Test {
-                field: Field::Target,
-                value: TARGET.into(),
-                not: false,
-            }],
+            tests: vec![
+                Test {
+                    field: Field::Source,
+                    value: String::new(),
+                    not: false,
+                },
+                Test {
+                    field: Field::Target,
+                    value: TARGET.into(),
+                    not: false,
+                },
+            ],
         },
         steps: vec![
             Step::new(Op::Template(Pin { id: 0, revision: 1 })),
@@ -116,6 +132,7 @@ fn successful_copy_reuses_only_manual_steps_and_the_exact_unfilled_template() {
     assert!(f.state().last_manual_rule().as_ref() == Some(&expected));
     f.click("上次手动动作");
     assert!(f.exposed(TARGET));
+    assert!(f.exposed("来源待选择"));
     for private in ["private-item", "original-source", "trial-only", TITLE] {
         assert!(!f.exposed(private));
     }
@@ -142,8 +159,8 @@ fn copy_only_reuse_requires_a_target_choice_and_never_rehydrates_the_url() {
     copy(&mut f);
     settings(&mut f);
     let plan = f.state().last_manual_rule().unwrap();
-    assert_eq!(plan.conditions.tests.len(), 2);
-    let target = &plan.conditions.tests[1];
+    assert_eq!(plan.conditions.tests.len(), 3);
+    let target = &plan.conditions.tests[2];
     assert!(target.field == Field::Target && target.value.is_empty());
     f.click("上次手动动作");
     assert!(!f.exposed("private-item"));
@@ -167,6 +184,7 @@ fn copy_only_reuse_requires_a_target_choice_and_never_rehydrates_the_url() {
             .is_err()
     );
     f.click("编辑草稿 · 我的处理步骤");
+    f.click("条件 2 · 移除");
     let input = f.control(Role::TextInput, "条件 2 · 值");
     assert!(f.action(input, Action::Focus));
     f.frame();
@@ -176,6 +194,13 @@ fn copy_only_reuse_requires_a_target_choice_and_never_rehydrates_the_url() {
     f.click("保存草稿");
     f.wait(|s| s.rules().revision > before);
     let draft = f.state().rules().entries[0].draft.as_ref().unwrap();
+    assert!(
+        !draft
+            .conditions
+            .tests
+            .iter()
+            .any(|t| t.field == Field::Source)
+    );
     assert_eq!(draft.conditions.tests[1].value, "指定接收程序");
     assert_eq!(
         draft.steps,
@@ -183,6 +208,175 @@ fn copy_only_reuse_requires_a_target_choice_and_never_rehydrates_the_url() {
     );
     assert_eq!(f.state().stats(), (1, 1, 0));
     assert_eq!(f.state().sent_count, 0);
+}
+
+#[test]
+fn an_unverified_origin_requires_a_deliberate_scope_choice_even_with_a_known_target() {
+    for (origin, w, h, remove) in [
+        (Origin::Unknown, 1244., 627., true),
+        (Origin::Inferred("Untrusted.exe".into()), 768., 324., false),
+    ] {
+        let mut f = cards_from(false, origin, w, h);
+        clean(&mut f);
+        copy(&mut f);
+        settings(&mut f);
+        let draft = f.state().last_manual_rule().unwrap();
+        assert!(
+            draft
+                .conditions
+                .tests
+                .iter()
+                .any(|t| t.field == Field::Target && t.value == TARGET)
+        );
+        assert!(
+            draft
+                .conditions
+                .tests
+                .iter()
+                .any(|t| t.field == Field::Source && t.value.is_empty())
+        );
+        f.click("上次手动动作");
+        assert!(f.exposed("来源待选择") && !f.exposed("Untrusted.exe"));
+        f.click("保存草稿");
+        f.wait(|s| s.rules().entries.len() == 1);
+        let id = f.state().rules().entries[0].id;
+        let sample = Sample {
+            text: SOURCE.into(),
+            source: "Example.exe".into(),
+            target: TARGET.into(),
+            ..Default::default()
+        };
+        let s = f.shell.session.as_mut().unwrap();
+        assert!(
+            s.simulate_rule(Change::Publish(id), &sample)
+                .is_err_and(|e| e.contains("来源"))
+        );
+        assert!(s.simulation().is_none());
+        f.click("编辑草稿 · 我的处理步骤");
+        if remove {
+            f.click("条件 2 · 移除");
+            assert!(!f.exposed("来源待选择"));
+            f.click("撤销修改");
+            assert!(f.exposed("来源待选择"));
+            f.click("条件 2 · 移除");
+        } else {
+            let source = f.control(Role::TextInput, "条件 2 · 值");
+            assert!(f.action(source, Action::Focus));
+            f.frame();
+            f.ctx.input.text.push_str("Example.exe");
+            f.frame();
+        }
+        let previous = f.state().rules().revision;
+        f.click("保存草稿");
+        f.wait(|s| s.rules().revision > previous);
+        let spec = f.state().rules().entries[0].draft.as_ref().unwrap();
+        assert!(
+            spec.conditions
+                .tests
+                .iter()
+                .any(|t| t.field == Field::Target && t.value == TARGET)
+        );
+        assert_eq!(
+            spec.conditions
+                .tests
+                .iter()
+                .any(|t| t.field == Field::Source && t.value == "Example.exe"),
+            !remove
+        );
+        assert!(spec.steps == draft.steps);
+        let req = f
+            .shell
+            .session
+            .as_mut()
+            .unwrap()
+            .simulate_rule(Change::Publish(id), &sample)
+            .unwrap();
+        f.wait(|s| s.simulation().is_some());
+        assert!(f.state().simulation().unwrap().positive);
+        f.shell.session.as_mut().unwrap().publish_rule(req).unwrap();
+        assert!(f.state().rules().entries[0].enabled);
+        assert_eq!(f.state().stats(), (1, 1, 0));
+        assert_eq!(f.state().sent_count, 0);
+    }
+}
+
+#[test]
+fn a_verified_origin_keeps_its_exact_identifier_when_reusing_an_action() {
+    let mut f = cards_from(false, Origin::Verified("Example.exe".into()), 768., 324.);
+    clean(&mut f);
+    let draft = f.state().manual_rule().unwrap();
+    assert!(
+        draft
+            .conditions
+            .tests
+            .iter()
+            .any(|t| t.field == Field::Source && t.value == "Example.exe")
+    );
+    assert!(
+        draft
+            .conditions
+            .tests
+            .iter()
+            .any(|t| t.field == Field::Target && t.value == TARGET)
+    );
+}
+
+#[test]
+fn switching_away_and_back_never_drops_unresolved_scope_or_the_original_target() {
+    for (w, h) in [(360., 300.), (768., 324.), (1244., 627.)] {
+        let mut f = cards(false);
+        clean(&mut f);
+        copy(&mut f);
+        settings(&mut f);
+        let expected = f.state().last_manual_rule().unwrap();
+        f.click("上次手动动作");
+        f.surface = Offscreen::new(w, h, 1.).unwrap().with_buffers(3);
+        f.ctx.input.pointer = None;
+        f.frame();
+        let change = |f: &mut Fixture, key| {
+            let kind = f.control(Role::ComboBox, "规则类型");
+            assert!(f.action(kind, Action::Focus));
+            f.frame();
+            f.key(key);
+            f.frame();
+        };
+        change(&mut f, InputKey::Down); // Flow
+        assert!(f.exposed("工作流只保存动作"));
+        change(&mut f, InputKey::Up); // Paste
+        assert!(f.exposed("来源待选择") && f.exposed(TARGET));
+        change(&mut f, InputKey::Up); // Copy
+        assert!(f.exposed("目标条件仅适用于粘贴"));
+        f.click("保存草稿");
+        assert!(f.state().rules().entries.is_empty());
+        change(&mut f, InputKey::Down); // Paste
+        assert!(f.exposed("来源待选择") && f.exposed(TARGET));
+        change(&mut f, InputKey::Down); // Flow
+        change(&mut f, InputKey::Down); // Block
+        assert!(f.exposed("目标条件仅适用于粘贴"));
+        f.click("保存草稿");
+        assert!(f.state().rules().entries.is_empty());
+        change(&mut f, InputKey::Up); // Flow
+        change(&mut f, InputKey::Up); // Paste
+        f.click("保存草稿");
+        f.wait(|s| s.rules().entries.len() == 1);
+        let record = &f.state().rules().entries[0];
+        assert!(record.draft.as_ref() == Some(&expected) && !record.enabled);
+        let example = Sample {
+            text: SOURCE.into(),
+            source: "Other.exe".into(),
+            target: TARGET.into(),
+            ..Default::default()
+        };
+        assert!(
+            f.shell
+                .session
+                .as_mut()
+                .unwrap()
+                .simulate_rule(Change::Publish(1), &example)
+                .is_err()
+        );
+        assert_eq!(f.state().stats(), (1, 1, 0));
+    }
 }
 
 #[test]

@@ -562,7 +562,7 @@ impl Panel {
         pref_row(
             ui,
             "排除应用",
-            "未知来源无法排除。按名称包含匹配，逗号分隔。",
+            "按显示名或原标识包含匹配，用逗号分隔。未知来源无法排除。",
             |ui| {
                 let field = ui
                     .text_input(&mut p.excluded)
@@ -726,8 +726,8 @@ impl Panel {
             (
                 "粘贴请求",
                 format!(
-                    "完整发出 {} 次    发送未知 {} 次    实际插入请查接收端",
-                    s.sent_count, s.send_unknown_count
+                    "尝试发送 {} 次    完整发出 {} 次    发送未知 {} 次",
+                    s.send_attempt_count, s.sent_count, s.send_unknown_count
                 ),
             ),
         ] {

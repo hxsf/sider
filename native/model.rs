@@ -112,13 +112,17 @@ impl Policy {
         if self.strict && !matches!(meta.origin, Origin::Verified(_)) {
             return Err(Fault::Denied);
         }
-        if let Origin::Verified(name) | Origin::Inferred(name) = &meta.origin {
-            let norm = name.to_lowercase();
-            if self
-                .excluded
-                .iter()
-                .any(|p| !p.trim().is_empty() && norm.contains(&p.trim().to_lowercase()))
-            {
+        if !self.excluded.is_empty()
+            && let Origin::Verified(name) | Origin::Inferred(name) = &meta.origin
+        {
+            // A visible name can cover several identifiers. Exclude them all
+            // without promoting a display alias to evidence for a source rule.
+            let raw = name.to_lowercase();
+            let display = meta.origin.application_name().to_lowercase();
+            if self.excluded.iter().any(|pattern| {
+                let needle = pattern.trim().to_lowercase();
+                !needle.is_empty() && (raw.contains(&needle) || display.contains(&needle))
+            }) {
                 return Err(Fault::Denied);
             }
         }

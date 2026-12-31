@@ -103,6 +103,10 @@ pub struct Session<H: Host> {
     mask_check: Option<mask::Pending>,
     pub message: Option<&'static str>,
     pub last_receipt: Option<Receipt>,
+    // Only a fact and the token needed to recheck a delayed "copied" result.
+    pending_notice: Option<(Notice, Option<u64>)>,
+    notice_board: Option<(u64, Instant)>,
+    pub send_attempt_count: u64,
     pub sent_count: u64,
     pub send_unknown_count: u64,
     pub query: String,
@@ -189,6 +193,9 @@ impl<H: Host> Session<H> {
             mask_check: None,
             message: None,
             last_receipt: None,
+            pending_notice: None,
+            notice_board: None,
+            send_attempt_count: 0,
             sent_count: 0,
             send_unknown_count: 0,
             query: String::new(),
@@ -347,16 +354,58 @@ impl<H: Host> Session<H> {
             && current()
             && self.host.as_ref().and_then(Host::current_generation) == Some(*generation)
             && current();
+        if show {
+            self.pending_notice = Some((Notice::Copied, Some(*generation)));
+        }
         self.cancel_copy_dismissal();
         show
     }
-    pub fn show_copy_feedback(&mut self) {
-        if !self.visible
-            && !self.locked
-            && !self.quit
-            && let Some(host) = self.host.as_mut()
+
+    fn dismiss_notice(&mut self) {
+        self.pending_notice = None;
+        if self.notice_board.take().is_some() {
+            self.workers.feedback_until(None);
+        }
+        if let Some(host) = self.host.as_mut() {
+            host.dismiss_notice();
+        }
+    }
+
+    /// The shell calls this once the old CPUI window has left the screen.
+    /// The last receipt stays available separately for a deliberate reopen.
+    pub fn show_pending_notice(&mut self) {
+        let Some((mut notice, generation)) = self.pending_notice.take() else {
+            return;
+        };
+        if self.visible
+            || self.locked
+            || self.quit
+            || self.busy()
+            || self.workers.events.pending_feedback_change()
         {
-            host.copy_feedback();
+            return;
+        }
+        let Some(host) = self.host.as_mut() else {
+            return;
+        };
+        if matches!(notice, Notice::Copied | Notice::CopiedNotSent) {
+            notice = match host.current_generation() {
+                Some(token) if Some(token) == generation => notice,
+                _ if notice.is_copy() => return,
+                Some(_) => Notice::Replaced,
+                None => Notice::Unknown,
+            };
+        }
+        if !self.workers.events.pending_feedback_change() {
+            host.show_notice(notice);
+            if matches!(notice, Notice::Copied | Notice::CopiedNotSent)
+                && let Some(token) = generation
+            {
+                // Native expiry is 2.8 s. Give it one extra tick, at most.
+                let until = Instant::now() + Duration::from_secs(3);
+                self.notice_board = Some((token, until));
+                self.workers.feedback_until(Some(until));
+            }
         }
     }
     /// CPUI applies its visibility changes after update. Defer yielding
@@ -660,6 +709,7 @@ impl<H: Host> Session<H> {
             if self.stalled() {
                 self.retire_feedback();
             }
+            self.dismiss_notice();
             self.reset_view();
             self.forget();
             self.visible = true;
@@ -694,6 +744,7 @@ impl<H: Host> Session<H> {
             return;
         }
         self.quit = true;
+        self.dismiss_notice();
         self.epoch().revoke();
         self.recording = Recording::Off;
         self.watch_lease = None;
@@ -771,6 +822,7 @@ impl<H: Host> Session<H> {
         self.selected.begin();
     }
     fn retire_feedback(&mut self) {
+        self.dismiss_notice();
         self.last_receipt = None;
         if let Some(op) = self.operation.as_mut() {
             op.detached = true;
@@ -908,6 +960,7 @@ impl<H: Host> Session<H> {
         if self.quit || self.locked || self.busy() && !self.stalled() {
             return;
         }
+        self.dismiss_notice();
         self.reset_view();
         self.reset_filter();
         self.visible = true;
@@ -1428,11 +1481,12 @@ impl<H: Host> Session<H> {
         )
         .then(|| op.ticket.permit());
         self.workers.pace(false);
+        let sending = op.ticket.intent.sends();
         let remember = op.ticket.permit();
-        let r = if let Some(host) = self.host.as_mut() {
-            finish(host, op.ticket, verified)
+        let (r, attempted) = if let Some(host) = self.host.as_mut() {
+            finish_with_attempt(host, op.ticket, verified)
         } else {
-            Receipt::Rejected(Fault::Unavailable)
+            (Receipt::Rejected(Fault::Unavailable), false)
         };
         if !op.detached
             && matches!(r, Receipt::Copied | Receipt::Dispatched)
@@ -1444,8 +1498,9 @@ impl<H: Host> Session<H> {
             self.automation.last_entry = op.source.filter(|id| *id != 0);
             self.automation.last = plan;
         }
-        // A complete dispatch and an uncertain dispatch are distinct. Neither
-        // tells us whether the receiver inserted anything.
+        // A rejected system call counts as an attempt, a failed preflight
+        // does not. None of these counters measures actual insertion.
+        self.send_attempt_count += u64::from(attempted);
         if r.after_paste() {
             self.sent_count += 1;
         } else if r == Receipt::SendUnknown {
@@ -1492,7 +1547,14 @@ impl<H: Host> Session<H> {
                 self.copy_dismissal = Some(CopyDismissal::Ready { generation, valid });
             }
         } else {
-            self.last_receipt = Some(r)
+            self.last_receipt = Some(r);
+            if sending {
+                let generation = match verified {
+                    Verified::Written(g) => Some(g),
+                    _ => None,
+                };
+                self.pending_notice = Some((r, generation));
+            }
         }
     }
     fn advance(&mut self) {
@@ -1646,6 +1708,7 @@ impl<H: Host> Session<H> {
         if !self.demo {
             self.ids.retain(|&id| self.history.get(id).is_some());
             self.matches.retain(|&id| self.history.get(id).is_some());
+            self.prune_repeats();
             if self
                 .selected
                 .entry()
@@ -1842,12 +1905,14 @@ impl<H: Host> Session<H> {
                 }
             }
             NativeEvent::Direct(inv) if !self.busy() => {
+                self.dismiss_notice();
                 if let Err(e) = self.enhance(inv) {
                     if self.target.is_none() {
                         self.forget()
                     }
-                    if !self.visible {
-                        self.last_receipt = Some(Receipt::Rejected(e))
+                    if !self.visible && !self.locked && !self.quit {
+                        self.last_receipt = Some(Receipt::Rejected(e));
+                        self.pending_notice = Some((Notice::Rejected(e), None));
                     }
                 }
             }
@@ -1870,6 +1935,12 @@ impl<H: Host> Session<H> {
         let start = Instant::now();
         if let Some(host) = self.host.as_mut() {
             host.tick()
+        }
+        if let Some((token, until)) = self.notice_board
+            && (start >= until
+                || self.host.as_ref().and_then(Host::current_generation) != Some(token))
+        {
+            self.dismiss_notice();
         }
         self.expire_once();
         let sending = self
@@ -1900,7 +1971,8 @@ impl<H: Host> Session<H> {
                 if self.visible {
                     self.message = Some("发送权限已失效 · 未发送，请重新选择");
                 } else {
-                    self.last_receipt = Some(Receipt::Rejected(Fault::Denied))
+                    self.last_receipt = Some(Receipt::Rejected(Fault::Denied));
+                    self.pending_notice = Some((Notice::Rejected(Fault::Denied), None));
                 }
             }
         }

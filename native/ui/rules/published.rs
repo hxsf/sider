@@ -18,7 +18,12 @@ impl Panel {
             || s.trying_template()
             || s.updating_rules()
             || !s.preview().is_some_and(|p| {
-                !p.pending && Some(p.view) == s.selected.ready() && p.matched_pins.contains(&pin)
+                !p.pending
+                    && Some(p.view) == s.selected.ready()
+                    && (p.matched_pins.contains(&pin)
+                        || s.selected_row().is_some_and(|row| {
+                            row.id == p.view.entry && row.applied.contains(&pin)
+                        }))
             })
         {
             return;

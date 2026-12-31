@@ -13,6 +13,38 @@ use std::collections::VecDeque;
 mod desktop;
 mod sample;
 
+const SOURCE_CHOICE: &str = "来源待选择。请填写来源应用，或移除此条件以不限来源。";
+const PASTE_TARGET: &str = "目标条件仅适用于粘贴。请移除此条件，或切回粘贴规则。";
+const TARGET_ROW: [(Field, &str); 1] = [(Field::Target, "目标应用（仅粘贴）")];
+pub(super) const WINDOWS_NAME: &str = "Windows 按完整程序文件名匹配，如 Obsidian.exe。";
+
+fn pending_source(test: &Test) -> bool {
+    test.field == Field::Source && test.value.trim().is_empty()
+}
+
+pub(super) fn needs_exe(value: &str) -> bool {
+    cfg!(windows)
+        && !value.trim().is_empty()
+        && !value
+            .trim()
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+}
+
+fn name_warning(test: &Test) -> bool {
+    matches!(test.field, Field::Source | Field::Target) && needs_exe(&test.value)
+}
+
+fn placeholder(field: Field) -> &'static str {
+    match field {
+        Field::Regex => "输入正则表达式，最多 256 字节",
+        Field::Source | Field::Target if cfg!(windows) => "完整文件名，含 .exe",
+        Field::Source => "待填写来源应用全名",
+        Field::Target => "待填写目标应用全名",
+        _ => "输入要匹配的文字",
+    }
+}
+
 pub(super) enum EditEvent {
     Stay,
     Cancel,
@@ -47,7 +79,14 @@ impl Editor {
             reveal: None,
             error: None,
         };
-        editor.change_hook();
+        editor.ensure_guard();
+        editor.reveal = editor
+            .spec
+            .conditions
+            .tests
+            .iter()
+            .position(pending_source)
+            .map(Reveal::Condition);
         editor
     }
 
@@ -78,7 +117,7 @@ impl Editor {
         let undo = if wide {
             self.desktop_header(ui, s, w, ime)
         } else {
-            self.header(ui, s, w, ime)
+            self.header(ui, w, ime)
         };
         if undo && let Some(old) = self.undo.pop_back() {
             self.spec = old;
@@ -87,8 +126,6 @@ impl Editor {
             return EditEvent::Stay;
         }
         let hook_changed = self.spec.hook != before.hook;
-        let reset_target =
-            hook_changed && before.conditions.has_target() && self.spec.hook != Hook::Flow;
         // Keep two complete steps and their controls visible on a 324 pt panel.
         let (padding, gap) = if ui.window_size().1 < 352. {
             (8, 5)
@@ -97,7 +134,7 @@ impl Editor {
         };
         let mut decision = desktop::Decision::Stay;
         if hook_changed {
-            self.change_hook();
+            self.ensure_guard();
             self.reset_fields(ui, None);
         } else if wide {
             self.desktop_body(ui, s, w, ime, reveal);
@@ -155,7 +192,7 @@ impl Editor {
                 }
                 self.undo.push_back(before);
             }
-            self.error = reset_target.then_some("已清空目标应用条件，请重新填写或撤销修改");
+            self.error = None;
             ui.request_repaint();
         } else {
             self.typing = typing;
@@ -185,14 +222,16 @@ impl Editor {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui<'_>, s: &State, w: f32, ime: bool) -> bool {
-        let published = self
-            .id
-            .and_then(|id| s.rules().record(id))
-            .and_then(|r| r.published());
+    // New drafts share a type picker on compact screens. Once saved, a
+    // workflow has no stored rule conditions to recover on a change back.
+    fn allows_hook(&self, hook: Hook) -> bool {
+        self.id.is_none() || (self.spec.hook == Hook::Flow) == (hook == Hook::Flow)
+    }
+
+    fn header(&mut self, ui: &mut Ui<'_>, w: f32, ime: bool) -> bool {
         let hooks = [Hook::Copy, Hook::Paste, Hook::Flow, Hook::Block]
             .into_iter()
-            .filter(|&h| published.is_none_or(|v| (v.hook == Hook::Flow) == (h == Hook::Flow)))
+            .filter(|&h| self.allows_hook(h))
             .map(|h| (h, h.label()))
             .collect::<Vec<_>>();
         let mut undo = false;
@@ -255,19 +294,32 @@ impl Editor {
         }
     }
 
-    fn change_hook(&mut self) {
-        let spec = &mut self.spec;
+    fn ensure_guard(&mut self) {
+        if self.spec.hook == Hook::Block && self.spec.conditions.tests.is_empty() {
+            self.spec.conditions.tests.push(empty_test());
+        }
+    }
+
+    fn conversion_note(&self) -> Option<&'static str> {
+        let spec = &self.spec;
+        match spec.hook {
+            Hook::Flow if spec.stop || !spec.conditions.tests.is_empty() => {
+                Some("工作流只保存动作。要保留条件，请切回规则。")
+            }
+            Hook::Block if spec.stop || !spec.steps.is_empty() => {
+                Some("禁止保存只保留条件。要保留动作，请切回原类型。")
+            }
+            _ => None,
+        }
+    }
+
+    // Keep inactive fields in this editor and its undo stack. Only a local
+    // action sample or an explicit save needs a type-specific definition.
+    fn definition(&self) -> Spec {
+        let mut spec = self.spec.clone();
         if spec.hook != Hook::Copy {
             for step in &mut spec.steps {
                 step.route = Route::History;
-            }
-        }
-        if spec.hook != Hook::Paste {
-            // Don't turn a target-specific rule into an unconditional one.
-            for t in &mut spec.conditions.tests {
-                if t.field == Field::Target {
-                    *t = empty_test();
-                }
             }
         }
         match spec.hook {
@@ -278,12 +330,10 @@ impl Editor {
             Hook::Block => {
                 spec.steps.clear();
                 spec.stop = false;
-                if spec.conditions.tests.is_empty() {
-                    spec.conditions.tests.push(empty_test());
-                }
             }
             _ => (),
         }
+        spec
     }
 
     fn conditions(&mut self, ui: &mut Ui<'_>, ime: bool, reveal: Option<Reveal>) {
@@ -326,6 +376,7 @@ impl Editor {
         .map(|f| (f, f.label()))
         .collect::<Vec<_>>();
         for (i, t) in group.tests.iter_mut().enumerate() {
+            let inactive = t.field == Field::Target && self.spec.hook != Hook::Paste;
             ui.key(("condition", i), |ui| {
                 let label = format!("条件 {}", i + 1);
                 line(ui);
@@ -337,10 +388,13 @@ impl Editor {
                     .children(|ui| {
                         hint(ui, i + 1);
                         if ui
-                            .select(&mut t.field, &fields)
+                            .select(
+                                &mut t.field,
+                                if inactive { &TARGET_ROW[..] } else { &fields },
+                            )
                             .small()
                             .w_fill()
-                            .disabled(ime)
+                            .disabled(ime || inactive)
                             .aria_label(format!("{label} · 字段"))
                             .changed()
                         {
@@ -353,7 +407,7 @@ impl Editor {
                         }
                         ui.checkbox(&mut t.not, "取反")
                             .aria_label(format!("{label} · 取反"))
-                            .disabled(ime);
+                            .disabled(ime || inactive);
                         if tool(ui, I::Trash, &label, "移除", ime) {
                             remove = Some(i);
                         }
@@ -376,11 +430,8 @@ impl Editor {
                         .text_input(&mut t.value)
                         .small()
                         .w_fill()
-                        .placeholder(match t.field {
-                            Field::Regex => "输入正则表达式，最多 256 字节",
-                            Field::Source | Field::Target => "输入应用全名",
-                            _ => "输入要匹配的文字",
-                        })
+                        .disabled(inactive)
+                        .placeholder(placeholder(t.field))
                         .max_length(4097)
                         .aria_label(format!("{label} · 值"))
                         .response();
@@ -392,7 +443,9 @@ impl Editor {
                 if reveal == Some(Reveal::Condition(i)) {
                     ui.scroll_into_view(&response);
                 }
-                if response.focused() || count == 1 {
+                if name_warning(t) {
+                    note(ui, WINDOWS_NAME);
+                } else if response.focused() || count == 1 {
                     let help = if t.not && matches!(t.field, Field::Source | Field::Target) {
                         "无法确认应用时，取反也不会命中。"
                     } else {
@@ -531,7 +584,13 @@ impl Editor {
     ) -> EditEvent {
         let mut save = false;
         let mut cancel = false;
-        let text = self.error.unwrap_or(match self.spec.hook {
+        let choice = match self.spec.hook {
+            Hook::Flow => self.conversion_note(),
+            Hook::Copy | Hook::Block if self.spec.conditions.has_target() => Some(PASTE_TARGET),
+            _ if self.spec.conditions.tests.iter().any(pending_source) => Some(SOURCE_CHOICE),
+            _ => self.conversion_note(),
+        };
+        let text = self.error.or(choice).unwrap_or(match self.spec.hook {
             Hook::Copy if w < 550. => "联测后发布。仅 Windows 可另开剪贴板回写。",
             Hook::Paste if w < 550. => "仅复制模式不套用粘贴规则。联测后发布。",
             Hook::Flow if w < 550. => "流程只保留动作，按版本调用。联测后发布。",
@@ -547,7 +606,11 @@ impl Editor {
                 .text_size(13)
                 .line_height(17)
                 .line_clamp(2)
-                .text_color(if self.error.is_some() { WARN } else { MUTED });
+                .text_color(if self.error.is_some() || choice.is_some() {
+                    WARN
+                } else {
+                    MUTED
+                });
         };
         if w < 550. {
             status(ui);
@@ -587,7 +650,7 @@ impl Editor {
     }
 
     fn draft(&self) -> Result<Spec, &'static str> {
-        let mut spec = self.spec.clone();
+        let mut spec = self.definition();
         if spec.name.trim().is_empty()
             || spec.name.chars().count() > 40
             || spec.name.chars().any(char::is_control)
@@ -595,6 +658,9 @@ impl Editor {
             return Err("规则名称须为 1 至 40 个字，不能含控制字符");
         }
         spec.name = spec.name.trim().to_owned();
+        if spec.hook != Hook::Paste && spec.conditions.has_target() {
+            return Err(PASTE_TARGET);
+        }
         if spec.hook == Hook::Block
             && (spec.conditions.tests.is_empty()
                 || spec.conditions.tests.iter().any(|t| t.value.is_empty()))

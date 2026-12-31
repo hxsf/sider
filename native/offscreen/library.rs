@@ -379,6 +379,30 @@ fn changing_modes_requires_confirmation_and_never_imports_temporary_rows() {
 }
 
 #[test]
+fn identical_copy_only_increments_the_card_badge_after_refresh() {
+    let mut f = Fixture::new_library(768., 324.);
+    enable(&mut f);
+    f.toggle();
+    f.publish("周会记录");
+    f.publish("周会记录");
+    f.toggle();
+    let old = f.state().selected.ready().unwrap();
+    assert!(f.exposed("×2"));
+
+    f.publish("周会记录");
+    assert_eq!(f.state().selected.ready(), Some(old));
+    assert_eq!(f.state().matching(), [old.entry]);
+    assert!(f.exposed("×2") && !f.exposed("×3"));
+    f.click("1 条新记录");
+    f.frame();
+    assert!(f.exposed("×3") && !f.exposed("×2"));
+    assert_eq!(f.state().matching().len(), 1);
+    assert_ne!(f.state().matching()[0], old.entry);
+    assert!(f.state().selected.ready().is_none());
+    assert_eq!(f.state().stats(), (3, 0, 0));
+}
+
+#[test]
 fn search_refresh_and_pause_leave_favorites_and_clipboard_independent() {
     let mut f = ready(1280., 324.);
     let first = f.state().selected.entry().unwrap();

@@ -447,6 +447,9 @@ impl Fault {
             Self::Unsupported => "当前格式或平台不支持此操作",
             Self::TooLarge => "内容超出安全上限",
             Self::Sensitive => "已按隐私设置跳过",
+            Self::MissingLinkTitle => "缺少链接标题，未粘贴 · 请重选或手动录入并填写标题",
+            Self::MissingRequired => "缺少必填项，未粘贴 · 请重选或手动录入并补填",
+            Self::RuleStopped => "增强未完成，未粘贴 · 请打开面板核对规则",
             Self::Invalid => "没有可用的文本",
             Self::Conflict => "快捷键已被占用 · 原设置未更改",
             Self::Expired => "操作已过期 · 请重新选择",
@@ -459,18 +462,28 @@ impl Fault {
 /// Consumes the operation. Even if the OS did not acknowledge the send, this
 /// function never retries. No write happens here and no unconfirmed target is used.
 pub fn finish(host: &mut impl Host, ticket: Ticket, verified: Verified) -> Receipt {
+    finish_with_attempt(host, ticket, verified).0
+}
+
+/// The second value counts one request that reached the OS, regardless of
+/// how many key events the platform uses or accepts for that request.
+pub(crate) fn finish_with_attempt(
+    host: &mut impl Host,
+    ticket: Ticket,
+    verified: Verified,
+) -> (Receipt, bool) {
     let (generation, wrote) = match verified {
-        Verified::Failed(f) => return Receipt::Rejected(f),
-        Verified::Partial => return Receipt::Partial,
-        Verified::Unknown => return Receipt::Unknown,
-        Verified::Replaced => return Receipt::Replaced,
+        Verified::Failed(f) => return (Receipt::Rejected(f), false),
+        Verified::Partial => return (Receipt::Partial, false),
+        Verified::Unknown => return (Receipt::Unknown, false),
+        Verified::Replaced => return (Receipt::Replaced, false),
         Verified::Written(g) => (g, true),
         Verified::Untouched(g)
             if ticket.intent == Intent::Direct && ticket.generation == Some(g) =>
         {
             (g, false)
         }
-        Verified::Untouched(_) => return Receipt::Rejected(Fault::Invalid),
+        Verified::Untouched(_) => return (Receipt::Rejected(Fault::Invalid), false),
     };
     // A worker receipt may wait in a queue. No live identity at settlement
     // means neither "ready to paste" nor permission to issue a key event.
@@ -480,10 +493,10 @@ pub fn finish(host: &mut impl Host, ticket: Ticket, verified: Verified) -> Recei
         Some(_) => Ok(()),
     };
     if let Err(receipt) = current(host) {
-        return receipt;
+        return (receipt, false);
     }
     if !ticket.intent.sends() {
-        return Receipt::Copied;
+        return (Receipt::Copied, false);
     }
     let refused = if wrote {
         Receipt::CopiedNotSent
@@ -491,14 +504,16 @@ pub fn finish(host: &mut impl Host, ticket: Ticket, verified: Verified) -> Recei
         Receipt::Rejected(Fault::NoTarget)
     };
     if ticket.ready(host) != Ok(true) {
-        return current(host).err().unwrap_or(refused);
+        return (current(host).err().unwrap_or(refused), false);
     }
     let Some(t) = &ticket.target else {
-        return refused;
+        return (refused, false);
     };
-    match host.send(t, generation, &ticket.permit()) {
+    let sent = host.send(t, generation, &ticket.permit());
+    let receipt = match sent {
         Sent::Dispatched => Receipt::Dispatched,
-        Sent::None => current(host).err().unwrap_or(refused),
+        Sent::None | Sent::Zero => current(host).err().unwrap_or(refused),
         Sent::Unknown => Receipt::SendUnknown,
-    }
+    };
+    (receipt, sent != Sent::None)
 }

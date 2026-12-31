@@ -1,5 +1,5 @@
 //! Own the notification-area icon and recreate it after Explorer restarts.
-use crate::platform::NativeEvent;
+use crate::platform::{NativeEvent, Notice};
 use std::{cell::Cell, ptr::null};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT},
@@ -12,8 +12,35 @@ pub(super) const CALLBACK: u32 = WM_APP + 41;
 const ID: u32 = 1;
 const KEYBOARD_SELECT: u32 = NIN_SELECT | 1;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mark {
+    Clipboard,
+    Check,
+    Warning,
+}
+
+fn appearance(active: Option<bool>, notice: Option<Notice>) -> (Mark, String) {
+    if let Some(n) = notice {
+        if n.is_copy() {
+            return (Mark::Check, "Cliploom · 已复制 · Ctrl+V 手动粘贴".into());
+        }
+        let mark = if n.warning() {
+            Mark::Warning
+        } else {
+            Mark::Check
+        };
+        return (mark, format!("Cliploom · {} · {}", n.title(), n.detail()));
+    }
+    let title = match active {
+        None => "Cliploom · 记录未开启",
+        Some(false) => "Cliploom · 已暂停",
+        Some(true) => "Cliploom · 正在记录",
+    };
+    (Mark::Clipboard, title.into())
+}
+
 /// Generate a small BGRA clipboard glyph without relying on an external icon file.
-fn glyph(active: Option<bool>, copied: bool) -> HICON {
+fn glyph(active: Option<bool>, mark: Mark) -> HICON {
     let mut rgba = [0u32; 16 * 16];
     let mut mask = [0xffu8; 32];
     for y in 0..16 {
@@ -21,18 +48,23 @@ fn glyph(active: Option<bool>, copied: bool) -> HICON {
             if !(1..=14).contains(&x) || (x == 1 || x == 14) && (y == 0 || y == 15) {
                 continue;
             }
-            let ink = if copied {
-                // Check mark on the unchanged recording-state background.
-                ((3..=6).contains(&x) && (y == x + 4 || y == x + 5))
-                    || ((6..=12).contains(&x) && (16..=17).contains(&(x + y)))
-            } else {
-                (y == 2 && (5..=10).contains(&x))
-                    || ((y == 6 || y == 9) && (4..=11).contains(&x))
-                    || (y == 12 && (4..=8).contains(&x))
+            let ink = match mark {
+                Mark::Warning => (7..=8).contains(&x) && matches!(y, 3..=8 | 11..=12),
+                Mark::Check => {
+                    ((3..=6).contains(&x) && (y == x + 4 || y == x + 5))
+                        || ((6..=12).contains(&x) && (16..=17).contains(&(x + y)))
+                }
+                Mark::Clipboard => {
+                    (y == 2 && (5..=10).contains(&x))
+                        || ((y == 6 || y == 9) && (4..=11).contains(&x))
+                        || (y == 12 && (4..=8).contains(&x))
+                }
             };
             let index = (15 - y) * 16 + x;
             rgba[index] = if ink {
                 0xffffffff
+            } else if mark == Mark::Warning {
+                0xffa5431e
             } else {
                 match active {
                     None => 0xff506964,
@@ -62,8 +94,8 @@ pub(super) struct Tray {
     present: Cell<bool>,
     active: Cell<Option<bool>>,
     v4: Cell<bool>,
-    copied: Cell<bool>,
-    timer_id: Cell<usize>,
+    timer: Cell<Option<usize>>,
+    serial: Cell<usize>,
 }
 
 fn descriptor(window: HWND) -> NOTIFYICONDATAW {
@@ -81,13 +113,13 @@ impl Tray {
     }
 
     pub(super) fn install(&self, window: HWND) {
-        self.cancel_copy(window);
+        self.cancel_timer(window);
         self.present.set(false);
         self.refresh(window);
     }
 
     pub(super) fn remove(&self, window: HWND) {
-        self.cancel_copy(window);
+        self.cancel_timer(window);
         if self.present.replace(false) {
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &descriptor(window));
@@ -97,60 +129,60 @@ impl Tray {
 
     pub(super) fn capture(&self, window: HWND, active: Option<bool>) {
         if self.active.replace(active) != active {
-            self.cancel_copy(window);
+            self.cancel_timer(window);
             self.refresh(window);
         }
     }
 
     // No balloon, toast, sound or notification history. Only the existing
     // icon and hover text change, and only after arranging their restoration.
-    pub(super) fn show_copy(&self, window: HWND) {
+    pub(super) fn show_notice(&self, window: HWND, notice: Notice) {
         if !self.available() {
             return;
         }
-        // KillTimer can leave a queued WM_TIMER. Give each copy a new ID.
-        let next = self.timer_id.get().wrapping_add(1).max(1);
-        if unsafe { SetTimer(window, next, 2000, None) } != 0 {
-            let already_showing = self.copied.get();
-            self.cancel_copy(window);
-            self.timer_id.set(next);
-            self.copied.set(true);
-            if !already_showing && !self.set_icon(window, true) {
-                self.cancel_copy(window);
+        // A cancelled WM_TIMER may still be queued. Never reuse its ID.
+        let Some(next) = self.serial.get().checked_add(1) else {
+            return;
+        };
+        if unsafe { SetTimer(window, next, 2800, None) } != 0 {
+            self.serial.set(next);
+            self.timer.set(Some(next));
+            if !self.set_icon(window, Some(notice)) {
+                self.cancel_timer(window);
+            } else if self.timer.get().is_none() {
+                // Explorer can dispatch a nested cancellation while modifying the icon.
+                self.refresh(window);
             }
         }
     }
 
-    fn cancel_copy(&self, window: HWND) {
-        if self.copied.replace(false) {
-            unsafe { KillTimer(window, self.timer_id.get()) };
+    fn cancel_timer(&self, window: HWND) {
+        if let Some(id) = self.timer.take() {
+            unsafe { KillTimer(window, id) };
         }
     }
 
-    pub(super) fn expire_copy(&self, window: HWND, timer: usize) -> bool {
-        if !self.copied.get() || self.timer_id.get() != timer {
-            return false;
+    pub(super) fn dismiss_notice(&self, window: HWND) {
+        if self.timer.get().is_some() {
+            self.cancel_timer(window);
+            self.refresh(window);
         }
-        self.cancel_copy(window);
-        self.refresh(window);
-        true
+    }
+
+    pub(super) fn is_notice_timer(&self, timer: usize) -> bool {
+        self.timer.get() == Some(timer)
     }
 
     fn refresh(&self, window: HWND) {
-        if !self.set_icon(window, false) {
+        if !self.set_icon(window, None) {
             self.remove(window);
         }
     }
 
-    fn set_icon(&self, window: HWND, copied: bool) -> bool {
+    fn set_icon(&self, window: HWND, notice: Option<Notice>) -> bool {
         let active = self.active.get();
-        let tip = match active {
-            _ if copied => "Cliploom · 已复制 · Ctrl+V 手动粘贴",
-            None => "Cliploom · 记录未开启",
-            Some(false) => "Cliploom · 已暂停",
-            Some(true) => "Cliploom · 正在记录",
-        };
-        let icon = glyph(active, copied);
+        let (mark, tip) = appearance(active, notice);
+        let icon = glyph(active, mark);
         if icon.is_null() {
             return false;
         }
@@ -167,7 +199,8 @@ impl Tray {
         // this call. Only normal refreshes can reinstall the icon. A failed
         // transient update must never remove a working tray entry.
         let update = self.present.get() && unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 };
-        let success = update || !copied && unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
+        let success =
+            update || notice.is_none() && unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 };
         unsafe {
             DestroyIcon(icon);
         }
@@ -233,5 +266,36 @@ impl Tray {
             3 => Some(NativeEvent::Quit),
             _ => None,
         }
+    }
+}
+
+#[test]
+fn fallback_status_never_turns_a_warning_into_a_copy_or_insertion() {
+    use crate::platform::Fault;
+    for active in [None, Some(false), Some(true)] {
+        for notice in [
+            Notice::CopiedNotSent,
+            Notice::SendUnknown,
+            Notice::Partial,
+            Notice::Unknown,
+            Notice::Replaced,
+            Notice::Rejected(Fault::Denied),
+            Notice::Rejected(Fault::MissingLinkTitle),
+            Notice::Rejected(Fault::MissingRequired),
+        ] {
+            let (mark, text) = appearance(active, Some(notice));
+            assert_eq!(mark, Mark::Warning);
+            assert!(text.contains(notice.title()) && text.contains(notice.detail()));
+            assert!(!text.contains("Ctrl+V"));
+            assert!(text.encode_utf16().count() < 128);
+        }
+        let (mark, copied) = appearance(active, Some(Notice::Copied));
+        assert_eq!(mark, Mark::Check);
+        assert!(copied.contains("Ctrl+V"));
+        let (_, sent) = appearance(active, Some(Notice::Dispatched));
+        assert!(sent.contains("已发出粘贴请求") && !sent.contains("Ctrl+V"));
+        let (mark, restored) = appearance(active, None);
+        assert_eq!(mark, Mark::Clipboard);
+        assert!(!restored.contains("复制") && !restored.contains("粘贴"));
     }
 }

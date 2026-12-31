@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     model::Policy,
-    platform::{Origin, Payload},
+    platform::{Meta, Origin, Payload},
     template::{Fill, catalog::Catalog, pattern},
     transform::{self, Action, Instruction},
 };
@@ -488,6 +488,38 @@ impl Environment {
         let Some(spec) = self.book.pinned(selected) else {
             return wrong("模拟版本已变化");
         };
+        let source = if sample.source.trim().is_empty() {
+            Origin::Unknown
+        } else {
+            Origin::Verified(sample.source.trim().to_owned())
+        };
+        // A standalone Flow tests a local action list, with no clipboard
+        // source. All event trials pass the real pre-read gate before even
+        // copying their sample into an executable input. This metadata never
+        // leaves the simulator or authorizes a read.
+        let admits = |origin: &Origin| {
+            spec.hook == Hook::Flow
+                || self
+                    .policy
+                    .allows(&Meta {
+                        generation: 0,
+                        origin: origin.clone(),
+                        sensitive: false,
+                        own: false,
+                        text: true,
+                        html: sample.html.is_some(),
+                        image: None,
+                        complete: false,
+                    })
+                    .is_ok()
+        };
+        if !admits(&source) {
+            return wrong(if source == Origin::Unknown {
+                "严格模式要求确认来源。请填写模拟来源后重新联测。"
+            } else {
+                "该来源已排除，未执行规则。请更换模拟来源。"
+            });
+        }
         let protected = match self.policy.protect(Payload {
             image: None,
             text: sample.text.clone(),
@@ -495,11 +527,6 @@ impl Environment {
         }) {
             Ok(data) => Arc::new(data),
             Err(_) => return wrong("请提供可用的隔离样本"),
-        };
-        let source = if sample.source.trim().is_empty() {
-            Origin::Unknown
-        } else {
-            Origin::Verified(sample.source.trim().to_owned())
         };
         let target = (!sample.target.trim().is_empty()).then(|| sample.target.trim().to_owned());
         let mut input = Input {
@@ -517,7 +544,11 @@ impl Environment {
             self.evaluate(spec.hook, input, Some(selected.id), Some(trial), &live)
         };
         let mut result = run(&input, &mut trial)?;
-        let comparison = if !trial.uses_source {
+        let comparison = if !admits(&Origin::Unknown) {
+            // A strict-mode counterfactual stops before the first condition.
+            // Never run it with a body or grant it publication evidence.
+            Some(trial.compare_denied(&result))
+        } else if !trial.uses_source {
             None
         } else if matches!(input.source, Origin::Unknown) {
             Some(trial.compare(&result, &trial, &result))

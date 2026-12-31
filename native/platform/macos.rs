@@ -12,6 +12,7 @@ mod focus;
 mod guard;
 mod keys;
 mod menu;
+mod notice;
 mod ownership;
 
 pub(super) fn load_app_icon(id: &str, size: u32) -> Option<Vec<u8>> {
@@ -43,6 +44,7 @@ struct State {
     send_enabled: Cell<bool>,
     binding_capture: Cell<bool>,
     feedback_expired: Cell<bool>,
+    notice: notice::Banner,
 }
 
 impl State {
@@ -66,6 +68,8 @@ impl State {
         let new = if active { old | bit } else { old & !bit };
         self.suspended.set(new);
         if old == 0 && new != 0 {
+            self.notice.dismiss();
+            self.feedback_expired.set(true);
             self.binding_capture.set(false);
             self.forget();
             (self.sink)(NativeEvent::Lock);
@@ -158,6 +162,7 @@ impl Host for Desktop {
             send_enabled: Cell::new(false),
             binding_capture: Cell::new(false),
             feedback_expired: Cell::new(false),
+            notice: notice::Banner::default(),
         });
         ACTIVE.with(|slot| slot.replace(Rc::downgrade(&state)));
         Ok(Self {
@@ -193,6 +198,31 @@ impl Host for Desktop {
             self.menu.show_copy();
         }
     }
+    fn show_notice(&mut self, notice: Notice) {
+        if self.state.suspended.get() != 0 {
+            return;
+        }
+        let serial = self.state.serial.get();
+        self.state.feedback_expired.set(false);
+        self.menu.restore_title();
+        let visible = self.state.notice.show(notice);
+        // A nested AppKit callback can lock and unlock, or begin a new
+        // invocation, before the call returns. Never restore the old receipt.
+        if self.state.suspended.get() != 0 || self.state.serial.get() != serial {
+            self.state.notice.dismiss();
+        } else if !visible && self.menu.available() {
+            if notice.is_copy() {
+                self.copy_feedback();
+            } else {
+                self.menu.show_status(notice.title());
+            }
+        }
+    }
+    fn dismiss_notice(&mut self) {
+        self.state.notice.dismiss();
+        self.state.feedback_expired.set(false);
+        self.menu.restore_title();
+    }
     fn tick(&mut self) {
         if self.state.feedback_expired.replace(false) {
             self.menu.restore_title();
@@ -224,6 +254,7 @@ impl Host for Desktop {
         }
     }
     fn prepare_show(&mut self) {
+        self.dismiss_notice();
         if self.state.suspended.get() == 0
             && let Some(mtm) = MainThreadMarker::new()
         {
@@ -296,6 +327,7 @@ impl Host for Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.dismiss_notice();
         let _ = ACTIVE.try_with(|slot| slot.replace(Weak::new()));
         self.state.forget();
     }

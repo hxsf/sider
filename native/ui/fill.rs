@@ -788,7 +788,6 @@ impl Fill {
                 ui.key(("template-choice", ready), |ui| {
                     let apply = ui
                         .button("继续处理")
-                        .aria_label("应用模板")
                         .tooltip("仅追加这一步，不复制或粘贴")
                         .outline()
                         .disabled(!enabled);

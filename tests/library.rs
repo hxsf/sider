@@ -279,6 +279,95 @@ fn deletion_freezes_the_exact_event_even_before_the_reply_and_across_reopen() {
 }
 
 #[test]
+fn frozen_repeats_shrink_on_eviction_without_counting_new_copies_or_retargeting() {
+    use cliploom::model::PERSISTENT_LIMIT;
+
+    let mut r = Rig::new();
+    r.enable();
+    for _ in 0..2 {
+        r.publish("same");
+    }
+    for _ in 0..PERSISTENT_LIMIT - 4 {
+        r.publish("separator");
+    }
+    for _ in 0..2 {
+        r.publish("same");
+    }
+    r.app.open(Invocation::default());
+    r.app.query = "same".into();
+    r.app.apply_filter();
+    r.until(|s| !s.searching());
+    let [newer, older] = *r.app.matching() else {
+        panic!("two separate runs expected")
+    };
+    r.app.select(older);
+    r.app.open_preview();
+    let key = r.app.selected.ready().unwrap();
+    assert_eq!(key.entry, older);
+    assert_eq!(r.app.repeat_count(older), 2);
+
+    // Evict one hidden member, then its representative. The newest copies
+    // belong exclusively to the new-items counter until explicit refresh.
+    r.change("same");
+    r.until(|s| s.new_items() == 1 && !s.is_saving());
+    assert_eq!(r.app.count(), PERSISTENT_LIMIT);
+    assert_eq!(r.app.matching(), [newer, older]);
+    assert_eq!(r.app.repeat_count(older), 1);
+    assert_eq!(r.app.repeat_count(newer), 2);
+    assert_eq!(r.app.selected.ready(), Some(key));
+    assert_eq!(r.app.preview().unwrap().view, key);
+
+    r.change("same");
+    r.until(|s| s.new_items() == 2 && !s.is_saving());
+    assert!(r.app.row(older).is_none());
+    assert_eq!(r.app.matching(), [newer]);
+    assert_eq!(r.app.repeat_count(newer), 2);
+    assert!(r.app.selected.entry().is_none() && r.app.preview().is_none());
+    assert!(r.app.submit(Intent::Copy, key).is_err());
+
+    r.app.refresh();
+    r.until(|s| !s.searching());
+    assert_eq!(r.app.query, "same");
+    assert_eq!(r.app.new_items(), 0);
+    assert_eq!(r.app.matching().len(), 1);
+    let current = r.app.matching()[0];
+    assert!(current > newer);
+    assert_eq!(r.app.repeat_count(current), 4);
+    assert!(r.app.selected.entry().is_none());
+    assert_eq!(r.host.0.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn temporary_history_keeps_repeated_copies_separate_across_eviction() {
+    use cliploom::model::HISTORY_LIMIT;
+
+    let mut r = Rig::new();
+    r.app.set_recording(Recording::On);
+    r.until(Session::primed);
+    assert!(!r.app.is_saved());
+    for _ in 0..HISTORY_LIMIT {
+        r.publish("same");
+    }
+    r.app.open(Invocation::default());
+    assert_eq!(r.app.matching().len(), HISTORY_LIMIT);
+    let oldest = *r.app.matching().last().unwrap();
+    r.app.select(oldest);
+    r.change("same");
+    r.until(|s| s.new_items() == 1);
+    assert_eq!(r.app.matching().len(), HISTORY_LIMIT - 1);
+    assert!(r.app.selected.entry().is_none() && r.app.row(oldest).is_none());
+    r.app.refresh();
+    assert_eq!(r.app.matching().len(), HISTORY_LIMIT);
+    assert!(
+        r.app
+            .matching()
+            .iter()
+            .all(|&id| r.app.repeat_count(id) == 1)
+    );
+    assert_eq!(r.host.0.lock().unwrap().writes, 0);
+}
+
+#[test]
 fn group_edits_keep_event_ids_and_unstarred_cleanup_respects_favorites() {
     let mut r = Rig::new();
     r.enable();

@@ -28,7 +28,9 @@ pub(super) struct Local {
     reload_on_unlock: bool,
     favorites: bool,
     group: Option<String>,
-    repeats: HashMap<u64, usize>,
+    // Each visible representative owns only the other event IDs from its
+    // frozen run. An eviction must never recruit a newer, identical copy.
+    repeats: HashMap<u64, Vec<u64>>,
     pub(super) capture: Option<u64>,
     next_expiry: Option<Instant>,
 }
@@ -171,7 +173,20 @@ impl<H: Host> Session<H> {
         self.local.favorites
     }
     pub fn repeat_count(&self, id: u64) -> usize {
-        self.local.repeats.get(&id).copied().unwrap_or(1)
+        1 + self.local.repeats.get(&id).map_or(0, Vec::len)
+    }
+    pub(super) fn prune_repeats(&mut self) {
+        if self.ids.is_empty() {
+            self.local.repeats.clear();
+            return;
+        }
+        self.local.repeats.retain(|&head, members| {
+            if self.history.get(head).is_none() {
+                return false;
+            }
+            members.retain(|&id| self.history.get(id).is_some());
+            !members.is_empty()
+        });
     }
     pub fn release_target(&mut self) {
         self.cancel_copy_dismissal();
@@ -557,7 +572,7 @@ impl<H: Host> Session<H> {
                     .is_some_and(|p| !p.favorite && p.same_run(&e))
             {
                 let first = *ids.last().unwrap();
-                *self.local.repeats.entry(first).or_insert(1) += 1;
+                self.local.repeats.entry(first).or_default().push(e.id);
             } else {
                 ids.push(e.id);
             }
@@ -687,6 +702,7 @@ impl<H: Host> Session<H> {
         self.selected.select(None);
         self.ids.retain(|i| *i != id);
         self.matches.retain(|i| *i != id);
+        self.local.repeats.remove(&id);
         if self.latest.is_some_and(|(_, e)| e == id) {
             self.latest = None
         }

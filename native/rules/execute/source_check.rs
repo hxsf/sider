@@ -92,6 +92,16 @@ impl Trial {
         }
     }
 
+    pub(super) fn compare_denied(&self, sample: &Outcome) -> SourceCheck {
+        SourceCheck {
+            sample: self.label(sample),
+            unverified: "严格模式拦截，未执行规则",
+            reason: "仅按填写的模拟来源试算。实际来源未核实时，严格模式在读取前停止。",
+            caution: true,
+            hide_outputs: sample.blocked,
+        }
+    }
+
     pub(super) fn compare(&self, a: &Outcome, other: &Self, b: &Outcome) -> SourceCheck {
         let sample = self.label(a);
         let unverified = other.label(b);

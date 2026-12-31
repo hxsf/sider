@@ -232,7 +232,7 @@ impl Placement {
                 self.step = Step::Typed;
             }
             Step::Typed if s.trying_template() && s.output_text() == Some(OUTPUT) => {
-                click(ctx, "应用模板");
+                click(ctx, "继续处理");
                 self.step = Step::Applied;
             }
             Step::Applied if !s.trying_template() && s.output_text() == Some(OUTPUT) => {

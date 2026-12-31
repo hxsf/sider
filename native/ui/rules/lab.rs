@@ -127,6 +127,10 @@ impl Lab {
             "切换版本后仍保持停用"
         } else if self.hook == Hook::Flow {
             "独立试算，仅引用时运行"
+        } else if super::rule_editor::needs_exe(&self.sample.source)
+            || self.hook == Hook::Paste && super::rule_editor::needs_exe(&self.sample.target)
+        {
+            super::rule_editor::WINDOWS_NAME
         } else if self.hook == Hook::Block {
             "暂停普通规则时保护仍生效"
         } else if s.rules().paused {

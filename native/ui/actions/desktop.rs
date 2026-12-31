@@ -17,6 +17,14 @@ impl Panel {
             return;
         };
         let tall = ui.window_size().1 >= 525.;
+        let short = ui.window_size().1 < SHORT_DESKTOP;
+        let (rail_padding, rail_gap, body_gap) = if tall {
+            (21, 12, 16)
+        } else if short {
+            (7, 3, 7)
+        } else {
+            (13, 7, 9)
+        };
         let rail = (w * if p.automatic { 0.374 } else { 0.254 })
             .floor()
             .max(240.);
@@ -28,12 +36,13 @@ impl Panel {
         let skipped = p.bypass;
         let mut edit = None;
         let text = row.data.text.as_str();
+        let source = source_label(s, &row);
         let kind = Self::suggestion(text);
         let category = match kind {
             Some(Action::CleanLink) => "链接",
             Some(Action::PrettyJson) => "JSON",
             _ if s.is_draft() => "临时副本",
-            _ if row.protected => "受保护文本",
+            _ if row.protected => "脱敏内容",
             _ if row.data.html.is_some() => "富文本",
             _ => "文本",
         };
@@ -76,8 +85,8 @@ impl Panel {
                 .w(rail)
                 .h_fill()
                 .px(if tall { 22 } else { 16 })
-                .py(if tall { 21 } else { 13 })
-                .gap(if tall { 12 } else { 7 })
+                .py(rail_padding)
+                .gap(rail_gap)
                 .children(|ui| {
                     let q = ui
                         .text_input(&mut self.action_query)
@@ -87,8 +96,8 @@ impl Panel {
                         .clearable()
                         .max_length(80)
                         .w_fill()
-                        .disabled(s.busy())
-                        .response();
+                        .disabled(s.busy());
+                    let q = (if short { q.small() } else { q }).response();
                     self.editing = q.focused();
                     searching |= self.editing || q.changed() || q.submitted();
                     if !ime && !s.busy() && ui.shortcut_pressed(Shortcut::command('f')) {
@@ -98,27 +107,29 @@ impl Panel {
                     if bypass && !searching && can_toggle {
                         edit = Some(Edit::Bypass(!skipped));
                     }
-                    menu::draw(ui, s, &self.action_query, tall, &mut edit);
+                    let mut rail_theme = ui.theme();
+                    if short {
+                        rail_theme.control_height = rail_theme.control_height_sm;
+                    }
+                    ui.with_theme(rail_theme, |ui| {
+                        menu::draw(ui, s, &self.action_query, tall, &mut edit)
+                    });
                 });
             ui.column().w(1).h_fill().bg(STROKE);
-            ui.column()
-                .px(inset)
-                .fill()
-                .gap(if tall { 16 } else { 9 })
-                .children(|ui| {
-                    ui.row().h(if tall { 4 } else { 1 });
-                    let Some(p) = s.preview() else { return };
-                    document::draw(ui, p, text, editable, tall, &mut edit);
-                    line(ui);
-                    if edit.is_some() {
-                        return;
-                    }
-                    let presented = (editable && p.ready()).then_some(p.view);
-                    self.action_footer(ui, s, body, searching, tall, &mut edit);
-                    if self.fill.is_none() {
-                        self.presented_action = presented;
-                    }
-                });
+            ui.column().px(inset).fill().gap(body_gap).children(|ui| {
+                ui.row().h(if tall { 4 } else { 1 });
+                let Some(p) = s.preview() else { return };
+                document::draw(ui, p, text, source, editable, tall, &mut edit);
+                line(ui);
+                if edit.is_some() {
+                    return;
+                }
+                let presented = (editable && p.ready()).then_some(p.view);
+                self.action_footer(ui, s, body, searching, tall, &mut edit);
+                if self.fill.is_none() {
+                    self.presented_action = presented;
+                }
+            });
         });
         if let Some(change) = edit {
             self.apply_edit(ui, s, change);
@@ -175,7 +186,7 @@ impl Panel {
         } else if p.frozen {
             "目标已释放，仅可复制。"
         } else {
-            "历史原文不变。"
+            "历史记录不变。"
         });
         ui.row()
             .w_fill()

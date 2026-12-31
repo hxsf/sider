@@ -162,6 +162,59 @@ fn a_protected_comparison_never_exposes_the_output_body_on_either_tab() {
 }
 
 #[test]
+fn excluded_and_strict_unknown_sources_cannot_reuse_or_create_publication_proof() {
+    let mut f = Fixture::new(1244., 627.);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .set_policy(cliploom::model::Policy {
+            strict: true,
+            excluded: vec!["记事本".into()],
+            ..Default::default()
+        });
+    f.wait(Session::primed);
+    f.click("资料库");
+    f.click("规则与流程");
+    draft(&mut f, Spec::default());
+    f.click("联测发布 · 整理网页链接");
+    text(&mut f, WEB);
+    simulation(&mut f);
+    assert!(f.exposed("严格模式要求确认来源") && disabled(&f, "发布并启用"));
+    assert!(f.exposed(WEB) && !f.exposed(CLEAN));
+    input(&mut f, "模拟来源", "Other.exe");
+    simulation(&mut f);
+    assert!(f.state().simulation().unwrap().positive && f.exposed(CLEAN));
+    let old = f.button("发布并启用");
+    input(&mut f, "模拟来源", "notepad.exe");
+    assert!(!f.action(old, Action::Click) && f.state().simulation().is_none());
+    simulation(&mut f);
+    for tab in ["输出对照", "执行轨迹"] {
+        f.click(tab);
+        assert!(f.exposed("该来源已排除") && disabled(&f, "发布并启用"));
+        assert!(f.exposed(WEB) && !f.exposed(CLEAN) && !f.exposed("历史候选"));
+        assert!(!f.action(old, Action::Click));
+    }
+    let rejected = f.state().simulation().unwrap().request;
+    assert!(
+        f.shell
+            .session
+            .as_mut()
+            .unwrap()
+            .publish_rule(rejected)
+            .is_err()
+    );
+    assert!(!f.state().rules().entries[0].enabled);
+    input(&mut f, "模拟来源", "Other.exe");
+    simulation(&mut f);
+    assert!(f.state().simulation().unwrap().positive && f.exposed(CLEAN));
+    applied(&mut f, "发布并启用");
+    untouched(&f);
+}
+
+#[test]
 #[ignore = "export U07/U21 reports to a new CLIPLOOM_LAB_ARTBOOK_REVIEW directory"]
 fn export_lab_artbook() {
     let dir = std::path::PathBuf::from(

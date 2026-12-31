@@ -99,13 +99,13 @@ fn signed_link_and_long_text_have_passive_bounded_previews() {
 #[test]
 fn an_explicit_replace_writes_the_reviewed_result_only_once() {
     let mut f = changed(1026., 519.);
-    f.click("仍要替换…");
+    f.click("仅复制旧结果…");
     assert_eq!(f.state().screen, Screen::ConfirmReplace);
     assert!(f.exposed(CLEAN) && !f.exposed("newsletter") && !f.exposed(NEW));
-    assert_eq!(f.ctx.accessibility().focus, f.button("保留新内容"));
-    let replace = f.button("确认替换并复制");
+    assert_eq!(f.ctx.accessibility().focus, f.button("返回并保留当前内容"));
+    let replace = f.button("覆盖并仅复制");
     f.board.0.lock().unwrap().expected_mode = WriteMode::ReplaceOld;
-    f.click("确认替换并复制");
+    f.click("覆盖并仅复制");
     f.wait(|s| !s.busy() && s.verified_writes() == 1);
     assert!(f.state().visible && !f.action(replace, Action::Click));
     assert!(f.board.0.lock().unwrap().data == Payload::plain(CLEAN));
@@ -115,23 +115,23 @@ fn an_explicit_replace_writes_the_reviewed_result_only_once() {
 #[test]
 fn neither_default_return_nor_a_late_release_can_consent_to_replacement() {
     let mut f = changed(850., 440.);
-    f.click("仍要替换…");
-    assert_eq!(f.ctx.accessibility().focus, f.button("保留新内容"));
+    f.click("仅复制旧结果…");
+    assert_eq!(f.ctx.accessibility().focus, f.button("返回并保留当前内容"));
     f.key(InputKey::Enter);
     assert_eq!(f.state().screen, Screen::Cards);
     assert_eq!(f.board.0.lock().unwrap().data.text, NEW);
     assert_eq!(f.state().stats(), (2, 0, 0));
 
     let mut f = changed(1026., 519.);
-    f.click("仍要替换…");
-    let old = f.button("确认替换并复制");
+    f.click("仅复制旧结果…");
+    let old = f.button("覆盖并仅复制");
     f.press(old);
     f.publish("second-external-body");
     assert_eq!(f.state().screen, Screen::Conflict);
     assert!(!f.action(old, Action::Click));
     f.release();
     assert!(!f.exposed("second-external-body") && !f.exposed(NEW));
-    f.click("刷新重选");
+    f.click("返回历史并刷新");
     assert!(f.state().selected.ready().is_none());
     assert_eq!(f.board.0.lock().unwrap().data.text, "second-external-body");
     assert_eq!(f.state().stats(), (3, 0, 0));
@@ -140,8 +140,8 @@ fn neither_default_return_nor_a_late_release_can_consent_to_replacement() {
 #[test]
 fn release_rechecks_the_board_even_without_a_change_notification() {
     let mut f = changed(1026., 519.);
-    f.click("仍要替换…");
-    f.press(f.button("确认替换并复制"));
+    f.click("仅复制旧结果…");
+    f.press(f.button("覆盖并仅复制"));
     {
         let mut board = f.board.0.lock().unwrap();
         board.generation += 1;
@@ -174,8 +174,8 @@ fn an_unknown_generation_offers_no_replacement() {
     f.shell.session.as_mut().unwrap().show_conflict();
     f.frame();
     assert_eq!(f.state().screen, Screen::Conflict);
-    assert!(!f.state().can_replace() && !f.exposed("仍要替换…"));
-    f.click("保留新内容");
+    assert!(!f.state().can_replace() && !f.exposed("仅复制旧结果…"));
+    f.click("保留当前内容");
     assert!(!f.state().visible);
     assert_eq!(f.state().stats(), (1, 0, 0));
 }
@@ -202,6 +202,101 @@ fn formatted_source_remains_literal_and_copy_only() {
     assert_eq!(f.state().sent_count, 0);
 }
 
+const ORIGINAL_MEETING: &str = "会议要点\n    更新安装指南\n整理会议记录\n更新安装指南";
+const STORED_MEETING: &str = "会议要点\n更新安装指南\n整理会议记录";
+
+fn history_preview(w: f32, h: f32) -> Fixture {
+    use cliploom::rules::{Op, Sample, Spec, Step, book::Change, conditions::Field};
+    use cliploom::transform::Action as Transform;
+    let mut f = Fixture::new(w, h);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    let app = f.shell.session.as_mut().unwrap();
+    app.set_send(true);
+    app.show_settings();
+    let mut spec = Spec {
+        name: "整理会议要点".into(),
+        steps: [Transform::TrimLines, Transform::Deduplicate]
+            .into_iter()
+            .map(|a| Step::new(Op::Transform(a)))
+            .collect(),
+        ..Default::default()
+    };
+    spec.conditions.tests[0].field = Field::Contains;
+    spec.conditions.tests[0].value = "会议要点".into();
+    app.change_rule(Change::Draft { id: None, spec }).unwrap();
+    let request = app
+        .simulate_rule(
+            Change::Publish(1),
+            &Sample {
+                text: ORIGINAL_MEETING.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .publish_rule(request)
+        .unwrap();
+    f.wait(Session::primed);
+    f.toggle();
+    let generation = {
+        let mut b = f.board.0.lock().unwrap();
+        b.generation += 1;
+        b.own = false;
+        b.data = Payload::plain(ORIGINAL_MEETING);
+        b.origin = Origin::Inferred("com.apple.Notes".into());
+        b.generation
+    };
+    (f.signal)(NativeEvent::Changed);
+    f.wait(|s| s.count() == 1);
+    (f.signal)(NativeEvent::Panel(Invocation {
+        generation: Some(generation),
+        target: Some(Target {
+            token: 1,
+            app: "Obsidian".into(),
+        }),
+    }));
+    f.frame();
+    f.key(InputKey::Space);
+    assert_eq!(f.state().screen, Screen::Preview);
+    assert_eq!(f.state().output_text(), Some(STORED_MEETING));
+    assert!(f.exposed("复制时已整理") && f.exposed("无法恢复处理前的内容"));
+    assert!(!f.exposed("没有处理步骤") && !f.exposed(ORIGINAL_MEETING));
+    assert_eq!(f.board.0.lock().unwrap().data.text, ORIGINAL_MEETING);
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    f
+}
+
+#[test]
+fn stored_copy_lists_the_pinned_rule_and_never_offers_the_discarded_version() {
+    for (w, h) in [(1026., 519.), (850., 440.)] {
+        let mut f = history_preview(w, h);
+        assert!(f.exposed("整理会议要点 v1") && f.exposed("逐行修剪 → 去除重复行"));
+        assert!(f.exposed("3 行") && !f.exposed("复制时未回写"));
+        f.button("粘贴历史副本至 Obsidian");
+        f.click("复制历史副本");
+        f.wait(|s| !s.visible && !s.busy());
+        assert_eq!(f.board.0.lock().unwrap().data.text, STORED_MEETING);
+        assert_eq!(f.state().stats(), (1, 1, 0));
+    }
+    let mut f = history_preview(1026., 519.);
+    let stale = f.button("复制历史副本");
+    f.click("查看复制规则");
+    assert_eq!(f.state().screen, Screen::Settings);
+    assert!(!f.state().target_available());
+    assert!(!f.action(stale, Action::Click));
+    assert!(f.exposed("整理会议要点"));
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    let mut narrow = history_preview(768., 324.);
+    narrow.click("复制纯文本");
+    narrow.wait(|s| !s.visible);
+    assert_eq!(narrow.board.0.lock().unwrap().data.text, STORED_MEETING);
+}
+
 #[test]
 #[ignore = "writes synthetic screen captures to a new CLIPLOOM_READ_REVIEW directory"]
 fn export_read_ui() {
@@ -213,13 +308,15 @@ fn export_read_ui() {
     for (prefix, w, h) in [("reference", 1026., 519.), ("compact", 850., 440.)] {
         let mut f = original(w, h, Payload::plain(SOURCE), true);
         save(&mut f, &dir, &format!("{prefix}-u23"));
+        let mut history = history_preview(w, h);
+        save(&mut history, &dir, &format!("{prefix}-u35"));
         let mut f = if prefix == "reference" {
             changed(932., 471.)
         } else {
             changed(w, h)
         };
         save(&mut f, &dir, &format!("{prefix}-u04"));
-        f.click("仍要替换…");
+        f.click("仅复制旧结果…");
         if prefix == "reference" {
             f.surface = Offscreen::new(920., 507., 1.).unwrap().with_buffers(3);
         }

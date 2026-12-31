@@ -74,7 +74,7 @@ impl Metrics {
         let (reads, writes, missed) = s.stats();
         let _ = writeln!(
             std::io::stdout(),
-            "M0 transitions={} ui_passes={} hidden_passes={} resets={} widget_reads={} widget_writes={} adapter_reads={} adapter_writes={} dropped={} verified_writes={} dispatched={} send_unknown={} before_session={} initial_tray={} initial_panel_key={}",
+            "M0 transitions={} ui_passes={} hidden_passes={} resets={} widget_reads={} widget_writes={} adapter_reads={} adapter_writes={} dropped={} verified_writes={} dispatched={} send_unknown={} before_session={} initial_tray={} initial_panel_key={} send_attempts={}",
             self.transitions,
             self.passes,
             self.hidden_passes,
@@ -89,7 +89,8 @@ impl Metrics {
             s.send_unknown_count,
             self.before_session,
             u8::from(self.initial_tray),
-            u8::from(self.initial_panel_key)
+            u8::from(self.initial_panel_key),
+            s.send_attempt_count
         );
     }
 }
@@ -156,8 +157,9 @@ impl App for Shell {
         self.panel.prepare_icons(s, || app.waker());
         let showing = app.is_window_visible(Window::MAIN);
         s.settle_panel_activation(showing);
-        if !showing && !s.visible && s.take_copy_feedback() {
-            s.show_copy_feedback();
+        if !showing && !s.visible {
+            s.take_copy_feedback();
+            s.show_pending_notice();
         }
         let reset = s.take_reset();
         let raise = s.take_raise();

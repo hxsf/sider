@@ -40,6 +40,7 @@ struct Trace {
     writes: Vec<(u64, WriteMode)>,
     restores: usize,
     feedback: usize,
+    notices: Vec<Notice>,
     sends: Vec<u64>,
     reply: Option<Sent>,
     write_result: WriteResult,
@@ -55,6 +56,7 @@ struct Fake {
     released: Arc<AtomicBool>,
     missing_generation: Arc<AtomicBool>,
     missing_tray: Arc<AtomicBool>,
+    notice_visible: Arc<AtomicBool>,
 }
 
 impl Fake {
@@ -169,6 +171,16 @@ impl Host for Fake {
     fn tray_available(&self) -> bool {
         !self.missing_tray.load(SeqCst)
     }
+    fn show_notice(&mut self, notice: Notice) {
+        self.notice_visible.store(true, SeqCst);
+        self.state().notices.push(notice);
+        if notice.is_copy() {
+            self.copy_feedback();
+        }
+    }
+    fn dismiss_notice(&mut self) {
+        self.notice_visible.store(false, SeqCst);
+    }
     fn copy_feedback(&mut self) {
         self.state().feedback += 1;
     }
@@ -267,6 +279,7 @@ impl Rig {
     fn no_commit(&self) {
         let s = self.host.state();
         assert!(s.writes.is_empty() && s.sends.is_empty());
+        assert_eq!(self.app.send_attempt_count, 0);
         assert_eq!(self.app.sent_count, 0);
     }
 }
@@ -282,7 +295,11 @@ fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
     r.settled();
     assert!(!r.app.visible);
     assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+    assert_eq!(r.app.send_attempt_count, 1);
     assert_eq!(r.app.sent_count, 1);
+    r.app.show_pending_notice();
+    r.app.show_pending_notice();
+    assert_eq!(r.host.state().notices, [Notice::Dispatched]);
     r.app.open(r.host.invocation());
     assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Expired));
     let s = r.host.state();
@@ -491,7 +508,7 @@ fn completed_copy_button_cannot_be_reused_by_a_late_second_click() {
     r.app.settle_copy_dismissal(false);
     assert!(!r.app.visible && r.app.take_copy_feedback());
     assert_eq!(r.host.state().feedback, 0);
-    r.app.show_copy_feedback();
+    r.app.show_pending_notice();
     assert!(!r.app.take_copy_feedback());
     assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Busy));
     r.app.open(r.host.invocation());
@@ -503,6 +520,7 @@ fn completed_copy_button_cannot_be_reused_by_a_late_second_click() {
     let s = r.host.state();
     assert_eq!(s.restores, 0);
     assert_eq!(s.feedback, 1);
+    assert_eq!(s.notices, [Notice::Copied]);
     assert_eq!(s.writes, [(2, WriteMode::User)]);
     assert!(s.sends.is_empty());
 }
@@ -524,6 +542,7 @@ fn ordinary_copy_from_preview_hides_only_after_confirm_is_released() {
     r.app.settle_copy_dismissal(false);
     assert!(!r.app.visible && r.app.take_copy_feedback());
     assert_eq!(r.app.verified_writes(), 1);
+    assert_eq!(r.app.send_attempt_count, 0);
     let s = r.host.state();
     assert!(s.sends.is_empty() && s.restores == 0);
 }
@@ -720,10 +739,13 @@ fn losing_focus_after_a_write_never_retries_restore_or_dispatch() {
     r.host.focus.store(WINDOW + 1, SeqCst);
     r.settled();
     assert_eq!(r.app.last_receipt, Some(Receipt::CopiedNotSent));
+    r.app.show_pending_notice();
     let s = r.host.state();
+    assert_eq!(s.notices, [Notice::CopiedNotSent]);
     assert_eq!(s.restores, 1);
     assert_eq!(s.writes.len(), 1);
     assert!(s.sends.is_empty());
+    assert_eq!(r.app.send_attempt_count, 0);
     assert_eq!(r.app.sent_count, 0);
 }
 
@@ -740,6 +762,7 @@ fn incomplete_or_unverifiable_writes_are_terminal() {
         r.submit(Intent::Paste);
         r.settled();
         assert_eq!(r.app.last_receipt, Some(expected));
+        assert_eq!(r.app.send_attempt_count, 0);
         assert_eq!(r.app.sent_count, 0);
         assert_eq!(r.app.send_unknown_count, 0);
         assert_eq!((r.app.stats().1, r.app.verified_writes()), (1, 0));
@@ -751,15 +774,18 @@ fn incomplete_or_unverifiable_writes_are_terminal() {
 
 #[test]
 fn zero_or_ambiguous_sends_do_not_emit_after_paste() {
-    for (reply, expected) in [
-        (Sent::None, Receipt::CopiedNotSent),
-        (Sent::Unknown, Receipt::SendUnknown),
+    // All three reach Host::send once. Only the latter two enter the OS.
+    for (reply, expected, attempts) in [
+        (Sent::None, Receipt::CopiedNotSent, 0),
+        (Sent::Zero, Receipt::CopiedNotSent, 1),
+        (Sent::Unknown, Receipt::SendUnknown, 1),
     ] {
         let mut r = Rig::open("first");
         r.host.state().reply = Some(reply);
         r.submit(Intent::Paste);
         r.settled();
         assert_eq!(r.app.last_receipt, Some(expected));
+        assert_eq!(r.app.send_attempt_count, attempts);
         assert_eq!(r.app.sent_count, 0);
         assert_eq!(r.app.send_unknown_count, u64::from(reply == Sent::Unknown));
         assert_eq!((r.app.stats().1, r.app.verified_writes()), (1, 1));
@@ -952,6 +978,7 @@ fn direct_only_skips_the_write_for_a_proven_unchanged_payload() {
         r.app.native_event(NativeEvent::Direct(r.host.invocation()));
         r.settled();
         assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+        assert_eq!(r.app.send_attempt_count, 1);
         assert_eq!((r.app.sent_count, r.app.send_unknown_count), (1, 0));
         assert_eq!(r.app.verified_writes(), writes);
         let s = r.host.state();
@@ -1005,7 +1032,23 @@ fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_m
         if missing {
             assert!(state.writes.is_empty() && state.sends.is_empty());
             assert_eq!(state.text, text);
+            assert_eq!(r.app.send_attempt_count, 0);
             assert_eq!(r.app.sent_count, 0);
+            drop(state);
+            assert!(!r.app.visible);
+            r.app.show_pending_notice();
+            r.app.show_pending_notice();
+            assert_eq!(
+                r.host.state().notices,
+                [Notice::Rejected(Fault::MissingLinkTitle)]
+            );
+            r.app.open(Invocation::default());
+            let message = r.app.message.unwrap();
+            assert!(message.contains("缺少链接标题") && message.contains("手动录入"));
+            assert!(!message.contains("test only") && !message.contains(text));
+            assert_eq!(r.app.screen, Screen::Cards);
+            assert!(r.app.last_receipt.is_none());
+            r.no_commit();
         } else {
             assert_eq!(state.text, "https://example.com/?id=9#section");
             assert_eq!(
@@ -1025,4 +1068,82 @@ fn same_generation_with_unexpected_markup_cannot_confirm_a_plain_write_or_dispat
     assert_eq!(r.app.last_receipt, Some(Receipt::Unknown));
     assert_eq!(r.app.verified_writes(), 0);
     assert!(r.host.state().sends.is_empty());
+}
+
+#[test]
+fn queued_hidden_feedback_respects_later_board_changes_and_session_boundaries() {
+    for change in [
+        "replaced",
+        "unknown",
+        "reopen",
+        "queued-reopen",
+        "locked",
+        "quit",
+    ] {
+        let mut r = Rig::open("approved");
+        r.host.state().reply = Some(Sent::Zero);
+        r.submit(Intent::Paste);
+        r.settled();
+        assert_eq!(r.app.last_receipt, Some(Receipt::CopiedNotSent));
+        match change {
+            "replaced" => {
+                r.host.publish("new external text");
+            }
+            "unknown" => r.host.missing_generation.store(true, SeqCst),
+            "reopen" => r.app.open(r.host.invocation()),
+            "queued-reopen" => (r.notify)(NativeEvent::Show),
+            "locked" => r.app.native_event(NativeEvent::Lock),
+            "quit" => r.app.stop(),
+            _ => unreachable!(),
+        }
+        r.app.show_pending_notice();
+        r.app.show_pending_notice();
+        let s = r.host.state();
+        match change {
+            "replaced" => assert_eq!(s.notices, [Notice::Replaced]),
+            "unknown" => assert_eq!(s.notices, [Notice::Unknown]),
+            _ => assert!(s.notices.is_empty()),
+        }
+        assert_eq!(s.writes.len(), 1);
+        assert_eq!(s.sends.len(), 1);
+        assert_eq!(r.app.sent_count, 0);
+    }
+}
+
+#[test]
+fn visible_copy_notices_retire_on_a_changed_or_unknown_generation_without_reading_bodies() {
+    for plain in [true, false] {
+        for event in ["changed", "missing", "lock", "reopen"] {
+            let mut r = Rig::open("approved");
+            if !plain {
+                r.host.state().reply = Some(Sent::Zero);
+            }
+            r.submit(if plain { Intent::Copy } else { Intent::Paste });
+            r.settled();
+            if plain {
+                r.app.settle_copy_dismissal(false);
+                assert!(r.app.take_copy_feedback());
+            }
+            r.app.show_pending_notice();
+            assert!(r.host.notice_visible.load(SeqCst));
+            r.app.pump();
+            assert!(r.host.notice_visible.load(SeqCst));
+            match event {
+                // Change the token only. No external read notification.
+                "changed" => r.host.state().generation += 1,
+                "missing" => r.host.missing_generation.store(true, SeqCst),
+                "lock" => r.app.native_event(NativeEvent::Lock),
+                "reopen" => r.app.open(r.host.invocation()),
+                _ => unreachable!(),
+            }
+            r.app.pump();
+            r.app.show_pending_notice();
+            assert!(!r.host.notice_visible.load(SeqCst), "{event}");
+            let s = r.host.state();
+            assert_eq!(s.notices.len(), 1);
+            assert_eq!(s.writes.len(), 1);
+            assert_eq!(s.reads, 1);
+            assert_eq!(s.sends.len(), usize::from(!plain));
+        }
+    }
 }

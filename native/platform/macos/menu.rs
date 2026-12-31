@@ -121,6 +121,7 @@ define_class!(
                     // A menu can still be tracking before winit next pumps.
                     // Do not let this interval retain or inspect a target.
                     s.send_enabled.set(false);
+                    s.notice.dismiss();
                     s.forget();
                 }
                 (s.sink)(action)
@@ -175,6 +176,7 @@ pub(super) struct Menu {
     inherited: Option<Retained<NSMenu>>,
     services: Option<Retained<NSMenu>>,
     visibility: Retained<VisibilityObserver>,
+    feedback_active: Cell<bool>,
 }
 
 impl Menu {
@@ -292,6 +294,7 @@ impl Menu {
             inherited,
             services,
             visibility,
+            feedback_active: Cell::new(false),
         }
     }
 
@@ -331,22 +334,30 @@ impl Menu {
     }
 
     pub(super) fn show_copy(&self) {
+        self.show_status("已复制 · ⌘V");
+    }
+
+    pub(super) fn show_status(&self, title: &'static str) {
         if let Some(button) = self.item.button(self.actions.mtm()) {
             self.cancel_expiry();
-            button.setTitle(ns_string!("已复制 · ⌘V"));
+            self.feedback_active.set(true);
+            button.setTitle(&NSString::from_str(title));
             // SAFETY: Actions implements the one-argument selector above.
             // Both scheduling and cancellation occur on the main thread.
             unsafe {
                 self.actions.performSelector_withObject_afterDelay(
                     sel!(cliploomCopyExpired:),
                     None,
-                    2.0,
+                    2.8,
                 );
             }
         }
     }
 
     pub(super) fn restore_title(&self) {
+        if !self.feedback_active.replace(false) {
+            return;
+        }
         self.cancel_expiry();
         if let Some(button) = self.item.button(self.actions.mtm()) {
             button.setTitle(ns_string!("Cliploom"));

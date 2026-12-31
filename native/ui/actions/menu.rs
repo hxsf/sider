@@ -4,9 +4,21 @@ use super::*;
 use cliploom::rules::Op;
 use cpui::CursorIcon;
 
-fn action_row(ui: &mut Ui<'_>, label: &str, ax: &str, selected: bool, enabled: bool) -> bool {
+fn action_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    note: Option<&str>,
+) -> bool {
     let shade = if selected { PALE } else { WHITE };
-    let h = if ui.window_size().1 >= 525. { 42 } else { 34 };
+    let h = if ui.window_size().1 >= 525. {
+        42
+    } else if ui.window_size().1 < SHORT_DESKTOP {
+        32
+    } else {
+        34
+    };
     let (click, row) = ui
         .row()
         .h(h)
@@ -19,7 +31,7 @@ fn action_row(ui: &mut Ui<'_>, label: &str, ax: &str, selected: bool, enabled: b
         .children_with_response(|ui| {
             let mut skin = ui.theme();
             skin.font_size_sm = if h >= 40 { 16. } else { 14. };
-            skin.control_height_sm = (h - 2) as f32;
+            skin.control_height_sm = (h - 2).max(32) as f32;
             if selected {
                 skin.foreground = TEAL;
             }
@@ -34,13 +46,13 @@ fn action_row(ui: &mut Ui<'_>, label: &str, ax: &str, selected: bool, enabled: b
             }
             let mut clicked = false;
             ui.with_theme(skin, |ui| {
-                clicked = ui
-                    .button(label)
-                    .aria_label(ax)
-                    .small()
-                    .ghost()
-                    .disabled(!enabled)
-                    .clicked();
+                let button = ui.button(label).small().ghost().disabled(!enabled);
+                clicked = if let Some(note) = note {
+                    button.aria_description(note)
+                } else {
+                    button
+                }
+                .clicked();
             });
             if selected {
                 ui.spacer();
@@ -48,6 +60,11 @@ fn action_row(ui: &mut Ui<'_>, label: &str, ax: &str, selected: bool, enabled: b
             }
             clicked
         });
+    if let Some(note) = note {
+        ui.row().w_fill().px(10).children(|ui| {
+            ui.text(note).w_fill().text_size(12).text_color(MUTED);
+        });
+    }
     if row.hovered() && enabled {
         ui.set_cursor(CursorIcon::Pointer);
     }
@@ -139,6 +156,10 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
     let allowed = actionable && p.ready() && !p.bypass && !s.mask_reset_required();
     let add = allowed && p.steps.len() < MAX_STEPS;
     let fields = p.missing.is_some();
+    let long = p
+        .result
+        .as_ref()
+        .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
     let stamp = (p.request, p.view.revision, p.pending);
     let controls = |ui: &mut Ui<'_>, edit: &mut Option<Edit>| {
         if q.is_empty() {
@@ -159,12 +180,20 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         .font_semibold()
         .text_color(if p.automatic { INK } else { MUTED });
         let mut found = false;
-        let mut item = |title: &str, ax: &str, active: bool, enabled: bool, event: Edit| {
-            if !contains(&q, title) && !contains(&q, ax) {
+        let mut item = |title: &str, active: bool, enabled: bool, event: Edit| {
+            let alias = matches!(event, Edit::Compose) && contains(&q, "临时编辑");
+            if !contains(&q, title) && !alias {
                 return;
             }
             found = true;
-            if ui.key((ax, stamp), |ui| action_row(ui, title, ax, active, enabled)) {
+            let note = match event {
+                Edit::Compose if long => Some("超过 64 KiB，暂不支持编辑副本"),
+                Edit::Add(Action::Markdown) => Some(MARKDOWN_NOTE),
+                _ => None,
+            };
+            if ui.key((title, stamp), |ui| {
+                action_row(ui, title, active, enabled, note)
+            }) {
                 *edit = Some(event);
             }
         };
@@ -174,7 +203,6 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         if link && !p.automatic {
             item(
                 CleanLink.title(),
-                CleanLink.title(),
                 selected == Some(CleanLink),
                 add && selected != Some(CleanLink),
                 Edit::Add(CleanLink),
@@ -182,13 +210,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         }
         if json {
             for op in [CompactJson, PrettyJson] {
-                item(
-                    op.title(),
-                    op.title(),
-                    selected == Some(op),
-                    add,
-                    Edit::Add(op),
-                );
+                item(op.title(), selected == Some(op), add, Edit::Add(op));
             }
         }
         if !s.demo {
@@ -199,38 +221,20 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             };
             item(
                 template,
-                template,
                 selected == Some(Template),
                 actionable && (add || fields) && !s.updating_templates(),
                 Edit::Template,
             );
-            let long = p
-                .result
-                .as_ref()
-                .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
-            item(
-                "临时编辑",
-                "编辑副本",
-                false,
-                allowed && !long,
-                Edit::Compose,
-            );
+            item("编辑副本", false, allowed && !long, Edit::Compose);
             if s.is_saved()
                 && !s.transient_output()
                 && (s.is_draft() || !p.steps.is_empty() && !p.bypass)
             {
-                item(
-                    "另存到历史",
-                    "另存到历史",
-                    false,
-                    s.can_save_copy(),
-                    Edit::SaveCopy,
-                );
+                item("另存到历史", false, s.can_save_copy(), Edit::SaveCopy);
             }
         }
         if link && p.automatic && !q.is_empty() {
             item(
-                CleanLink.title(),
                 CleanLink.title(),
                 selected == Some(CleanLink),
                 add && selected != Some(CleanLink),
@@ -238,13 +242,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             );
         }
         if p.steps.is_empty() && p.result.as_ref().is_some_and(|data| data.html.is_some()) {
-            item(
-                Markdown.title(),
-                Markdown.title(),
-                false,
-                add,
-                Edit::Add(Markdown),
-            );
+            item(Markdown.title(), false, add, Edit::Add(Markdown));
         }
         let mut extra = |ui: &mut Ui<'_>| {
             for op in [
@@ -263,7 +261,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 }
                 found = true;
                 if ui.key((op, stamp), |ui| {
-                    action_row(ui, op.title(), op.title(), selected == Some(op), add)
+                    action_row(ui, op.title(), selected == Some(op), add, None)
                 }) {
                     *edit = Some(Edit::Add(op));
                 }
@@ -291,7 +289,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         } else {
             "手动追加"
         };
-        ui.row().w_fill().h(26).items_center().children(|ui| {
+        ui.row().w_fill().h(32).items_center().children(|ui| {
             ui.text(format!("{manual}   {} 步", p.steps.len()))
                 .text_color(MUTED)
                 .text_size(13)
@@ -424,13 +422,18 @@ pub(super) fn draw_filtered(
             continue;
         }
         found = true;
-        if ui
+        let button = ui
             .button(step.title())
             .w_fill()
             .small()
             .outline()
-            .disabled(!add)
-            .clicked()
+            .disabled(!add);
+        if (if step == Markdown {
+            button.aria_description(MARKDOWN_NOTE)
+        } else {
+            button
+        })
+        .clicked()
         {
             *edit = Some(Edit::Add(step));
         }

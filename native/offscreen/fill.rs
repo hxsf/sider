@@ -37,7 +37,7 @@ fn blocked(f: &Fixture) -> bool {
         .accessibility()
         .nodes
         .iter()
-        .any(|(_, n)| n.role() == Role::Button && n.label() == Some("应用模板") && n.is_disabled())
+        .any(|(_, n)| n.role() == Role::Button && n.label() == Some("继续处理") && n.is_disabled())
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn a_template_uses_the_processed_input_and_cancel_removes_only_the_unconfirmed_s
             s.output_text() == Some("[设备安装指南](https://example.com/guide?id=42#install)")
         });
         assert!(f.state().trying_template() && !f.state().can_save_copy());
-        let stale = f.button("应用模板");
+        let stale = f.button("继续处理");
         f.click("取消");
         f.wait(|s| !s.trying_template() && s.output_text() == Some(CLEAN));
         assert!(!f.action(stale, Action::Click) && !f.exposed("设备安装指南"));
@@ -66,7 +66,7 @@ fn a_template_uses_the_processed_input_and_cancel_removes_only_the_unconfirmed_s
         assert!(blocked(&f) && !f.exposed("设备安装指南"));
         type_value(&mut f, "标题", "{{日期}}");
         f.wait(|s| s.output_text() == Some("[{{日期}}](https://example.com/guide?id=42#install)"));
-        f.click("应用模板");
+        f.click("继续处理");
         f.wait(|s| !s.trying_template() && s.preview().is_some_and(|p| p.ready()));
         assert!(
             f.state().output_text() == Some("[{{日期}}](https://example.com/guide?id=42#install)")
@@ -144,7 +144,7 @@ fn same_pass_typing_retires_the_old_apply_button() {
     f.click("套用模板");
     type_value(&mut f, "标题", "A");
     f.wait(|s| s.output_text().is_some_and(|v| v.starts_with("[A]")));
-    let apply = f.button("应用模板");
+    let apply = f.button("继续处理");
     f.ctx.input.text.push('B');
     assert!(f.action(apply, Action::Click));
     f.frame();
@@ -200,7 +200,7 @@ fn a_saved_definition_asks_once_and_editing_its_result_does_not_grant_storage() 
     );
     type_value(&mut f, "姓名", "甲");
     f.wait(|s| s.output_text().is_some_and(|v| v.starts_with("甲 / 甲 · ")));
-    f.click("应用模板");
+    f.click("继续处理");
     assert!(!f.state().can_save_copy());
     f.click("编辑副本");
     f.ctx.input.text.push_str("edited");
@@ -248,7 +248,7 @@ fn export_fill_ui() {
                 .is_some_and(|v| v.starts_with("[设备安装指南]"))
         });
         save_page(&mut f, "link");
-        f.click("应用模板");
+        f.click("继续处理");
         f.wait(|s| !s.trying_template() && s.preview().is_some_and(|p| p.ready()));
         save_page(&mut f, "result");
         assert_eq!(f.state().stats(), (1, 0, 0));
@@ -356,7 +356,7 @@ fn export_fill_artbook() {
         super::review::save(&mut f, &dir, label);
         assert!(f.state().trying_template() && !f.state().busy());
         assert_eq!(f.state().stats(), (1, 0, 0));
-        f.click("应用模板");
+        f.click("继续处理");
         assert!(!f.state().trying_template() && !f.state().busy());
         assert_eq!(f.state().output_text(), Some(APPLIED));
     }

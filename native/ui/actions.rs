@@ -7,6 +7,25 @@ mod desktop;
 mod document;
 mod menu;
 
+const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
+const SHORT_DESKTOP: f32 = 430.;
+
+fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
+    if row.protected {
+        "脱敏内容"
+    } else if s.is_draft() {
+        "临时副本"
+    } else if s.demo {
+        "示例原文"
+    } else if !row.applied.is_empty() {
+        "历史副本"
+    } else if row.data.html.is_some() {
+        "纯文本备选"
+    } else {
+        "原文"
+    }
+}
+
 enum Edit {
     Add(Action),
     Keep(usize, bool),
@@ -197,23 +216,13 @@ impl Panel {
         let mut edit = None;
         let mut typing = self.editing || ime;
         let input = &row.data.text;
-        let source = if row.protected {
-            "受保护文本"
-        } else if s.is_draft() {
-            "临时副本"
-        } else if s.demo {
-            "示例原文"
-        } else {
-            "历史副本"
-        };
+        let source = source_label(s, row);
         let narrow = w < 640.;
         let compare = p.has_steps() && !p.bypass;
         let short = ui.window_size().1 < 352.;
         let result = p.result.as_ref().map_or("", |d| d.text.as_str());
-        let label = if !p.has_steps() {
+        let label = if !p.has_steps() || p.bypass {
             source
-        } else if p.bypass {
-            "已跳过处理"
         } else if p.pending {
             "正在处理…"
         } else if p.error.is_some() {
@@ -246,7 +255,7 @@ impl Panel {
         };
         if narrow {
             toolbar(ui, p, editable, true, &mut edit);
-            status(ui, p);
+            compact_status(ui, p);
             ui.key(("stack", p.steps.len()), |ui| {
                 ui.scroll()
                     .fill()
@@ -294,7 +303,6 @@ impl Panel {
                         typing = true;
                     }
                     let mut skin = ui.theme();
-                    skin.control_height_sm = 26.;
                     skin.font_size_sm = 12.;
                     ui.with_theme(skin, |ui| {
                         ui.key(
@@ -311,7 +319,7 @@ impl Panel {
                 });
                 ui.column().w(content).h_fill().gap(8).children(|ui| {
                     toolbar(ui, p, editable, false, &mut edit);
-                    status(ui, p);
+                    compact_status(ui, p);
                     ui.column().fill().gap(6).children(|ui| {
                         if compare {
                             pane(ui, source, input, false);
@@ -383,6 +391,22 @@ fn body(ui: &mut Ui<'_>, label: &str, text: &str, active: bool) {
         .line_height(18)
         .text_color(if active { TEAL } else { INK })
         .w_fill();
+}
+
+fn compact_status(ui: &mut Ui<'_>, p: &Preview) {
+    status(ui, p);
+    // An unmatched paste rule can leave the original HTML available.
+    // Its rule notice must never suppress the conversion warning.
+    if p.ready()
+        && !p.bypass
+        && p.steps.is_empty()
+        && p.result.as_ref().is_some_and(|data| data.html.is_some())
+    {
+        ui.text("转 Markdown 会忽略样式及链接地址")
+            .w_fill()
+            .text_size(13)
+            .text_color(MUTED);
+    }
 }
 
 fn status(ui: &mut Ui<'_>, p: &Preview) {
@@ -547,6 +571,7 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
             .is_some_and(|source| source.html.is_some())
         && ui
             .button(Markdown.title())
+            .aria_description(MARKDOWN_NOTE)
             .icon(I::FileText)
             .small()
             .w_fill()

@@ -1,7 +1,8 @@
 //! U23 shows a stored representation without applying an action. U04 and U26
 //! may show only the previous authorized output, never the newer board body.
 use super::*;
-use cliploom::transform::{Action, links};
+use cliploom::rules::{Op, Pin, Route};
+use cliploom::transform::{Action, links, physical_lines};
 
 const WARM: Color = Color::hex(0xfff0e7);
 const SOFT: Color = Color::hex(0xeaf6f0);
@@ -118,6 +119,8 @@ impl Panel {
             "临时副本"
         } else if s.demo {
             "示例预览"
+        } else if !row.applied.is_empty() {
+            "历史副本预览"
         } else if step == Some(Action::CleanLink) {
             "链接预览"
         } else if step == Some(Action::PrettyJson) || matches!(kind, Kind::Command) {
@@ -136,6 +139,7 @@ impl Panel {
         let format = row.data.html.is_some() && !s.demo && !s.is_draft() && !row.protected;
         let short = ui.window_size().1 < 515. || format || !row.applied.is_empty();
         let narrow = w < 950.;
+        let history = !row.applied.is_empty();
         ui.column()
             .fill()
             .px(if narrow { 25 } else { 33 })
@@ -174,7 +178,12 @@ impl Panel {
                             "原文"
                         };
                         chip(ui, label, TEAL, PALE);
-                        if !format {
+                        if history && plain.len() <= LIMIT {
+                            let lines = physical_lines(plain).count();
+                            ui.text(format!("{lines} 行"))
+                                .text_size(15)
+                                .text_color(MUTED);
+                        } else if !format {
                             ui.text(if row.protected {
                                 "仅纯文本"
                             } else {
@@ -203,10 +212,12 @@ impl Panel {
                         if !narrow {
                             ui.row().w(8);
                         }
-                        ui.text("没有处理步骤")
-                            .text_size(14)
-                            .font_medium()
-                            .text_color(MUTED);
+                        if !history {
+                            ui.text("没有处理步骤")
+                                .text_size(14)
+                                .font_medium()
+                                .text_color(MUTED);
+                        }
                     });
                 if s.screen != Screen::Preview
                     || s.editing_copy()
@@ -220,10 +231,31 @@ impl Panel {
                     return;
                 }
                 let stamp = s.selected.ready().map(|v| (v.session, v.revision, v.entry));
-                ui.key(("original", stamp), |ui| {
-                    original_excerpt(ui, s, &row, step, kind, short)
+                let inspect = ui.key(("original", stamp), |ui| {
+                    if !history {
+                        original_excerpt(ui, s, &row, step, kind, short);
+                        return None;
+                    }
+                    let mut inspect = None;
+                    ui.row()
+                        .fill()
+                        .gap(if narrow { 18 } else { 26 })
+                        .children(|ui| {
+                            ui.column().fill().children(|ui| {
+                                original_excerpt(ui, s, &row, step, kind, short);
+                            });
+                            ui.column().w(1).h_fill().bg(OUTLINE);
+                            ui.column().w((w * 0.36).min(435.)).h_fill().children(|ui| {
+                                inspect = history_notes(ui, s, &row, ime);
+                            });
+                        });
+                    inspect
                 });
-                if let Some(action) = step {
+                if let Some(pin) = inspect {
+                    self.open_published_rule(ui, s, pin);
+                    return;
+                }
+                if !history && let Some(action) = step {
                     ui.row().h(if short { 16 } else { 38 });
                     guidance(ui, action, plain, short);
                 }
@@ -440,7 +472,6 @@ impl Panel {
                                 } else {
                                     "保留当前内容"
                                 })
-                                .aria_label("保留新内容")
                                 .outline()
                                 .w(if armed { 212 } else { 152 })
                                 .disabled(s.busy())
@@ -466,7 +497,6 @@ impl Panel {
                         ui.with_theme(theme, |ui| {
                             if ui
                                 .button("覆盖并仅复制")
-                                .aria_label("确认替换并复制")
                                 .w(210)
                                 .disabled(ime || s.busy())
                                 .clicked()
@@ -479,7 +509,6 @@ impl Panel {
                         if can
                             && ui
                                 .button("仅复制旧结果…")
-                                .aria_label("仍要替换…")
                                 .w(192)
                                 .outline()
                                 .disabled(ime || s.busy())
@@ -490,7 +519,6 @@ impl Panel {
                         }
                         if ui
                             .button("返回历史并刷新")
-                            .aria_label("刷新重选")
                             .primary()
                             .w(204)
                             .disabled(s.busy())
@@ -533,6 +561,7 @@ fn original_excerpt(
         .gap(12)
         .children(|ui| {
             let heading = match step {
+                _ if !row.applied.is_empty() => "本次将使用已保存的副本",
                 Some(Action::CleanLink) => "这次将使用的链接",
                 Some(Action::PrettyJson) => "这次将使用的代码",
                 _ => "这次将使用的文字",
@@ -560,40 +589,117 @@ fn original_excerpt(
         });
     ui.scroll()
         .fill()
-        .bg(WASH)
+        .bg(if row.applied.is_empty() {
+            WASH
+        } else {
+            Color::hex(0xe8f5ef)
+        })
         .border(1, OUTLINE)
         .rounded(11)
         .px(18)
-        .py(if short { 10 } else { 16 })
+        .py(if !row.applied.is_empty() {
+            18
+        } else if short {
+            10
+        } else {
+            16
+        })
         .gap(8)
         .children(|ui| {
-            if !row.applied.is_empty() {
-                let names = row
-                    .applied
-                    .iter()
-                    .map(|pin| {
-                        let name = s
-                            .rules()
-                            .pinned(*pin)
-                            .map_or("已删除的规则", |spec| spec.name.as_str());
-                        format!("{name} v{}", pin.revision)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" → ");
-                ui.text(format!("历史处理 · {names}"))
-                    .text_color(TEAL)
-                    .text_size(13)
-                    .w_fill();
-                line(ui);
-            }
             if let Kind::Color(color) = kind {
                 ui.row().w_fill().h(35).rounded(6).bg(color);
+            }
+            // Keep a bounded number of line rows. Large excerpts still use
+            // one text node and the same byte limit as the ordinary preview.
+            if !row.applied.is_empty()
+                && shown.len() <= 4096
+                && (2..=32).contains(&physical_lines(shown).take(33).count())
+            {
+                for (index, (text, _)) in physical_lines(shown).enumerate() {
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        ui.text(format!("{}", index + 1))
+                            .w(26)
+                            .mono()
+                            .text_size(14)
+                            .line_height(25)
+                            .text_color(MUTED);
+                        ui.text(text).text_size(16).line_height(25).w_fill();
+                    });
+                }
+                return;
             }
             let body = ui.text(shown).text_size(16).line_height(25).w_fill();
             if step.is_some() || matches!(kind, Kind::Command) {
                 body.mono();
             }
         });
+}
+
+// The history row retains only the approved result and the exact rule
+// revisions. It cannot attest to a past system write or any discarded bytes.
+fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<Pin> {
+    let mut inspect = None;
+    ui.scroll().fill().gap(11).py(4).children(|ui| {
+        ui.text("复制时已整理").font_bold().text_size(18);
+        ui.text("只保留整理结果，无法恢复处理前的内容。")
+            .w_fill()
+            .text_size(14)
+            .line_height(21)
+            .text_color(MUTED);
+        ui.text("预览不会改写系统剪贴板。")
+            .w_fill()
+            .text_size(14)
+            .text_color(TEAL);
+        line(ui);
+        for &pin in &row.applied {
+            let Some(spec) = s.rules().pinned(pin) else {
+                ui.text(format!("原规则已删除 · v{}", pin.revision))
+                    .text_size(14)
+                    .text_color(MUTED);
+                continue;
+            };
+            ui.text(format!("{} v{}", spec.name, pin.revision))
+                .w_fill()
+                .font_semibold()
+                .text_size(15);
+            // Describe the recorded version's configuration only. Never run
+            // its conditions, reprocess a body or infer a deletion count.
+            let actions = spec
+                .steps
+                .iter()
+                .filter(|step| step.enabled && step.route != Route::System)
+                .map(|step| match step.op {
+                    Op::Transform(action) => action.title().to_owned(),
+                    Op::Template(pin) => format!("模板 v{}", pin.revision),
+                    Op::Workflow(pin) => {
+                        let name = s
+                            .rules()
+                            .pinned(pin)
+                            .map_or("引用流程", |flow| flow.name.as_str());
+                        format!("{name} v{}", pin.revision)
+                    }
+                })
+                .collect::<Vec<_>>();
+            if !actions.is_empty() {
+                ui.text(format!("该版本的历史配置　{}", actions.join(" → ")))
+                    .w_fill()
+                    .text_size(14)
+                    .line_height(21)
+                    .text_color(MUTED);
+            }
+            ui.key(("inspect-history", pin), |ui| {
+                if ui
+                    .button("查看复制规则")
+                    .outline()
+                    .disabled(ime || s.busy() || s.updating_rules() || s.library_blocked())
+                    .clicked()
+                {
+                    inspect = Some(pin);
+                }
+            });
+        }
+    });
+    inspect
 }
 
 fn old_result(ui: &mut Ui<'_>, s: &State, armed: bool, short: bool) {

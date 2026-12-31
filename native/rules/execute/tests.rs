@@ -70,6 +70,101 @@ fn sample(text: &str) -> Sample {
 }
 
 #[test]
+fn t32_source_policy_precedes_body_processing_actions_guards_and_paste_prompts() {
+    for hook in [Hook::Copy, Hook::Block, Hook::Paste] {
+        let mut book = Book::default();
+        let mut spec = rule(
+            "fixture",
+            hook,
+            match hook {
+                Hook::Copy => vec![action(Action::Upper, Route::Both)],
+                Hook::Block => vec![],
+                Hook::Paste => vec![Step::new(Op::Template(Pin { id: 0, revision: 1 }))],
+                Hook::Flow => unreachable!(),
+            },
+        );
+        spec.conditions.tests.push(test(Field::Contains, "example"));
+        let selected = publish(&mut book, None, spec);
+        let mut env = environment(book, Catalog::default());
+        for (origin, excluded, strict, reason) in [
+            ("Foo.exe", "FOO", false, "已排除"),
+            ("notepad.exe", "记事本", false, "已排除"),
+            ("com.apple.Terminal", "终端", true, "已排除"),
+            ("  ", "", true, "严格模式"),
+        ] {
+            env.policy.strict = strict;
+            env.policy.excluded = vec![excluded.into()];
+            let mut example = sample("https://example.com/");
+            example.source = origin.into();
+            // Even an invalid payload should not be inspected first.
+            for invalid in [false, true] {
+                if invalid {
+                    example.text.clear();
+                }
+                let report = env.simulate(12, selected, &example, || true).unwrap();
+                assert!(report.summary.contains(reason) && !report.summary.contains("example"));
+                assert!(
+                    !report.positive && report.stopped_by.is_none() && report.missing.is_none()
+                );
+                assert!(report.trace.is_empty() && report.source_check.is_none());
+                assert!(
+                    report.history.is_none() && report.system.is_none() && report.output.is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn t32_strict_source_comparison_does_not_replay_the_body_or_gate_standalone_flows() {
+    let mut book = Book::default();
+    let op = action(Action::Trim, Route::History);
+    let copy = publish(&mut book, None, rule("copy", Hook::Copy, vec![op]));
+    let flow = publish(&mut book, None, rule("flow", Hook::Flow, vec![op]));
+    let mut env = environment(book, Catalog::default());
+    env.policy.strict = true;
+    let mut example = sample(" result ");
+    let report = env.simulate(1, flow, &example, || true).unwrap();
+    assert!(report.positive && report.source_check.is_none());
+    example.source = "Example.exe".into();
+    let report = env.simulate(2, copy, &example, || true).unwrap();
+    assert!(report.positive && report.history.as_deref() == Some("result"));
+    let comparison = report.source_check.unwrap();
+    assert!(comparison.caution && comparison.unverified.contains("严格模式拦截"));
+}
+
+#[test]
+fn a_display_name_is_not_an_alternative_rule_identifier() {
+    let mut book = Book::default();
+    let mut spec = rule(
+        "fixture",
+        Hook::Paste,
+        vec![action(Action::Trim, Route::History)],
+    );
+    let raw = "Obsidian.exe";
+    let display = crate::platform::application_name(raw);
+    assert_eq!(display, "Obsidian");
+    spec.conditions.tests.push(test(Field::Target, display));
+    let selected = publish(&mut book, None, spec);
+    let env = environment(book, Catalog::default());
+    let mut example = sample(" result ");
+    example.target = raw.into();
+    assert!(
+        !env.simulate(1, selected, &example, || true)
+            .unwrap()
+            .positive
+    );
+    let mut live = input(&example.text);
+    live.target = Some(raw.into());
+    assert!(
+        env.run(Hook::Paste, &live, None, || true)
+            .unwrap()
+            .matched
+            .is_empty()
+    );
+}
+
+#[test]
 fn t27_a_complete_paste_stop_identifies_its_active_version_and_the_merged_trial_runs_once() {
     let mut book = Book::default();
     let mut a = Spec {

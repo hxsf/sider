@@ -97,6 +97,38 @@ fn panels_original_preview_and_archive_show_only_short_names_or_unknown() {
 }
 
 #[test]
+fn excluding_a_display_name_from_preferences_stops_the_reader_before_capture() {
+    let mut f = Fixture::new(1120., 460.);
+    f.click("偏好设置");
+    f.click("隐私与历史");
+    f.press(f.control(Role::TextInput, "排除应用"));
+    f.release();
+    f.ctx.input.text.push_str("终端， notepad.exe");
+    f.frame();
+    f.click("应用保护");
+    assert_eq!(f.state().policy.excluded, ["终端", "notepad.exe"]);
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    f.toggle();
+    {
+        let mut board = f.board.0.lock().unwrap();
+        board.generation += 1;
+        board.origin = Origin::Inferred(TERMINAL.into());
+        board.data = Payload::plain("禁止读取的合成标记");
+    }
+    (f.signal)(NativeEvent::Changed);
+    f.wait(|s| s.capture_issue == Some(Fault::Denied));
+    assert_eq!(f.state().stats(), (0, 0, 0));
+    assert_eq!(f.state().count(), 0);
+
+    f.board.0.lock().unwrap().origin = Origin::Inferred("com.apple.TextEdit".into());
+    f.publish("允许的下一条");
+    f.toggle();
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    assert!(f.exposed("允许的下一条") && !f.exposed("禁止读取的合成标记"));
+}
+
+#[test]
 fn original_and_display_names_find_the_same_event_without_changing_source_evidence() {
     let mut f = panel();
     let ids = f.state().matching().to_vec();

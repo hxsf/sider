@@ -124,7 +124,7 @@ fn fill(f: &mut Fixture, value: &str) {
     f.frame();
     f.wait(|s| s.trying_template() && s.preview().is_some_and(|p| !p.pending));
     f.frame();
-    f.click("应用模板");
+    f.click("继续处理");
     assert!(!f.state().trying_template());
 }
 

@@ -97,6 +97,16 @@ impl<H: Host> Session<H> {
         }
     }
     fn candidate_rules(&self, change: Change) -> Result<Arc<Book>, &'static str> {
+        if let Change::Publish(id) = change
+            && let Some(draft) = self.rules().record(id).and_then(|r| r.draft.as_ref())
+            && draft
+                .conditions
+                .tests
+                .iter()
+                .any(|test| test.field == Field::Source && test.value.trim().is_empty())
+        {
+            return Err("请先编辑草稿，填写来源或明确移除来源条件");
+        }
         let mut next = self.rules().clone();
         next.apply(self.rules().revision, change)?;
         plan::validate(&next, &self.templates)?;
@@ -382,15 +392,18 @@ impl<H: Host> Session<H> {
                 not: false,
             });
         }
-        if let Some(row) = self.selected_row()
-            && let Origin::Verified(name) = &row.origin
-        {
-            tests.push(Test {
-                field: Field::Source,
-                value: name.clone(),
-                not: false,
-            });
-        }
+        // The sample used later in the lab cannot choose a scope for the
+        // user. Carry only verified evidence; an empty predicate is a draft
+        // requiring a deliberate edit, never an implicit wildcard.
+        let source = match &self.selected_row().ok_or("请重新选择记录")?.origin {
+            Origin::Verified(name) => name.clone(),
+            Origin::Unknown | Origin::Inferred(_) | Origin::Manual => String::new(),
+        };
+        tests.push(Test {
+            field: Field::Source,
+            value: source,
+            not: false,
+        });
         tests.push(Test {
             field: Field::Target,
             value: self

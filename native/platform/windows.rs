@@ -5,6 +5,7 @@ mod clipboard;
 #[cfg(test)]
 mod delivery;
 mod focus;
+mod notice;
 #[cfg(not(test))]
 mod reader;
 #[cfg(not(test))]
@@ -138,6 +139,8 @@ struct State {
     binding_capture: Cell<bool>,
     hook: Cell<HWINEVENTHOOK>,
     tray: tray::Tray,
+    notice: notice::Popup,
+    notice_revision: Cell<u64>,
     taskbar_created: u32,
     shortcuts: [Cell<Option<Shortcut>>; 2],
     next_shortcut: Cell<i32>,
@@ -156,6 +159,34 @@ fn state() -> Option<Rc<State>> {
 }
 
 impl State {
+    fn dismiss_notice(&self) -> u64 {
+        let revision = self.notice_revision.get().wrapping_add(1);
+        self.notice_revision.set(revision);
+        self.notice.hide();
+        let had_tray = self.tray.available();
+        self.tray.dismiss_notice(self.hwnd);
+        if had_tray && !self.tray.available() {
+            (self.sink)(NativeEvent::AccessChanged);
+        }
+        revision
+    }
+
+    fn show_notice(&self, notice: Notice, popup: bool) {
+        let revision = self.dismiss_notice();
+        let current = || self.notice_revision.get() == revision && self.suspended.get() == 0;
+        // Moving the popup or notifying Explorer can reenter the message
+        // loop. A lock followed by an unlock must not revive this receipt.
+        if !current() {
+            return;
+        }
+        if (!popup || !self.notice.show(notice)) && current() {
+            self.tray.show_notice(self.hwnd, notice);
+        }
+        if !current() {
+            self.dismiss_notice();
+        }
+    }
+
     /// Capture consent alone must never install a target observer.
     fn sync_foreground_hook(&self) {
         if !self.send_enabled.get() || self.suspended.get() != 0 {
@@ -271,6 +302,7 @@ impl State {
         };
         self.suspended.set(next);
         if next != 0 {
+            self.dismiss_notice();
             self.binding_capture.set(false);
         }
         if (previous == 0) != (next == 0) {
@@ -310,10 +342,11 @@ unsafe extern "system" fn window_proc(
     if let Some(s) = state().filter(|s| s.hwnd == hwnd) {
         match message {
             WM_HOTKEY => s.hot_key(wparam as i32, lparam as u32),
-            WM_TIMER if s.tray.expire_copy(hwnd, wparam) => {
-                if !s.tray.available() {
-                    (s.sink)(NativeEvent::AccessChanged);
-                }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                s.dismiss_notice();
+            }
+            WM_TIMER if s.tray.is_notice_timer(wparam) => {
+                s.dismiss_notice();
             }
             WM_CLIPBOARDUPDATE => {
                 if s.suspended.get() == 0 {
@@ -426,6 +459,8 @@ impl Host for Desktop {
             taskbar_created,
             focus: Default::default(),
             tray: Default::default(),
+            notice: Default::default(),
+            notice_revision: Cell::new(0),
             shortcuts: Default::default(),
             next_shortcut: Cell::new(1),
             suspended: Cell::new(0),
@@ -462,9 +497,16 @@ impl Host for Desktop {
         self.state.tray.capture(self.state.hwnd, active);
     }
     fn copy_feedback(&mut self) {
-        if self.state.suspended.get() == 0 {
-            self.state.tray.show_copy(self.state.hwnd);
-        }
+        self.state.show_notice(Notice::Copied, false);
+    }
+    fn show_notice(&mut self, notice: Notice) {
+        self.state.show_notice(notice, true);
+    }
+    fn dismiss_notice(&mut self) {
+        self.state.dismiss_notice();
+    }
+    fn prepare_show(&mut self) {
+        self.dismiss_notice();
     }
 
     fn current_generation(&self) -> Option<u64> {
@@ -530,6 +572,7 @@ impl Host for Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         let s = &self.state;
+        s.notice.hide();
         s.board.enable(false);
         s.send_enabled.set(false);
         s.sync_foreground_hook();

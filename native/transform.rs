@@ -4,6 +4,7 @@ pub mod json;
 pub mod links;
 mod markdown;
 pub mod text;
+pub use text::lines as physical_lines;
 
 use crate::{
     model::{Policy, ViewKey},

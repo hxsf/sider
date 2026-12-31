@@ -298,10 +298,12 @@ fn converting_manual_steps_keeps_the_configuration_but_leaves_values_and_targets
     f.click("套用模板");
     input(&mut f, "标题", "private field");
     f.wait(|s| s.output_text().is_some_and(|v| v.contains("private field")));
-    f.click("应用模板");
+    f.click("继续处理");
     f.click("存为规则");
     assert!(f.state().target_name().is_none() && f.state().preview().is_none());
     assert!(!f.exposed("isolated-original") && !f.exposed("private field"));
+    assert!(f.exposed("来源待选择"));
+    f.click("条件 2 · 移除");
     applied(&mut f, "保存草稿");
     let row = &f.state().rules().entries[0];
     assert!(row.active.is_none() && !row.enabled);

@@ -42,7 +42,7 @@ pub fn apply(input: &str, action: Action) -> Result<String, &'static str> {
 
 // Keep LF, CRLF, or CR with its physical line. A final separator terminates
 // that line; it does not invent another empty record for deduplication.
-fn lines(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+pub fn lines(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
     std::iter::from_fn(move || {
         if rest.is_empty() {
             return None;

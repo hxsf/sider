@@ -329,12 +329,13 @@ impl<H: Host> Session<H> {
                         Ok(Some(output))
                     }
                 } else {
-                    self.live.note = Some(if out.missing.is_some() {
-                        "直接增强缺少必填项，请在面板中重新选择并填写"
-                    } else {
-                        "增强未完成，请打开面板核对规则"
-                    });
-                    Err(Fault::Invalid)
+                    // Carry the actual reason on this operation. A general
+                    // capture note can be replaced before the next invocation.
+                    Err(match out.missing {
+                        Some(m) if m.pin.id == 0 && m.pin.revision == 1 => Fault::MissingLinkTitle,
+                        Some(_) => Fault::MissingRequired,
+                        None => Fault::RuleStopped,
+                    })
                 };
                 match data {
                     Ok(data) => self.operation.as_mut().unwrap().step = Step::Focus(data),

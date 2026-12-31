@@ -77,6 +77,33 @@ fn short_narrow_panel_scrolls_to_the_ordered_steps_without_covering_save() {
 }
 
 #[test]
+fn a_narrow_editor_can_remove_an_unfilled_source_without_changing_other_conditions() {
+    let mut f = new(360., 300.);
+    f.click("添加条件");
+    choose(&mut f, "条件 2 · 字段", InputKey::Up);
+    choose(&mut f, "条件 2 · 字段", InputKey::Up);
+    f.frame();
+    assert!(f.exposed("来源待选择"));
+    f.click("条件 2 · 移除");
+    assert!(!f.exposed("来源待选择"));
+    let draft = save(&mut f);
+    assert!(draft.conditions == Spec::default().conditions);
+}
+
+#[test]
+fn windows_rules_explain_file_names_without_changing_the_typed_identifier() {
+    let mut f = new(768., 324.);
+    choose(&mut f, "规则类型", InputKey::Down);
+    choose(&mut f, "条件 1 · 字段", InputKey::Up);
+    type_in(&mut f, "条件 1 · 值", "Obsidian");
+    assert_eq!(f.exposed("按完整程序文件名匹配"), cfg!(windows));
+    type_in(&mut f, "条件 1 · 值", "Obsidian.EXE");
+    assert!(!f.exposed("按完整程序文件名匹配"));
+    let draft = save(&mut f);
+    assert_eq!(draft.conditions.tests[0].value, "Obsidian.EXE");
+}
+
+#[test]
 fn ordered_actions_survive_copy_move_disable_undo_and_multiple_conditions() {
     for (w, h) in [(768., 324.), (1000., 460.)] {
         let mut f = new(w, h);
@@ -139,8 +166,15 @@ fn flow_and_block_keep_only_their_own_configuration() {
     let flow = save(&mut f);
     assert_eq!(flow.hook, Hook::Flow);
     assert!(!flow.stop && flow.conditions.tests.is_empty() && flow.steps.len() == 1);
+    f.click("编辑草稿 · 整理网页链接");
+    assert!(f.ctx.accessibility().nodes.iter().any(|(_, node)| {
+        node.role() == Role::ComboBox && node.label() == Some("规则类型") && node.is_disabled()
+    }));
 
     let mut f = new(768., 324.);
+    // A detour through Flow now preserves the original link condition.
+    // Remove it explicitly to exercise the empty guard's refusal to save.
+    f.click("条件 1 · 移除");
     toggle(&mut f, "命中后停止");
     for _ in 0..3 {
         choose(&mut f, "规则类型", InputKey::Down);
@@ -153,6 +187,25 @@ fn flow_and_block_keep_only_their_own_configuration() {
     let block = save(&mut f);
     assert_eq!(block.hook, Hook::Block);
     assert!(!block.stop && block.steps.is_empty() && block.conditions.tests.len() == 1);
+}
+
+#[test]
+fn switching_types_preserves_the_copy_route_stop_and_scope_until_an_explicit_save() {
+    let mut f = new(768., 324.);
+    choose(&mut f, "动作 1 · 去向", InputKey::Down);
+    toggle(&mut f, "命中后停止");
+    for _ in 0..3 {
+        choose(&mut f, "规则类型", InputKey::Down);
+    }
+    f.frame();
+    assert!(f.exposed("禁止保存只保留条件"));
+    for _ in 0..3 {
+        choose(&mut f, "规则类型", InputKey::Up);
+    }
+    let spec = save(&mut f);
+    assert!(spec.hook == Hook::Copy && spec.stop);
+    assert!(spec.conditions == Spec::default().conditions);
+    assert_eq!(spec.steps[0].route, Route::System);
 }
 
 #[test]

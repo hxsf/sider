@@ -23,6 +23,9 @@ mod brand;
 #[path = "desktop_macos/driver.rs"]
 mod driver;
 #[cfg(target_os = "macos")]
+#[path = "platform/macos/notice.rs"]
+mod notice;
+#[cfg(target_os = "macos")]
 #[path = "platform/macos/ownership.rs"]
 mod ownership;
 #[cfg(target_os = "macos")]
@@ -44,6 +47,9 @@ fn main() {
     if env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() != Ok("named-only") {
         println!("SKIP desktop_macos (named-only opt-in required)");
         return;
+    }
+    if matches!(args.as_slice(), [arg] if arg == "--named-notice") {
+        return notice::probe();
     }
     if matches!(args.as_slice(), [arg] if arg == "--named-external") {
         return board::Private::verify_external();

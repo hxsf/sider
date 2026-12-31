@@ -1,7 +1,7 @@
 //! The real panel and workers with synthetic history and a private Board.
 //! No window, OS clipboard, or system input is involved.
 use super::*;
-use cliploom::transform::Action as Step;
+use cliploom::{rules::Hook, transform::Action as Step};
 
 const LINK: &str = "https://example.com/guide?id=42&utm_source=mail&lang=zh&utm_source=docs#intro";
 const CLEAN: &str = "https://example.com/guide?id=42&lang=zh#intro";
@@ -323,6 +323,7 @@ fn text_pipeline_conflict_reconfirms_the_result_instead_of_the_source() {
 fn markdown_is_available_only_for_the_original_html_representation() {
     let mut f = cards(768., 324., "text fallback", false);
     f.click("动作");
+    assert!(f.exposed("忽略样式及链接地址"));
     step(&mut f, Step::Markdown);
     assert_eq!(f.state().output_text(), Some("synthetic"));
     assert!(f.exposed("忽略样式及链接地址"));
@@ -366,6 +367,26 @@ fn export_actions_ui() {
         std::env::var_os("CLIPLOOM_ACTIONS_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    let mut original = desktop(GUIDE, false);
+    step(&mut original, Step::CleanLink);
+    original.click("使用原文");
+    save(&mut original, &dir, "original");
+    let mut history = prepared(1000., 460., GUIDE, Some(Hook::Copy), None);
+    step(&mut history, Step::CleanLink);
+    history.click("使用历史副本");
+    save(&mut history, &dir, "history");
+    let mut protected = prepared(880., 400., LINK, None, Some("mail"));
+    step(&mut protected, Step::CleanLink);
+    save(&mut protected, &dir, "masked");
+    let long =
+        "项目周报 · 会议记录与待办事项\n整理文档、更新安装指南并核对下次会议时间。\n".repeat(640);
+    let mut limits = cards(1000., 460., &long, false);
+    limits.click("动作");
+    save(&mut limits, &dir, "limits");
+    for (name, w, h) in [("compact", 768., 324.), ("narrow", 360., 360.)] {
+        let mut unmatched = unmatched_html(w, h);
+        save(&mut unmatched, &dir, &format!("{name}-unmatched-html"));
+    }
     for (name, w, h) in [
         ("wide", 1000., 460.),
         ("compact", 768., 324.),
@@ -408,16 +429,38 @@ fn desktop(source: &str, automatic: bool) -> Fixture {
 }
 
 pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture {
-    use cliploom::rules::{Hook, Sample, Spec, book::Change};
+    prepared(w, h, source, automatic.then_some(Hook::Paste), None)
+}
+
+fn prepared(w: f32, h: f32, source: &str, rule: Option<Hook>, mask: Option<&str>) -> Fixture {
+    prepared_entry(w, h, source, Payload::plain(source), rule, mask)
+}
+
+fn prepared_entry(
+    w: f32,
+    h: f32,
+    sample: &str,
+    data: Payload,
+    rule: Option<Hook>,
+    mask: Option<&str>,
+) -> Fixture {
+    use cliploom::rules::{Sample, Spec, book::Change};
+    let automatic = rule == Some(Hook::Paste);
     let mut f = Fixture::new(w, h);
     f.click("开启本次记录");
     f.wait(Session::primed);
     let s = f.shell.session.as_mut().unwrap();
     s.set_send(true);
-    if automatic {
+    if let Some(mask) = mask {
+        s.set_policy(cliploom::model::Policy {
+            mask: Some(mask.into()),
+            ..Default::default()
+        });
+    }
+    if let Some(hook) = rule {
         s.show_settings();
         let rule = Spec {
-            hook: Hook::Paste,
+            hook,
             name: "网页链接净化".into(),
             stop: true,
             ..Spec::default()
@@ -431,7 +474,7 @@ pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture
             .simulate_rule(
                 Change::Publish(1),
                 &Sample {
-                    text: source.into(),
+                    text: sample.into(),
                     ..Sample::default()
                 },
             )
@@ -450,7 +493,7 @@ pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture
         let mut state = f.board.0.lock().unwrap();
         state.generation += 1;
         state.own = false;
-        state.data = Payload::plain(source);
+        state.data = data;
         state.generation
     };
     (f.signal)(NativeEvent::Changed);
@@ -476,6 +519,170 @@ pub(super) fn targeted(w: f32, h: f32, source: &str, automatic: bool) -> Fixture
     f
 }
 
+fn unmatched_html(w: f32, h: f32) -> Fixture {
+    prepared_entry(
+        w,
+        h,
+        GUIDE,
+        Payload {
+            text: "周会清单".into(),
+            html: Some("<p><strong>周会清单</strong></p>".into()),
+            image: None,
+        },
+        Some(Hook::Paste),
+        None,
+    )
+}
+
+#[test]
+fn unmatched_rule_and_markdown_loss_are_visible_together_before_conversion() {
+    for (w, h) in [(360., 300.), (360., 360.), (768., 324.)] {
+        let mut f = unmatched_html(w, h);
+        let preview = f.state().preview().unwrap();
+        assert!(preview.automatic && preview.matched.is_empty() && preview.ready());
+        let tree = f.ctx.accessibility();
+        for expected in ["未命中粘贴规则", "忽略样式及链接地址"] {
+            let (_, label) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == Role::Label
+                        && n.value()
+                            .or_else(|| n.label())
+                            .is_some_and(|text| text.contains(expected))
+                })
+                .unwrap_or_else(|| panic!("missing visible {expected} at width {w}"));
+            let bounds = label.bounds().unwrap();
+            assert!(
+                bounds.x0 >= 0. && bounds.x1 <= w as f64 && bounds.y0 >= 0. && bounds.y1 < h as f64
+            );
+        }
+        if h == 300. {
+            f.ctx.input.pointer = Some((100., 164.));
+            f.ctx.input.scroll = 42.;
+            f.frame();
+            f.frame();
+        }
+        let markdown = f.button(Step::Markdown.title());
+        let tree = f.ctx.accessibility();
+        let (_, button) = tree.nodes.iter().find(|(id, _)| *id == markdown).unwrap();
+        assert!(button.bounds().unwrap().height() >= 32.);
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        step(&mut f, Step::Markdown);
+        assert_eq!(f.state().output_text(), Some("**周会清单**"));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
+fn short_desktop_actions_have_full_button_targets() {
+    let mut f = targeted(880., 400., GUIDE, false);
+    for name in ["清理跟踪参数", "套用模板", "编辑副本"] {
+        let id = f.button(name);
+        let tree = f.ctx.accessibility();
+        let (_, control) = tree.nodes.iter().find(|(node, _)| *node == id).unwrap();
+        assert!(control.bounds().unwrap().height() >= 32., "{name}");
+    }
+    step(&mut f, Step::CleanLink);
+    f.click("更多文字动作");
+    assert!(f.exposed("逐行修剪"));
+    f.click("编辑副本");
+    assert!(f.state().editing_copy());
+    assert_eq!(f.state().stats(), (1, 0, 0));
+}
+
+#[test]
+fn selecting_the_output_never_submits_or_restores_unavailable_content() {
+    for (w, h, rule, mask, label, expected) in [
+        (1146., 586., None, None, "使用原文", GUIDE),
+        (1000., 460., Some(Hook::Copy), None, "使用历史副本", FINAL),
+        (
+            880.,
+            400.,
+            None,
+            Some("guide"),
+            "使用脱敏内容",
+            "https://example.com/•••?id=42&utm_source=newsletter#install",
+        ),
+    ] {
+        let mut f = prepared(w, h, GUIDE, rule, mask);
+        assert_eq!(f.state().output_text(), Some(expected));
+        f.press(f.control(Role::TextInput, "搜索动作"));
+        f.release();
+        f.ctx.input.text.push_str("大写");
+        f.frame();
+        step(&mut f, Step::Upper);
+        visible(&f, label);
+        visible(&f, "使用处理结果");
+        assert!(!f.exposed("查看原文"));
+        let copy = f.button("复制结果");
+        f.click(label);
+        wait_preview(&mut f);
+        assert!(f.state().preview().unwrap().bypass);
+        assert_eq!(f.state().output_text(), Some(expected));
+        assert!(!f.action(copy, Action::Click));
+        if rule.is_some() || mask.is_some() {
+            assert!(!f.exposed("使用原文") && !f.exposed(GUIDE));
+        }
+        f.click("使用处理结果");
+        wait_preview(&mut f);
+        assert_eq!(
+            f.state().output_text(),
+            Some(expected.to_uppercase().as_str())
+        );
+        f.click(label);
+        wait_preview(&mut f);
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        f.click("复制纯文本");
+        f.wait(|s| !s.visible && !s.busy());
+        assert!(f.board.0.lock().unwrap().data == Payload::plain(expected));
+        assert_eq!(f.state().verified_writes(), 1);
+        assert_eq!(f.state().sent_count, 0);
+    }
+}
+
+#[test]
+fn desktop_actions_explain_loss_and_the_edit_limit_before_selection() {
+    use cliploom::session::EDIT_LIMIT;
+    let data = "x".repeat(EDIT_LIMIT + 1);
+    let mut f = cards(1000., 460., &data, false);
+    f.click("动作");
+    let tree = f.ctx.accessibility();
+    let back = f.button("返回");
+    let (_, footer) = tree.nodes.iter().find(|(id, _)| *id == back).unwrap();
+    for (name, note, disabled) in [
+        ("编辑副本", "超过 64 KiB", true),
+        ("HTML 转 Markdown", "忽略样式及链接地址", false),
+    ] {
+        let (_, button) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+            .unwrap();
+        assert_eq!(button.is_disabled(), disabled);
+        assert!(button.description().is_some_and(|d| d.contains(note)));
+        let (_, visible_note) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Label
+                    && node
+                        .value()
+                        .or_else(|| node.label())
+                        .is_some_and(|t| t.contains(note))
+            })
+            .unwrap_or_else(|| panic!("missing visible explanation for {name}"));
+        let bounds = visible_note.bounds().unwrap();
+        assert!(bounds.y0 >= button.bounds().unwrap().y1);
+        assert!(bounds.y1 <= footer.bounds().unwrap().y0);
+    }
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    assert_eq!(f.state().output_text(), Some(data.as_str()));
+    let exact = desktop(&data[..EDIT_LIMIT], false);
+    visible(&exact, "编辑副本");
+    assert!(!exact.exposed("超过 64 KiB"));
+}
+
 fn append_template(f: &mut Fixture) {
     f.click("套用模板");
     f.press(f.control(Role::TextInput, "标题"));
@@ -484,7 +691,7 @@ fn append_template(f: &mut Fixture) {
     f.frame();
     let expected = format!("[设备安装指南]({FINAL})");
     f.wait(|s| s.output_text() == Some(expected.as_str()));
-    f.click("应用模板");
+    f.click("继续处理");
     f.wait(|s| !s.trying_template() && s.output_text() == Some(expected.as_str()));
 }
 

@@ -279,6 +279,86 @@ fn t05_rejections_precede_all_body_access_even_for_direct() {
 }
 
 #[test]
+fn t05_excluding_the_name_on_a_card_blocks_capture_and_direct_before_reading() {
+    let board = Board::default();
+    let mut monitor = Monitor::default();
+    let lease = Epoch::default().lease();
+    let permit = lease.permit(Instant::now() + TIMEOUT);
+    board.set(metadata(1));
+    monitor.observe(&board, &Policy::default(), &lease).unwrap();
+    for (i, (id, label)) in [
+        ("com.apple.Notes", "备忘录"),
+        ("com.apple.Terminal", "终端"),
+        ("notepad.exe", "记事本"),
+        ("Code.exe", "VS Code"),
+        // Both may appear under one display name. Never pick just one.
+        ("SnippingTool.exe", "截图"),
+        ("ScreenClippingHost.exe", "截图"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let origin = Origin::Inferred(id.into());
+        assert_eq!(origin.application_name(), label);
+        let g = i as u64 + 2;
+        board.set(Meta {
+            origin,
+            ..metadata(g)
+        });
+        let policy = Policy {
+            excluded: vec![label.into()],
+            ..Policy::default()
+        };
+        assert!(matches!(
+            monitor.observe(&board, &policy, &lease),
+            Ok(Observation::Skipped(n, Fault::Denied)) if n == g
+        ));
+        assert_eq!(
+            engine::direct(&board, g, &policy, &permit).err(),
+            Some(Fault::Denied)
+        );
+        assert!(board.reads().is_empty(), "read excluded source {id}");
+    }
+    board.assert_no_output();
+}
+
+#[test]
+fn t05_exclusions_match_substrings_without_changing_origin_or_claiming_unknown_sources() {
+    let board = Board::default();
+    let mut monitor = Monitor::default();
+    let lease = Epoch::default().lease();
+    let policy = Policy {
+        excluded: ["  ", "记事本", "未知", "  vS cO ", "APPLE.TER", "忘录"]
+            .map(String::from)
+            .into(),
+        ..Policy::default()
+    };
+    board.set(metadata(1));
+    monitor.observe(&board, &policy, &lease).unwrap();
+    for (g, origin, denied) in [
+        (2, Origin::Inferred("Code.exe".into()), true),
+        (3, Origin::Inferred("com.apple.Terminal".into()), true),
+        (4, Origin::Verified("com.apple.Notes".into()), true),
+        (5, Origin::Inferred("记事.exe".into()), false),
+        (6, Origin::Inferred("VSCodium.exe".into()), false),
+        (7, Origin::Unknown, false),
+    ] {
+        board.set(Meta {
+            origin: origin.clone(),
+            ..metadata(g)
+        });
+        let result = monitor.observe(&board, &policy, &lease).unwrap();
+        if denied {
+            assert!(matches!(result, Observation::Skipped(_, Fault::Denied)));
+        } else {
+            assert!(matches!(result, Observation::Captured(_, snap) if snap.origin == origin));
+        }
+    }
+    assert_eq!(board.reads(), [5, 6, 7]);
+    board.assert_no_output();
+}
+
+#[test]
 fn t04_t05_recheck_each_snapshot_before_exposing_either_format() {
     for (after, fault) in [
         (metadata(3), Fault::Changed),
