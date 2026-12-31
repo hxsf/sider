@@ -181,7 +181,63 @@ struct Probe {
     flow: Option<flow::Flow>,
     placement: Option<placement::Placement>,
     rule: Option<rule_shelf::Review>,
+    trace: FrameTrace,
     fault: Option<missed::Missed>,
+}
+
+#[derive(Default)]
+struct FrameTrace {
+    attempts: usize,
+    start: Option<Instant>,
+    last_shown: Option<(Instant, usize, usize)>,
+    failed_at: Option<Instant>,
+}
+
+impl Probe {
+    // Log only misses and the first subsequent visible presentation. A
+    // successful draw held for resizing is an attempt but not a presentation.
+    fn rule_frame(&mut self, ctx: &Context, success: bool) {
+        let Some(rule) = self.rule.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let trace = &mut self.trace;
+        let frames = self.presented + usize::from(success);
+        if !success || trace.failed_at.is_some() {
+            let (step, (w, h)) = rule.step_and_layout();
+            let zoom = ctx.zoom();
+            let window = self.window.as_ref().unwrap();
+            let size = window.frame().size;
+            let state = self.shell.session.as_ref().unwrap();
+            let since = |at: Instant| now.duration_since(at).as_micros();
+            let (previous, update, last) = trace
+                .last_shown
+                .map_or((0, 0, 0), |(at, a, u)| (a, u, since(at)));
+            let kind = if success { "RECOVER" } else { "MISS" };
+            eprintln!(
+                "RULE_{kind} phase={:?} step={step} screen={:?} t_us={} draw_to_callback_us={} recovery_us={} previous_us={last} attempt={} previous_attempt={previous} frames={frames} missed={} updates={} previous_update={update} layout={:.0}x{:.0} window={:.0}x{:.0} visible={}",
+                self.stage,
+                state.screen,
+                since(self.started),
+                trace.start.map_or(0, since),
+                trace.failed_at.map_or(0, since),
+                trace.attempts,
+                self.missed,
+                self.updates,
+                w * zoom,
+                h * zoom,
+                size.width,
+                size.height,
+                window.isVisible()
+            );
+        }
+        if success {
+            trace.last_shown = Some((now, trace.attempts, self.updates));
+            trace.failed_at = None;
+        } else {
+            trace.failed_at.get_or_insert(now);
+        }
+    }
 }
 
 fn delay(wake: cpui::Waker, duration: Duration) {
@@ -391,6 +447,10 @@ impl App for Probe {
     }
 
     fn skip_test_frame(&mut self) -> bool {
+        if self.rule.is_some() {
+            self.trace.attempts += 1;
+            self.trace.start = Some(Instant::now());
+        }
         self.fault
             .as_mut()
             .is_some_and(|f| f.skip(self.shell.session.as_ref().unwrap().screen))
@@ -398,6 +458,7 @@ impl App for Probe {
     fn missed_frame(&mut self, window: Window, ctx: &mut Context) {
         assert_eq!(window, Window::MAIN);
         self.missed += 1;
+        self.rule_frame(ctx, false);
         if let Some(fault) = &mut self.fault {
             fault.missed(ctx);
         }
@@ -405,6 +466,7 @@ impl App for Probe {
 
     fn presented(&mut self, window: Window, ctx: &mut Context) {
         assert_eq!(window, Window::MAIN);
+        self.rule_frame(ctx, true);
         let native = self.window.as_ref().unwrap();
         assert!(native.isVisible() && !native.isMiniaturized());
         assert!(
@@ -581,6 +643,7 @@ pub(super) fn run(mode: Mode) {
         flow: (mode == Mode::Flow).then(flow::Flow::default),
         placement: (mode == Mode::Placement).then(placement::Placement::default),
         rule: (mode == Mode::RuleShelf).then(rule_shelf::Review::default),
+        trace: FrameTrace::default(),
         fault: (mode == Mode::Missed).then(missed::Missed::default),
         mtm,
     };

@@ -1932,6 +1932,12 @@ impl View {
         {
             if now >= time {
                 surface.renderer.make_idle_purgeable();
+                // A compositor-owned surface can still be busy at the idle
+                // deadline. Re-arm cleanup without asking for another draw.
+                #[cfg(target_os = "macos")]
+                if let Some(next) = surface.renderer.purgeable_at().filter(|t| *t > now) {
+                    at(next);
+                }
             } else {
                 at(time);
             }

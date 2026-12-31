@@ -59,11 +59,23 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub(super) fn step_and_layout(&self) -> (&'static str, (f32, f32)) {
+        let step = match self.step {
+            Step::Setup => "setup",
+            Step::Simulate(_) => "simulate",
+            Step::Priming => "priming",
+            Step::Open => "open",
+            Step::Preview => "preview",
+            Step::Hold(_) => "hold",
+            Step::Skip => "skip",
+            Step::Restore => "restore",
+        };
+        (step, self.layout)
+    }
+
     pub(super) fn timeout(&self, missed: usize) {
-        eprintln!(
-            "RULE_SHELF_TIMEOUT step={:?} layout={:?} missed={missed}",
-            self.step, self.layout
-        );
+        let (step, layout) = self.step_and_layout();
+        eprintln!("RULE_SHELF_TIMEOUT step={step} layout={layout:?} missed={missed}");
     }
 
     pub(super) fn prepare(&mut self, s: &mut Session<Desktop>) {

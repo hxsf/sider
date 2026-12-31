@@ -1,3 +1,4 @@
+// Modified for Cliploom. See vendor/cpui/CLIPLOOM.md.
 //! Presentation on Apple platforms: the CPU draws into an `IOSurface` shown by a `CALayer`
 //! sublayer, without another copy.
 
@@ -27,7 +28,12 @@ use crate::region::Region;
 const PIXEL_FORMAT_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// The compositor may hold the displayed and the queued surface; the third is drawn.
-const MAX_SURFACES: usize = 3;
+const NORMAL_SURFACES: usize = 3;
+
+/// The panel may publish several distinct states before Core Animation releases
+/// its last frame. Allow one temporary buffer only after exhausting the wait.
+/// Bound it by the actual IOSurface allocation, including alignment and scale.
+const BURST_BYTES: usize = 16 * 1024 * 1024;
 
 /// Longest wait for a free surface before skipping the frame.
 const SURFACE_WAIT: Duration = Duration::from_millis(4);
@@ -237,14 +243,7 @@ impl Presenter {
         const KERN_SUCCESS: i32 = 0;
         // The base address is unusable: drop this surface and skip the frame.
         if locked != KERN_SUCCESS {
-            self.surfaces.remove(index);
-            let after = |at: Option<usize>| match at {
-                Some(k) if k == index => None,
-                Some(k) if k > index => Some(k - 1),
-                at => at,
-            };
-            (self.shown, self.spare) = (after(self.shown), after(self.spare));
-            self.next = 0;
+            self.discard(index);
             return false;
         }
 
@@ -294,7 +293,7 @@ impl Presenter {
     /// Picks a surface, creating or waiting for one; `None` if none can be had.
     fn acquire(&mut self) -> Option<usize> {
         if self.surfaces.iter().all(Surface::in_use) {
-            if self.surfaces.len() < MAX_SURFACES {
+            if self.surfaces.len() < NORMAL_SURFACES {
                 // If allocation fails, wait for an existing surface.
                 match Surface::new(self.width, self.height) {
                     Some(surface) => self.surfaces.push(surface),
@@ -303,6 +302,16 @@ impl Presenter {
                 }
             } else {
                 self.wait_for_free();
+                if cfg!(target_os = "macos")
+                    && self.surfaces.len() == NORMAL_SURFACES
+                    && !self.layer.isOpaque()
+                    && self.surfaces[0].surface.alloc_size() <= BURST_BYTES
+                    && self.surfaces.iter().all(Surface::in_use)
+                    && let Some(extra) = Surface::new(self.width, self.height)
+                    && extra.surface.alloc_size() <= BURST_BYTES
+                {
+                    self.surfaces.push(extra);
+                }
             }
         }
 
@@ -312,6 +321,17 @@ impl Presenter {
         let index = spare.or_else(|| others.find(|&k| !self.surfaces[k].in_use()))?;
         self.next = (index + 1) % count;
         Some(index)
+    }
+
+    fn discard(&mut self, index: usize) {
+        self.surfaces.remove(index);
+        let after = |at: Option<usize>| match at {
+            Some(k) if k == index => None,
+            Some(k) if k > index => Some(k - 1),
+            at => at,
+        };
+        (self.shown, self.spare) = (after(self.shown), after(self.spare));
+        self.next = 0;
     }
 
     fn wait_for_free(&self) {
@@ -368,6 +388,7 @@ impl Presenter {
         let spare = self.spare.filter(|&k| k < self.surfaces.len() && pending(k));
         let others = (0..self.surfaces.len()).any(|k| Some(k) != spare && pending(k));
         let wait = match (others, spare) {
+            _ if self.surfaces.len() > NORMAL_SURFACES => PURGEABLE_IDLE,
             (true, _) => PURGEABLE_IDLE,
             (false, Some(_)) => SPARE_IDLE,
             (false, None) => return None,
@@ -382,6 +403,20 @@ impl Presenter {
         let idle = self.idle_since.map(|t| now.duration_since(t));
         if idle.is_some_and(|idle| idle < PURGEABLE_IDLE) {
             return;
+        }
+        if self.surfaces.len() > NORMAL_SURFACES {
+            // The extra slot may be on screen. Retire an older free surface,
+            // preserving the age of the displayed buffer and its spare.
+            let free = self.surfaces.iter().enumerate()
+                .filter(|(i, s)| Some(*i) != self.shown && !s.in_use())
+                .min_by_key(|(i, s)| (Some(*i) == self.spare, s.drawn))
+                .map(|(i, _)| i);
+            if let Some(i) = free {
+                self.discard(i);
+            } else {
+                self.idle_since = Some(now);
+                return;
+            }
         }
         let (mut retry, mut kept) = (false, false);
         for (k, surface) in self.surfaces.iter_mut().enumerate() {
@@ -400,6 +435,105 @@ impl Presenter {
             self.idle_since = Some(now);
         } else if !kept {
             self.idle_since = None;
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod burst {
+    use super::*;
+
+    // Real, private IOSurfaces. No window, screen capture or event loop.
+    struct Busy(CFRetained<IOSurfaceRef>);
+
+    impl Busy {
+        fn new(surface: &Surface) -> Self {
+            let handle = surface.surface.clone();
+            handle.increment_use_count();
+            Self(handle)
+        }
+    }
+
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            self.0.decrement_use_count();
+        }
+    }
+
+    fn pool(size: u32) -> Presenter {
+        let layer = CALayer::new();
+        layer.setOpaque(false);
+        Presenter {
+            layer,
+            surfaces: Vec::new(),
+            next: 0,
+            width: size,
+            height: size,
+            shown: None,
+            spare: None,
+            idle_since: None,
+            serial: 0,
+            reclaimed: 0,
+        }
+    }
+
+    fn occupy(p: &mut Presenter, slots: usize) -> Vec<Busy> {
+        (0..slots)
+            .map(|i| {
+                assert_eq!(p.acquire(), Some(i));
+                let held = Busy::new(&p.surfaces[i]);
+                assert!(p.surfaces[i].in_use());
+                p.surfaces[i].drawn = i as u64 + 1;
+                p.serial += 1;
+                held
+            })
+            .collect()
+    }
+
+    #[test]
+    fn busy_pool_is_bounded_and_retires_an_old_slot_while_showing_the_extra_surface() {
+        let mut p = pool(64);
+        let mut active = occupy(&mut p, 4);
+        p.shown = Some(3);
+        p.spare = Some(2);
+        assert_eq!(p.acquire(), None);
+        assert_eq!(p.surfaces.len(), 4);
+        let t = Instant::now();
+        p.make_idle_purgeable();
+        assert!(p.purgeable_at().unwrap() >= t + PURGEABLE_IDLE);
+        drop(active.remove(0));
+        p.idle_since = Some(t - PURGEABLE_IDLE);
+        p.make_idle_purgeable();
+        assert_eq!(p.surfaces.len(), 3);
+        assert_eq!((p.shown, p.spare, p.next), (Some(2), Some(1), 0));
+        assert_eq!((p.surfaces[2].drawn, p.surfaces[1].drawn, p.serial), (4, 3, 4));
+        drop(active);
+        p.set_foreground(false);
+        assert!(p.purgeable_at().is_none());
+    }
+
+    #[test]
+    fn idle_reclamation_can_release_the_spare_without_losing_the_displayed_frame() {
+        let mut p = pool(64);
+        let mut active = occupy(&mut p, 4);
+        p.shown = Some(3);
+        p.spare = Some(2);
+        drop(active.remove(2));
+        p.make_idle_purgeable();
+        assert_eq!((p.surfaces.len(), p.shown, p.spare), (3, Some(2), None));
+        assert_eq!(p.surfaces[2].drawn, 4);
+    }
+
+    #[test]
+    fn free_slots_are_reused_and_opaque_or_oversized_layers_do_not_expand() {
+        for (size, opaque) in [(64, true), (2049, false)] {
+            let mut p = pool(size);
+            p.layer.setOpaque(opaque);
+            let mut active = occupy(&mut p, 3);
+            assert_eq!(p.acquire(), None);
+            drop(active.remove(1));
+            assert_eq!(p.acquire(), Some(1));
+            assert_eq!(p.surfaces.len(), 3);
         }
     }
 }
