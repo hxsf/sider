@@ -72,7 +72,7 @@ pub(crate) struct ThemeScope {
 /// Maximum build passes per frame.
 const MAX_PASSES: u32 = 4;
 
-/// The focused widget that takes input method text. The candidate window opens at `caret`, relative
+/// The widget that accepts input method text. The candidate window opens at `caret`, relative
 /// to the content box of `node`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ImeTarget {
@@ -301,7 +301,7 @@ pub struct FrameOutput {
     pub drawn: bool,
     /// Draw the next frame right away.
     pub repaint: bool,
-    /// A widget that takes text has focus: enable the input method and, on mobile, the keyboard.
+    /// Enable text input for an editor or an isolated macOS type-to-search target.
     pub ime: bool,
     /// Input method candidate window area, in logical pixels.
     pub ime_area: Option<Rect>,
@@ -782,6 +782,11 @@ pub struct Context {
     /// Input text set by assistive technology for its target to take this pass.
     pub(crate) access_value: Option<(Id, String)>,
     pub(crate) ime: Option<ImeTarget>,
+    /// Explicit fallback for this layout. A focused editor always takes precedence.
+    pub(crate) search_ime: Option<ImeTarget>,
+    /// The last layout offered this search input to the IME without moving
+    /// keyboard focus. Only that input may claim the next preedit.
+    pub(crate) standby_ime: Option<Id>,
     pub(crate) repaint: bool,
     /// This pass handled input that may change app state: build again.
     pub(crate) settle: bool,
@@ -1079,6 +1084,8 @@ impl Context {
             assistive_focus: None,
             access_value: None,
             ime: None,
+            search_ime: None,
+            standby_ime: None,
             repaint: false,
             settle: false,
             relayout: false,
@@ -1388,6 +1395,24 @@ impl Context {
         (ime_area, input)
     }
 
+    /// The panel owns keyboard navigation. Check again after layout since a
+    /// dialog or focus request may have been declared after the search field.
+    pub(crate) fn can_offer_search_ime(&self) -> bool {
+        self.focus.is_none()
+            && self.ime.is_none()
+            && self.focus_requests.is_empty()
+            && self.assistive_focus.is_none()
+            && self.modal.is_none()
+            && !self.modal_before
+            && self.dialogs.is_empty()
+            && self.popups.is_empty()
+            && self.menus.is_empty()
+            && self.text_menu.is_none()
+            && self.menu_held.is_none()
+            && self.closers.is_empty()
+            && !self.has_closer()
+    }
+
     /// Collects the output of a drawn frame and clears the per-frame input.
     fn finish_output(&mut self, drawn: bool, ime_area: Option<Rect>, damaged: f32) -> FrameOutput {
         let ime = self.ime.is_some();
@@ -1511,6 +1536,7 @@ impl Context {
         self.middle_clicked = None;
         self.focus_claimed = false;
         self.ime = None;
+        self.search_ime = None;
         self.keyboard_activation = None;
     }
 
@@ -2171,6 +2197,13 @@ impl Context {
             self.reveal_rect(node, caret, false);
         }
 
+        self.standby_ime = None;
+        if let Some(target) = self.search_ime
+            && self.can_offer_search_ime()
+        {
+            self.ime = Some(target);
+            self.standby_ime = Some(target.id);
+        }
         let ImeTarget { node, caret, .. } = self.ime?;
         let node_idx = node as usize;
         let node = &self.tree.nodes[node_idx];

@@ -1651,6 +1651,7 @@ impl View {
                         if !is_synthetic
                             && event.state == ElementState::Pressed
                             && self.ctx.ime.is_some()
+                            && self.ctx.standby_ime.is_none()
                             && !self.modifiers.control_key()
                             && !self.modifiers.super_key()
                             && !self.modifiers.alt_key()

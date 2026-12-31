@@ -157,6 +157,130 @@ fn input_node(ctx: &Context) -> NodeId {
         .0
 }
 
+#[derive(Default)]
+struct Search {
+    query: String,
+    keys: Vec<Key>,
+    submitted: bool,
+    number: u64,
+    dialog: bool,
+    disabled: bool,
+}
+
+impl App for Search {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if std::mem::take(&mut self.dialog) {
+            ui.open_dialog("overlay");
+        }
+        ui.key(self.number, |ui| {
+            let field = ui
+                .text_input(&mut self.query)
+                .icon(cpui::IconName::Search)
+                .clearable()
+                .type_to_search_ime()
+                .disabled(self.disabled)
+                .response();
+            self.submitted |= field.submitted();
+        });
+        ui.button("Preview");
+        for key in [Key::Left, Key::Right, Key::Space, Key::Enter] {
+            if ui.key_pressed(key) {
+                self.keys.push(key);
+            }
+        }
+        ui.dialog("overlay").children(|ui| {
+            ui.button("Dismiss");
+        });
+    }
+}
+
+fn idle_search() -> (Context, Offscreen, Search) {
+    enable_input_isolation();
+    let mut ctx = Context::new(Theme::light());
+    let mut surface = Offscreen::new(400., 280., 1.).unwrap();
+    let mut app = Search::default();
+    let output = ctx.frame(&mut surface, &mut app);
+    assert_eq!(output.ime, cfg!(target_os = "macos"));
+    assert_eq!(output.ime_area.is_some(), cfg!(target_os = "macos"));
+    assert_ne!(ctx.accessibility().focus, input_node(&ctx));
+    (ctx, surface, app)
+}
+
+#[test]
+fn preparing_search_preserves_panel_keys_and_the_regular_tab_order() {
+    let (mut ctx, mut surface, mut app) = idle_search();
+    for key in [Key::Left, Key::Right, Key::Space, Key::Enter] {
+        ctx.input.push_shortcut(Shortcut::new(key));
+        frame(&mut ctx, &mut surface, &mut app);
+        assert_eq!(app.keys.pop(), Some(key));
+        assert!(app.query.is_empty() && !app.submitted);
+        assert_ne!(ctx.accessibility().focus, input_node(&ctx));
+    }
+    ctx.input.push_key(Key::Tab);
+    frame(&mut ctx, &mut surface, &mut app);
+    assert_eq!(ctx.accessibility().focus, input_node(&ctx));
+    ctx.input.push_key(Key::Tab);
+    let output = ctx.frame(&mut surface, &mut app);
+    let button = ctx.accessibility().focus;
+    assert_ne!(button, input_node(&ctx));
+    assert!(!output.ime);
+    ctx.input.preedit.push_str("bei");
+    frame(&mut ctx, &mut surface, &mut app);
+    assert_eq!(ctx.accessibility().focus, button);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_first_search_preedit_takes_focus_but_only_the_commit_edits_the_query() {
+    let (mut ctx, mut surface, mut app) = idle_search();
+    let field = input_node(&ctx);
+    ctx.input.preedit.push('b');
+    frame(&mut ctx, &mut surface, &mut app);
+    assert_eq!(ctx.accessibility().focus, field);
+    assert!(app.query.is_empty());
+    ctx.input.preedit.clear();
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(app.query.is_empty() && !app.submitted);
+    ctx.input.preedit.push_str("beifen");
+    frame(&mut ctx, &mut surface, &mut app);
+    ctx.input.preedit.clear();
+    ctx.input.text.push_str("备份");
+    ctx.input.push_key(Key::Enter);
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(app.query == "备份" && !app.submitted && app.keys.is_empty());
+    ctx.input.push_key(Key::Enter);
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(app.submitted);
+    ctx.input.push_shortcut(Shortcut::new(Key::Space));
+    frame(&mut ctx, &mut surface, &mut app);
+    assert!(app.query == "备份 " && app.keys.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_replaced_search_or_dialog_cannot_take_another_targets_preedit() {
+    let (mut ctx, mut surface, mut app) = idle_search();
+    app.number += 1;
+    ctx.input.preedit.push_str("bei");
+    let output = ctx.frame(&mut surface, &mut app);
+    assert!(!output.ime && app.query.is_empty());
+    assert_ne!(ctx.accessibility().focus, input_node(&ctx));
+    ctx.input.preedit.clear();
+    app.disabled = true;
+    assert!(!ctx.frame(&mut surface, &mut app).ime);
+    app.disabled = false;
+    assert!(ctx.frame(&mut surface, &mut app).ime);
+    app.dialog = true;
+    assert!(!ctx.frame(&mut surface, &mut app).ime);
+    ctx.input.preedit.push_str("bei");
+    assert!(!ctx.frame(&mut surface, &mut app).ime);
+    ctx.reset_private_state();
+    surface.invalidate();
+    assert!(ctx.input.preedit.is_empty());
+    assert!(ctx.frame(&mut surface, &mut app).ime);
+    assert!(app.query.is_empty());
+}
+
 fn replace_value(node: NodeId) -> ActionRequest {
     ActionRequest {
         action: Action::SetValue,

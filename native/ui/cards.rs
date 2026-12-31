@@ -128,19 +128,24 @@ impl Panel {
                     ui.image(logo()).size(34, 34);
                 }
                 let busy = s.busy();
+                // AppKit can finish a preedit and report Escape together.
+                // Only the candidate was cancelled. Keep search focused.
+                if cfg!(target_os = "macos") && self.editing && ime {
+                    ui.take_key(Key::Escape);
+                }
+                let search_label = if search_w < 154. {
+                    "搜索"
+                } else if s.demo {
+                    "搜索示例"
+                } else if compact {
+                    "搜索历史"
+                } else {
+                    "搜索剪贴历史"
+                };
                 let query = ui
                     .text_input(&mut s.query)
-                    .placeholder(if s.demo {
-                        "搜索示例"
-                    } else if w < 500. {
-                        "搜索历史"
-                    } else if w < 850. {
-                        "搜索剪贴历史"
-                    } else if cfg!(target_os = "macos") {
-                        "搜索剪贴历史    ⌘F"
-                    } else {
-                        "搜索剪贴历史    Ctrl+F"
-                    })
+                    .type_to_search_ime()
+                    .placeholder(format_args!("{search_label} {}", Shortcut::command('f')))
                     .icon(I::Search)
                     .clearable()
                     .w(search_w)

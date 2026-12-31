@@ -855,6 +855,7 @@ mod archive;
 mod compose;
 mod digits;
 mod fill;
+mod first_ime;
 mod library;
 #[cfg(any(target_os = "macos", windows))]
 mod load;

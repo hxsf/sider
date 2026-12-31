@@ -1,3 +1,4 @@
+// Modified for Cliploom. See CLIPLOOM.md.
 //! Single-line and multiline text inputs with selection, clipboard, caret placement and IME.
 
 use std::fmt::Display;
@@ -40,6 +41,7 @@ pub struct TextInput<'v> {
     mono: bool,
     no_wrap: bool,
     autofocus: bool,
+    type_to_search_ime: bool,
     /// The editable part of a combobox, which draws the frame: described as the combobox.
     bare: bool,
     /// No frame or padding, which the application draws around the input.
@@ -214,6 +216,7 @@ impl<'a> Ui<'a> {
             mono: false,
             no_wrap: false,
             autofocus: false,
+            type_to_search_ime: false,
             bare: false,
             unframed: false,
             password: false,
@@ -428,6 +431,14 @@ impl Element<'_, '_, TextInput<'_>> {
         self.with(|i| i.autofocus = true)
     }
 
+    /// In an isolated macOS panel, let native composition start on this
+    /// single-line search field while the panel has keyboard navigation.
+    /// Only a preedit takes focus. Directly committed text remains available
+    /// to the panel's normal type-to-search handler. No effect elsewhere.
+    pub fn type_to_search_ime(self) -> Self {
+        self.with(|i| i.type_to_search_ime = true)
+    }
+
     /// The placeholder, as text already in the frame's strings.
     pub(super) fn placeholder_range(mut self, text: Range<u32>) -> Self {
         self.spec().placeholder = text;
@@ -609,6 +620,7 @@ impl Widget for TextInput<'_> {
             mono,
             no_wrap,
             autofocus,
+            type_to_search_ime,
             bare,
             unframed,
             password,
@@ -627,6 +639,30 @@ impl Widget for TextInput<'_> {
         let disabled = ui.disabled;
         if autofocus && !disabled && ui.ctx.full_rect_of(id).is_none() {
             ui.ctx.request_autofocus(id);
+        }
+        // winit needs the IME enabled *before* the first keyDown. Keep the
+        // same target ID on transition so sync_ime won't clear the preedit.
+        let standby = cfg!(target_os = "macos")
+            && type_to_search_ime
+            && crate::isolation::enabled()
+            && !disabled
+            && !ui.inert
+            && !password
+            && !read_only
+            && rows.is_none()
+            && !ui.in_modal
+            && ui.ctx.search_ime.is_none()
+            && ui.ctx.can_offer_search_ime();
+        if standby
+            && ui.ctx.standby_ime == Some(id)
+            && !ui.ctx.input.preedit.is_empty()
+            && ui.ctx.window_focused
+            && !ui.ctx.input.cancel
+            && !ui.ctx.input.pressed
+            && !ui.ctx.input.down
+            && !ui.ctx.input.secondary
+        {
+            ui.ctx.request_focus(id, true);
         }
         let mut response = ui.respond(id);
         let theme = ui.ctx.theme;
@@ -1051,6 +1087,8 @@ impl Widget for TextInput<'_> {
         // selected and copied through keys and touch.
         if focused && !read_only {
             ui.ctx.ime = Some(ImeTarget { id, node, caret });
+        } else if standby && ui.ctx.input.preedit.is_empty() {
+            ui.ctx.search_ime = Some(ImeTarget { id, node, caret });
         }
         // Sets the first baseline so the text aligns with labels in a row.
         ui.ctx.tree.set_baseline(node, crate::paint::baseline_in(&metrics, line));
