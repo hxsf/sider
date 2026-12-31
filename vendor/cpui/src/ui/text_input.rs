@@ -818,6 +818,10 @@ impl Widget for TextInput<'_> {
             // the OS IME keeps composing at the old caret while the rendered underline would jump
             // to the new click offset. Clear the preedit so both sides start fresh.
             if ctx.input.pressed && ctx.hot == Some(id) && !ctx.input.preedit.is_empty() {
+                #[cfg(target_os = "macos")]
+                if crate::isolation::enabled() {
+                    ctx.cancel_native_preedit = true;
+                }
                 ctx.input.preedit.clear();
                 ctx.input.preedit_cursor = None;
             }

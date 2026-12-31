@@ -957,6 +957,8 @@ impl View {
             if self.ime == Some(true) && let Some(window) = self.window() {
                 if !platform::sync_text_field(window, false, None, false) {
                     window.set_ime_allowed(false);
+                    #[cfg(target_os = "macos")]
+                    platform::discard_marked_text(window);
                 }
                 platform::ime_focus(window, false);
             }
@@ -1169,7 +1171,13 @@ impl View {
         let changed = self.ime != Some(output.ime);
         // Focus moved between targets: reset the IME so preedit does not carry over.
         let target = self.ctx.ime.map(|target| target.id);
-        let switched = output.ime && !changed && target != self.ime_target;
+        #[cfg(target_os = "macos")]
+        let cancelled = std::mem::take(&mut self.ctx.cancel_native_preedit);
+        #[cfg(not(target_os = "macos"))]
+        let cancelled = false;
+        let switched = output.ime && !changed && (target != self.ime_target || cancelled);
+        #[cfg(target_os = "macos")]
+        let was_enabled = self.ime == Some(true);
         self.ime_target = target;
         if switched && !self.ctx.input.preedit.is_empty() {
             self.ctx.input.preedit.clear();
@@ -1211,14 +1219,22 @@ impl View {
             if trace && switched {
                 eprintln!("cpui: ime reset");
             }
-            if switched {
+            if switched || !output.ime {
                 window.set_ime_allowed(false);
+                // winit clears the view's range but AppKit keeps the pending
+                // conversion until its own client explicitly discards it.
+                #[cfg(target_os = "macos")]
+                if was_enabled && crate::isolation::enabled() {
+                    platform::discard_marked_text(&window);
+                }
                 self.ime_area = None;
             }
             if resumed {
                 self.ime_area = None;
             }
-            window.set_ime_allowed(output.ime);
+            if output.ime {
+                window.set_ime_allowed(true);
+            }
         }
         if let Some(area) = ime_area {
             let sent = Some((area, self.input_scale()));
@@ -1684,6 +1700,13 @@ impl View {
                 }
             }
             WindowEvent::Ime(ime) => {
+                #[cfg(target_os = "macos")]
+                if crate::isolation::enabled()
+                    && (!self.shown || self.ime != Some(true))
+                    && matches!(ime, Ime::Preedit(..) | Ime::Commit(_))
+                {
+                    return;
+                }
                 match ime {
                     Ime::Preedit(text, cursor) => {
                         self.ctx.input.composition_pending |= !text.is_empty();

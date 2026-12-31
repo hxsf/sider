@@ -787,6 +787,9 @@ pub struct Context {
     /// The last layout offered this search input to the IME without moving
     /// keyboard focus. Only that input may claim the next preedit.
     pub(crate) standby_ime: Option<Id>,
+    /// A pointer moved the caret within the same composing editor.
+    #[cfg(target_os = "macos")]
+    pub(crate) cancel_native_preedit: bool,
     pub(crate) repaint: bool,
     /// This pass handled input that may change app state: build again.
     pub(crate) settle: bool,
@@ -1086,6 +1089,8 @@ impl Context {
             ime: None,
             search_ime: None,
             standby_ime: None,
+            #[cfg(target_os = "macos")]
+            cancel_native_preedit: false,
             repaint: false,
             settle: false,
             relayout: false,

@@ -963,7 +963,7 @@ impl Native {
 
 /// Adds text the input method inserted directly to a key event (macOS).
 #[cfg(target_os = "macos")]
-pub(crate) use apple::{discard_inserted_text, with_inserted_text as key_event};
+pub(crate) use apple::{discard_inserted_text, discard_marked_text, with_inserted_text as key_event};
 
 /// No-op: winit provides the text here.
 #[cfg(not(target_os = "macos"))]

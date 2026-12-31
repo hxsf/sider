@@ -187,6 +187,28 @@ fn ns_view(window: &Window) -> Option<&AnyObject> {
     Some(unsafe { handle.ns_view.cast().as_ref() })
 }
 
+/// End this view's native conversion after winit has cleared its marked
+/// range. A new view session must not append to the input method's old text.
+#[cfg(target_os = "macos")]
+pub(crate) fn discard_marked_text(window: &Window) {
+    let Some(view) = ns_view(window) else {
+        return;
+    };
+    // SAFETY: the event loop owns this live NSView on the main thread. It
+    // retains its nullable NSTextInputContext. Only message the context whose
+    // client is this window's view, never the system-wide active context.
+    unsafe {
+        let context: *mut AnyObject = msg_send![view, inputContext];
+        if let Some(context) = context.as_ref() {
+            let client: *mut AnyObject = msg_send![context, client];
+            if std::ptr::eq(client, view) {
+                let _: () = msg_send![context, discardMarkedText];
+            }
+        }
+    }
+    discard_inserted_text();
+}
+
 /// Shows `window` in front of the others without making it the key window, for one opened without
 /// taking the keyboard: winit shows a window by making it key.
 #[cfg(target_os = "macos")]
