@@ -2,9 +2,9 @@
 
 Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找回文字和截图、保留文字格式、清理网址，也能把常用步骤做成模板和规则。默认由你核对后复制，到目标窗口按系统粘贴键。
 
-**[M0 与 M1 逐项复审](docs/acceptance/b27/README.md)**　B27 未完成验收。按可见名称排除、规则范围和联测有可复现的偏差。复审含 36 项功能、35 条双端用例和 34 页设计对照。
+**[B28 修补与双端实测](docs/acceptance/b28/README.md)**　已修正应用名排除、草稿范围及联测判定，补上即时结果提示。M0、M1 仍未完成验收。[B27 逐项复审](docs/acceptance/b27/README.md)对照 36 项功能、35 条双端用例和 34 页设计稿。
 
-**B27 日用试用版 · 0.5.0-alpha.17**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
+**B28 日用试用版 · 0.5.0-alpha.18**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
 
 [B27 图标与配色](docs/m1/icons.md) · [来源与搜索](docs/m1/sources.md) · [B25 实拍与核对](docs/m1/shelf.md) · [原稿对照](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
 
@@ -14,8 +14,8 @@ Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找�
 
 | 平台 | 试用包 | 默认呼出面板 | 在目标窗口粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B27.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B27.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B28.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B28.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
 
 **升级后以设置页的键位为准。** 已保存的旧组合会保留。首次设置可点「设置面板快捷键」。日后打开「偏好设置」，在「呼出底部面板」一行点「重新录制」。按下组合，全部松开后按 Enter 或点「保存快捷键」。面板键在这台设备上保留，即使没有开启历史。详见[录制与停用快捷键](docs/m1/README.md#录制与停用快捷键)。
 
@@ -49,7 +49,7 @@ Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找�
 
 ![B22 历史截图，Mac 客机中在快捷面板直接输入拼音，选词时保留原卡片。](docs/m1/assets/mac-b22-composition.png)
 
-以往记录见 [B22 输入与搜索](docs/m1/input.md)、[B19 原位合并](docs/m1/merge.md)、[B18 选卡与遮盖恢复](docs/m1/quick-validation.md)、[B17 资料库](docs/m1/archive-validation.md)、[B16 图片与富文本](docs/m1/media-validation.md)、[B15 规则](docs/m1/rules-validation.md)和 [B11 至 B14 日用实测](docs/m1/daily-validation.md)。Windows 版本由 Mac 交叉构建，原生 MSVC、独立 Windows 真机和 x64 仍待验证。Linux X11 的临时记录实验路径本轮未复测。
+以往记录见 [B22 输入与搜索](docs/m1/input.md)、[B19 原位合并](docs/m1/merge.md)、[B18 选卡与遮盖恢复](docs/m1/quick-validation.md)、[B17 资料库](docs/m1/archive-validation.md)、[B16 图片与富文本](docs/m1/media-validation.md)、[B15 规则](docs/m1/rules-validation.md)和 [B11 至 B14 日用实测](docs/m1/daily-validation.md)。Windows 版本由 Mac 交叉构建，原生 MSVC 和独立 Windows 真机仍待验证。当前以 ARM64 为主。Linux X11 的临时记录实验路径本轮未复测。
 
 ## 源码构建与自检
 
