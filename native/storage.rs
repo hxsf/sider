@@ -31,6 +31,7 @@ pub(crate) struct Settings {
 pub(crate) struct State {
     pub history: History,
     pub settings: Settings,
+    pub templates: crate::template::catalog::Catalog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +107,7 @@ pub(crate) enum Edit {
         lease: Lease,
         request: u64,
     },
+    Template(crate::template::catalog::Change, Lease),
     Favorite(u64, bool),
     Group(u64, Option<String>),
     ChangeGroup(String, Option<String>),
@@ -120,6 +122,7 @@ pub(crate) enum Effect {
     Captured { generation: u64, id: u64 },
     SavedCopy { request: u64 },
     Changed,
+    Template,
     Control,
     Expired,
 }
@@ -164,6 +167,13 @@ impl Edit {
                 }
                 h.insert(Payload::plain(data.text.clone()), Origin::Manual, protected)?;
                 return Ok(Effect::SavedCopy { request });
+            }
+            Self::Template(change, _) => {
+                state
+                    .templates
+                    .apply(change)
+                    .map_err(|_| Error::Refused(Fault::Expired))?;
+                return Ok(Effect::Template);
             }
             Self::Favorite(id, on) => h.set_favorite(id, on)?,
             Self::Group(id, name) => h.set_group(id, name)?,
@@ -216,7 +226,7 @@ pub(crate) enum Command {
 pub(crate) enum Response {
     Inactive,
     Loaded(State, bool),
-    Committed(History, Effect),
+    Committed(History, Effect, crate::template::catalog::Catalog),
     CopyRefused(u64, Error),
     Locked,
     NoChange,
@@ -400,7 +410,9 @@ impl Worker {
                     .as_mut()
                     .ok_or(self.last_error.unwrap_or(Error::Unavailable))?;
                 let (lease, expires) = match &change {
-                    Edit::Capture { lease, .. } => (Some(lease.clone()), None),
+                    Edit::Capture { lease, .. } | Edit::Template(_, lease) => {
+                        (Some(lease.clone()), None)
+                    }
                     Edit::SaveCopy { lease, expires, .. } => (Some(lease.clone()), *expires),
                     _ => (None, None),
                 };
@@ -417,10 +429,11 @@ impl Worker {
                 let effect = change.apply(&mut state)?;
                 db.save(state, permit)?;
                 let history = db.state().history.clone();
+                let templates = db.state().templates.clone();
                 if db.state().settings.recording == Recording::Off {
                     self.deactivate()?;
                 }
-                Ok(Response::Committed(history, effect))
+                Ok(Response::Committed(history, effect, templates))
             }
         }
     }

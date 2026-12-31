@@ -285,6 +285,8 @@ impl Panel {
                             {
                                 if retry {
                                     s.retry_library();
+                                } else if !s.templates().current().is_empty() {
+                                    self.open_library(ui, s, library::Page::Enable);
                                 } else {
                                     s.enable_library();
                                 }

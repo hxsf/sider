@@ -10,6 +10,7 @@ pub(super) struct Draft {
     item: Option<Arc<Entry>>,
     parent: Option<u64>,
     saved: Option<u64>,
+    transient: bool,
 }
 struct Editor {
     scope: u64,
@@ -43,7 +44,7 @@ impl<H: Host> Session<H> {
         })
     }
     pub fn begin_edit(&mut self, edit: bool) -> Result<String, Fault> {
-        if self.busy() || self.editing_copy() || self.searching() {
+        if self.busy() || self.editing_copy() || self.searching() || self.trying_template() {
             return Err(Fault::Busy);
         }
         if !self.visible
@@ -108,8 +109,10 @@ impl<H: Host> Session<H> {
             favorite: original.is_some_and(|v| v.favorite),
             group: None,
         };
+        let transient = from.is_some() && self.transient_output();
         self.discard_preview();
         self.draft = Draft {
+            transient,
             editing: None,
             item: Some(Arc::new(item)),
             parent,
@@ -124,7 +127,16 @@ impl<H: Host> Session<H> {
         self.selected.entry() == Some(0) && self.draft_row().is_some()
     }
 
+    pub fn transient_output(&self) -> bool {
+        self.draft.transient
+            || self
+                .preview()
+                .is_some_and(|p| !p.bypass && p.steps.contains(&crate::transform::Action::Template))
+    }
     pub fn can_save_copy(&self) -> bool {
+        if self.trying_template() || self.transient_output() {
+            return false;
+        }
         self.screen == Screen::Preview
             && !self.busy()
             && !self.editing_copy()

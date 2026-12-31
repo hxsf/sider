@@ -231,3 +231,45 @@ fn manual_metadata_can_be_added_without_changing_legacy_events_and_is_deleted_wi
     assert_eq!(count, 0);
     db.finish().unwrap();
 }
+
+#[test]
+fn a_saved_template_reopens_but_cancelled_changes_and_invocation_values_do_not() {
+    use crate::template::catalog::Change;
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    append(&mut db, "unrelated");
+    let mut next = db.state.clone();
+    let body = "label={{标题}}, {{日期}}";
+    next.templates
+        .apply(Change::Create {
+            name: "Notes".into(),
+            body: body.into(),
+        })
+        .unwrap();
+    db.save(next, || true).unwrap();
+    let mut cancelled = db.state.clone();
+    let previous = cancelled.templates.current()[0].clone();
+    cancelled
+        .templates
+        .apply(Change::Delete {
+            id: previous.id,
+            expected: previous.revision,
+        })
+        .unwrap();
+    let checks = Cell::new(0);
+    assert_eq!(
+        db.save(cancelled, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        }),
+        Err(Error::Cancelled)
+    );
+    db.finish().unwrap();
+    let (db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty);
+    assert_eq!(db.state.templates.current()[0].body, body);
+    assert_eq!(db.state.history.len(), 1);
+    db.finish().unwrap();
+    tmp.check_files();
+}

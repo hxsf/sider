@@ -585,11 +585,36 @@ impl Panel {
             .result
             .as_ref()
             .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
-        let save = s.is_saved() && (s.is_draft() || !p.steps.is_empty() && !p.bypass);
+        let save = s.is_saved()
+            && !s.transient_output()
+            && (s.is_draft() || !p.steps.is_empty() && !p.bypass);
+        let bypass = p.bypass;
         let key = p.view;
         let stamp = (key.session, key.revision, p.request);
         let narrow = ui.window_size().0 < 680.;
         ui.key(("draft-tools", stamp), |ui| {
+            let template = ui
+                .button("套用模板")
+                .aria_label("套用模板")
+                .icon(I::FileText)
+                .small()
+                .outline()
+                .tooltip(if bypass {
+                    "恢复处理后可套用模板"
+                } else {
+                    "套用模板"
+                })
+                .disabled(!enabled || bypass || s.updating_templates());
+            if (if narrow {
+                template.icon_only()
+            } else {
+                template
+            })
+            .clicked()
+            {
+                self.open_fill(ui, s);
+                return;
+            }
             let b = ui
                 .button("编辑副本")
                 .aria_label("编辑副本")
@@ -914,7 +939,7 @@ impl Panel {
             _ => "纯文本预览",
         };
         self.title(ui, s, title);
-        if s.screen != Screen::Preview || !s.visible || s.editing_copy() {
+        if s.screen != Screen::Preview || !s.visible || s.editing_copy() || self.fill.is_some() {
             return;
         }
         let target = s.target_name().filter(|_| s.target_available());
@@ -992,6 +1017,8 @@ impl Panel {
             m
         } else if s.demo {
             "示例内容 · 不写入系统"
+        } else if s.transient_output() {
+            "含模板填写内容 · 仅本次使用"
         } else if s.is_draft() {
             "临时副本 · 返回时丢弃"
         } else if row.protected {

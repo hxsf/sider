@@ -5,8 +5,9 @@ use crate::transform::{Action, Instruction, MAX_STEPS, Preview, Work};
 
 #[derive(Default)]
 pub(super) struct Actions {
-    plan: Vec<Instruction>,
-    shown: Option<Preview>,
+    pub(super) plan: Vec<Instruction>,
+    pub(super) trying: bool,
+    pub(super) shown: Option<Preview>,
 }
 
 impl<H: Host> Session<H> {
@@ -51,6 +52,7 @@ impl<H: Host> Session<H> {
     }
 
     pub(super) fn discard_preview(&mut self) {
+        self.actions.trying = false;
         if let Some(p) = self.actions.shown.take() {
             if p.pending {
                 self.workers.cancel_search();
@@ -93,7 +95,7 @@ impl<H: Host> Session<H> {
         self.rebuild_preview(false)
     }
 
-    fn can_transform(&self) -> bool {
+    pub(super) fn can_transform(&self) -> bool {
         self.screen == Screen::Preview
             && !self.editing_copy()
             && !self.busy()
@@ -102,6 +104,9 @@ impl<H: Host> Session<H> {
                 .is_some_and(|p| Some(p.view) == self.selected.ready())
     }
     pub fn apply_step(&mut self, action: Action) {
+        if self.trying_template() || action == Action::Template {
+            return;
+        }
         if !self.can_transform() || self.preview().is_none_or(|p| !p.ready()) {
             return;
         }
@@ -120,10 +125,14 @@ impl<H: Host> Session<H> {
         self.actions.plan.push(Instruction {
             action,
             keep: Vec::new(),
+            template: None,
         });
         self.rebuild_preview(false);
     }
     pub fn set_link_keep(&mut self, index: usize, keep: bool) {
+        if self.trying_template() {
+            return;
+        }
         if !self.can_transform()
             || !self.preview().is_some_and(|p| {
                 p.ready()
@@ -146,11 +155,17 @@ impl<H: Host> Session<H> {
         self.rebuild_preview(false);
     }
     pub fn undo_step(&mut self) {
+        if self.trying_template() {
+            return;
+        }
         if self.can_transform() && self.actions.plan.pop().is_some() {
             self.rebuild_preview(false)
         }
     }
     pub fn reset_steps(&mut self) {
+        if self.trying_template() {
+            return;
+        }
         if !self.can_transform() {
             return;
         }
@@ -158,6 +173,9 @@ impl<H: Host> Session<H> {
         self.rebuild_preview(false)
     }
     pub fn set_bypass(&mut self, skip: bool) {
+        if self.trying_template() {
+            return;
+        }
         if !self.can_transform()
             || self.actions.plan.is_empty()
             || self.preview().is_none_or(|p| p.bypass == skip)

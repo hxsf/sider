@@ -117,7 +117,7 @@ impl Panel {
                 "动作与预览"
             },
         );
-        if s.editing_copy() || s.screen != Screen::Preview || !s.visible {
+        if s.editing_copy() || self.fill.is_some() || s.screen != Screen::Preview || !s.visible {
             return;
         }
         let (Some(p), Some(row)) = (s.preview(), s.selected_row()) else {
@@ -251,6 +251,8 @@ impl Panel {
         }
         let message = s.message.unwrap_or(if s.demo {
             "仅演示 · 不改动系统剪贴板"
+        } else if s.transient_output() {
+            "含模板填写内容 · 仅本次使用"
         } else if p.bypass {
             "仅跳过本次动作，隐私保护仍生效"
         } else if p.steps.is_empty() {

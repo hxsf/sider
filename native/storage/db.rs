@@ -129,6 +129,7 @@ impl Database {
         let mut db = connect(file, true, key)?;
         let state = State {
             history: History::persistent(),
+            templates: Default::default(),
             settings,
         };
         let tx = db.transaction()?;
@@ -182,9 +183,14 @@ impl Database {
         if recording == Recording::Off && !history.is_empty() {
             return Err(Error::Invalid);
         }
+        let templates = crate::template::catalog::load(&db)?;
         let mut this = Self {
             db,
-            state: State { history, settings },
+            state: State {
+                history,
+                settings,
+                templates,
+            },
         };
         let tx = this
             .db
@@ -212,6 +218,7 @@ impl Database {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         update_history(&tx, &self.state.history, &next.history)?;
+        crate::template::catalog::save(&tx, &self.state.templates, &next.templates)?;
         if next.settings != self.state.settings {
             settings_update(&tx, &next, true)?;
         } else if next.history.newest() != self.state.history.newest() {

@@ -1,6 +1,6 @@
 [package]
 name = "cliploom"
-version = "0.5.0-alpha.3"
+version = "0.5.0-alpha.4"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -29,7 +29,7 @@ rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security",
     "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO",
+    "Win32_System_SystemInformation", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO",
     "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory",
     "Win32_System_Ole", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility",
@@ -58,6 +58,8 @@ cpui = { path = "vendor/cpui", features = ["cliploom-test-driver"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSText", "NSTextView", "NSTextStorage", "NSWindow"
 ] }
+
+[target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"
 
 [profile.dev]

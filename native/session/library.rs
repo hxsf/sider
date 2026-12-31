@@ -19,6 +19,7 @@ pub(super) struct Local {
     floor: u64,
     // Only the last outstanding policy transition may rearm the watcher.
     control: Option<u64>,
+    pub(super) template_change: Option<u64>,
     enabling: Option<u64>,
     reload_on_unlock: bool,
     favorites: bool,
@@ -183,6 +184,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
         let controls = matches!(&cmd, Command::Edit(Edit::Configure(..)));
+        let template_change = matches!(&cmd, Command::Edit(Edit::Template(..)));
         let Some(lib) = self.local.worker.as_mut() else {
             return;
         };
@@ -190,6 +192,9 @@ impl<H: Host> Session<H> {
             Ok(number) => {
                 if barrier {
                     self.local.floor = number;
+                }
+                if template_change {
+                    self.local.template_change = Some(number);
                 }
                 if controls {
                     self.local.control = Some(number);
@@ -200,6 +205,7 @@ impl<H: Host> Session<H> {
     }
     fn fail_library(&mut self, error: Error) {
         self.local.mode = Mode::Failed(error);
+        self.templates = Default::default();
         self.local.control = None;
         self.retire_feedback();
         self.invalidate();
@@ -235,6 +241,7 @@ impl<H: Host> Session<H> {
         self.enqueue(Command::Edit(Edit::Configure(settings, clear)), clear);
         if self.recording == Recording::Off && self.is_saved() {
             self.history = History::default();
+            self.templates = Default::default();
             self.local.mode = Mode::Temporary;
             self.reset_filter();
         }
@@ -259,6 +266,7 @@ impl<H: Host> Session<H> {
         );
     }
     pub(super) fn storage_lock(&mut self) {
+        self.templates = Default::default();
         self.local.capture = None;
         self.local.control = None;
         self.local.reload_on_unlock = self.is_saved() || self.library_loading();
@@ -285,6 +293,10 @@ impl<H: Host> Session<H> {
         }
     }
     pub(super) fn receive_storage(&mut self, reply: Reply) {
+        // Even a reply superseded by a control barrier settles the gate.
+        if self.local.template_change == Some(reply.number) {
+            self.local.template_change = None;
+        }
         if self.quit || self.locked || reply.number < self.local.floor {
             return;
         }
@@ -311,7 +323,15 @@ impl<H: Host> Session<H> {
                 self.recording = Recording::Off;
                 self.wake();
             }
-            Ok(Response::Loaded(State { history, settings }, interrupted)) => {
+            Ok(Response::Loaded(
+                State {
+                    history,
+                    settings,
+                    templates,
+                },
+                interrupted,
+            )) => {
+                self.templates = templates;
                 self.local.control = None;
                 self.retire_feedback();
                 self.invalidate();
@@ -365,7 +385,7 @@ impl<H: Host> Session<H> {
                 };
                 self.wake();
             }
-            Ok(Response::Committed(history, effect)) => {
+            Ok(Response::Committed(history, effect, templates)) => {
                 if effect == Effect::Control && self.local.control == Some(reply.number) {
                     self.local.control = None;
                     if self.recording == Recording::On {
@@ -377,6 +397,7 @@ impl<H: Host> Session<H> {
                     return;
                 }
                 self.history = history;
+                self.templates = templates;
                 if let Effect::SavedCopy { request } = effect {
                     self.copy_saved(request);
                 }

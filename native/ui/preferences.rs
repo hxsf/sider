@@ -139,12 +139,13 @@ impl Panel {
         }
         let narrow = w < 710.;
         let short = ui.window_size().1 < 352.;
+        let compact_tabs = ui.window_size().1 < 400.;
         let gap = if narrow { 8 } else { 14 };
         ui.row().fill().gap(gap).children(|ui| {
             ui.column()
                 .w(if narrow { 46 } else { 172 })
                 .h_fill()
-                .gap(if short { 4 } else { 7 })
+                .gap(if short { 1 } else { 6 })
                 .children(|ui| {
                     for (i, (icon, label)) in [
                         (I::Keyboard, "快捷键与粘贴"),
@@ -152,12 +153,13 @@ impl Panel {
                         (I::Monitor, "系统能力"),
                         (I::Cpu, "运行状态"),
                         (I::Database, "本机历史"),
+                        (I::FileText, "管理模板"),
                     ]
                     .into_iter()
                     .enumerate()
                     {
                         let b = ui.button(label).icon(icon).aria_label(label).w_fill();
-                        let b = if short { b.small() } else { b };
+                        let b = if compact_tabs { b.small() } else { b };
                         let b = if narrow {
                             b.icon_only().tooltip(label)
                         } else {
@@ -171,6 +173,10 @@ impl Panel {
                         })
                         .clicked()
                         {
+                            if tab == 5 {
+                                self.open_templates(ui, s);
+                                return;
+                            }
                             self.prefs.tab = tab;
                             s.message = None;
                             ui.clear_focus();

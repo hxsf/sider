@@ -269,3 +269,132 @@ fn a_late_save_settles_history_without_leaving_progress_on_another_screen() {
     assert!(r.app.library_note().is_none() && r.app.message.is_none());
     assert_eq!(r.app.stats(), (1, 0, 0));
 }
+
+#[test]
+fn each_template_step_has_private_values_and_a_new_confirmation() {
+    let mut r = Rig::previewing(LINK);
+    r.app.apply_step(CleanLink);
+    r.computed();
+    r.app.try_template(0, 1, &[Some("标题".into())]).unwrap();
+    let provisional = r.computed();
+    let plain = format!("[标题]({CLEAN})");
+    assert_eq!(r.app.output_text(), Some(plain.as_str()));
+    assert!(r.app.submit(Intent::Copy, provisional).is_err());
+    assert!(r.app.begin_edit(true).is_err());
+    assert!(!r.app.can_save_copy());
+    r.app.confirm_template().unwrap();
+    assert!(r.app.submit(Intent::Copy, provisional).is_err());
+    let first = r.app.selected.ready().unwrap();
+    r.app.try_template(0, 1, &[None]).unwrap();
+    r.computed();
+    assert!(r.app.confirm_template().is_err());
+    assert!(r.app.output_text().is_none());
+    r.app.cancel_template();
+    r.computed();
+    assert_eq!(r.app.output_text(), Some(plain.as_str()));
+    assert!(r.app.submit(Intent::Copy, first).is_err());
+    r.app.apply_step(Upper);
+    r.computed();
+    assert!(r.app.transient_output() && !r.app.can_save_copy());
+    r.app.begin_edit(true).unwrap();
+    r.app.accept_edit("still transient").unwrap();
+    assert!(r.app.transient_output() && !r.app.can_save_copy());
+    r.app.apply_step(Trim);
+    r.computed();
+    r.app.set_bypass(true);
+    assert!(r.app.transient_output() && !r.app.can_save_copy());
+    assert_eq!(r.app.stats(), (1, 0, 0));
+    r.app.cards();
+    assert_eq!(r.app.count(), 1);
+}
+
+#[test]
+fn invalid_fields_cannot_reactivate_a_successful_earlier_fill_or_an_old_revision() {
+    use cliploom::template::catalog::Change;
+    let mut r = Rig::previewing("first");
+    r.app.show_settings();
+    r.app
+        .change_template(Change::Create {
+            name: "title".into(),
+            body: "{{项目}}: {{内容}}".into(),
+        })
+        .unwrap();
+    assert!(r.app.templates().current().is_empty());
+    r.settle();
+    let t = r.app.templates().current()[0].clone();
+    r.app
+        .change_template(Change::Update {
+            id: t.id,
+            expected: t.revision,
+            name: t.name.clone(),
+            body: "{{项目}}={{内容}}".into(),
+        })
+        .unwrap();
+    r.settle();
+    assert_eq!(
+        r.app.templates().get(t.id, t.revision).unwrap().body,
+        t.body
+    );
+    let changed = r.app.templates().latest(t.id).unwrap();
+    r.app.open(Invocation::default());
+    r.app.open_preview();
+    let fields = [Some("project".into())];
+    assert!(r.app.try_template(t.id, t.revision, &fields).is_err());
+    r.app
+        .try_template(changed.id, changed.revision, &fields)
+        .unwrap();
+    let initial = r.computed();
+    assert_eq!(r.app.output_text(), Some("project=first"));
+    assert!(
+        r.app
+            .try_template(changed.id, changed.revision, &[Some("a".repeat(4097))])
+            .is_err()
+    );
+    assert!(r.app.confirm_template().is_err());
+    assert!(r.app.submit(Intent::Copy, initial).is_err());
+    assert_eq!(r.app.output_text(), Some("first"));
+    r.app
+        .try_template(changed.id, changed.revision, &fields)
+        .unwrap();
+    r.computed();
+    r.app.confirm_template().unwrap();
+    let key = r.app.selected.ready().unwrap();
+    r.app.submit(Intent::Copy, key).unwrap();
+    r.accepted();
+    assert_eq!(
+        r.host.0.lock().unwrap().last,
+        Some(("project=first".into(), WriteMode::User))
+    );
+    assert_eq!(r.app.count(), 1);
+}
+
+#[test]
+fn leaving_settings_cannot_apply_a_template_while_its_deletion_is_unsettled() {
+    use cliploom::template::catalog::Change;
+    let mut r = Rig::previewing("unchanged");
+    r.app.show_settings();
+    r.app
+        .change_template(Change::Create {
+            name: "subject".into(),
+            body: "{{内容}}".into(),
+        })
+        .unwrap();
+    r.settle();
+    let def = r.app.templates().current()[0].clone();
+    r.app
+        .change_template(Change::Delete {
+            id: def.id,
+            expected: def.revision,
+        })
+        .unwrap();
+    r.app.open(Invocation::default());
+    r.app.open_preview();
+    assert!(r.app.updating_templates());
+    assert!(r.app.try_template(def.id, def.revision, &[]).is_err());
+    r.settle();
+    assert!(!r.app.updating_templates());
+    assert!(r.app.try_template(def.id, def.revision, &[]).is_err());
+    assert!(r.app.confirm_template().is_err());
+    assert_eq!(r.app.output_text(), Some("unchanged"));
+    assert_eq!(r.app.stats(), (1, 0, 0));
+}

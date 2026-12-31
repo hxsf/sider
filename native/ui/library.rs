@@ -188,6 +188,14 @@ impl Sheet {
             .children(|ui| match page {
                 Page::Enable => {
                     ui.text("从下一次复制开始保留").font_bold().text_size(18);
+                    let templates = s.templates().current().len();
+                    if templates > 0 {
+                        ui.text(format!(
+                            "切换后会清除 {templates} 个临时模板，不会自动转存。"
+                        ))
+                        .w_fill()
+                        .text_color(WARN);
+                    }
                     if s.count() > 0 {
                         ui.text(format!(
                             "开启后清除本次的 {} 条临时记录。需要保留的内容请重新复制。",

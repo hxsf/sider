@@ -19,6 +19,7 @@ pub enum Action {
     PrettyJson,
     CompactJson,
     Markdown,
+    Template,
     Trim,
     TrimLines,
     RemoveEmpty,
@@ -34,6 +35,7 @@ impl Action {
             Self::PrettyJson => "JSON 排版",
             Self::CompactJson => "压缩 JSON",
             Self::Markdown => "HTML 转 Markdown",
+            Self::Template => "套用模板",
             Self::Trim => "修剪首尾",
             Self::TrimLines => "逐行修剪",
             Self::RemoveEmpty => "删除空行",
@@ -75,6 +77,7 @@ impl Preview {
 pub(crate) struct Instruction {
     pub action: Action,
     pub keep: Vec<usize>,
+    pub template: Option<Arc<crate::template::Fill>>,
 }
 
 pub(crate) struct Work {
@@ -143,6 +146,14 @@ impl Work {
                         skipped = Some(skip.message().to_owned());
                         continue;
                     }
+                },
+                Action::Template => match &step.template {
+                    Some(fill) => {
+                        preview.notice =
+                            Some(format!("{} · 实填结果仅本次使用", fill.definition.name));
+                        fill.render(&last.text).map_err(str::to_owned)
+                    }
+                    None => Err("请选择要使用的模板".into()),
                 },
                 Action::Markdown => {
                     preview.notice = Some("保留常用排版和链接文字，忽略样式及链接地址".into());

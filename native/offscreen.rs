@@ -797,5 +797,7 @@ fn repeated_reopen_and_search_at_history_limit() {
 
 mod actions;
 mod compose;
+mod fill;
 mod library;
 mod review;
+mod templates;

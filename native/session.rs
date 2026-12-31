@@ -4,6 +4,7 @@ mod actions;
 mod compose;
 pub use compose::EDIT_LIMIT;
 mod library;
+mod templates;
 use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
 use library::Local;
 use std::{
@@ -99,6 +100,8 @@ pub struct Session<H: Host> {
     local: Local,
     actions: actions::Actions,
     draft: compose::Draft,
+    templates: crate::template::catalog::Catalog,
+    date: String,
     /// Frozen ordered IDs. No retained references to erased archive bodies.
     ids: Vec<u64>,
     matches: Vec<u64>,
@@ -176,6 +179,8 @@ impl<H: Host> Session<H> {
             local: Local::default(),
             actions: actions::Actions::default(),
             draft: compose::Draft::default(),
+            templates: Default::default(),
+            date: crate::template::local_date(),
             ids: vec![],
             matches: vec![],
             filter: None,
@@ -530,6 +535,7 @@ impl<H: Host> Session<H> {
         self.cancel_copy_dismissal();
         self.yield_after_hide = false;
         self.scope = self.scope.wrapping_add(1);
+        self.date = crate::template::local_date();
         self.selected.begin();
         self.query = String::new();
         self.cancel_field_paste();
@@ -633,6 +639,7 @@ impl<H: Host> Session<H> {
             h.set_capture(None);
         }
         self.workers.configure(None);
+        self.templates = Default::default();
         self.close_storage();
         self.operation = None;
         self.history.clear();
@@ -1158,7 +1165,12 @@ impl<H: Host> Session<H> {
         self.submit_selected(Intent::Copy, view, true)
     }
     fn submit_selected(&mut self, intent: Intent, view: ViewKey, empty: bool) -> Result<(), Fault> {
-        if self.busy() || self.locked || !self.visible || self.editing_copy() {
+        if self.busy()
+            || self.locked
+            || !self.visible
+            || self.editing_copy()
+            || self.trying_template()
+        {
             return Err(Fault::Busy);
         }
         if self.demo || self.recording == Recording::Off || intent == Intent::Direct {

@@ -4,8 +4,10 @@ mod actions;
 mod activation;
 mod cards;
 mod compose;
+mod fill;
 mod library;
 mod preferences;
+mod templates;
 mod welcome;
 
 use crate::Desktop;
@@ -120,6 +122,8 @@ pub struct Panel {
     actions_scope: Option<u64>,
     presented_action: Option<cliploom::model::ViewKey>,
     compose: Option<compose::Compose>,
+    fill: Option<fill::Fill>,
+    templates: Option<templates::Manager>,
     prefs: preferences::Draft,
     library: Option<library::Sheet>,
     clearing: library::Clear,
@@ -129,6 +133,10 @@ impl Panel {
     pub fn scope(&self, s: &State) -> u64 {
         let tab = if s.library_loading() && !s.demo {
             255
+        } else if let Some(page) = &self.fill {
+            page.tag()
+        } else if self.managing_templates(s) {
+            self.template_tag()
         } else if self.composing(s) {
             // A distinct private scope also clears CPUI's undo and
             // accessibility state when we return to the same source page.
@@ -157,6 +165,14 @@ impl Panel {
         }
     }
     fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if self.fill.is_some() {
+            self.cancel_fill(ui, s);
+            return;
+        }
+        if self.templates.is_some() {
+            self.back_templates(ui, s);
+            return;
+        }
         if self.compose.is_some() {
             s.cancel_edit();
             self.cancel_compose(ui);
@@ -204,16 +220,19 @@ impl Panel {
         }
     }
     fn title(&mut self, ui: &mut Ui<'_>, s: &mut State, title: &str) {
+        let narrow = ui.window_size().0 < 500.;
         ui.row()
             .w_fill()
             .h(38)
             .items_center()
-            .gap(10)
+            .gap(if narrow { 2 } else { 10 })
             .children(|ui| {
                 if icon_btn(ui, I::ArrowLeft, "返回") {
                     self.escape(ui, s)
                 }
-                ui.text(title).text_size(18).font_semibold();
+                ui.text(title)
+                    .text_size(if narrow { 15 } else { 18 })
+                    .font_semibold();
                 ui.row().w_fill().h(32).drag_window();
                 if s.screen == Screen::Preview && !s.demo && s.preview().is_some() {
                     self.compose_tools(ui, s);
@@ -320,6 +339,19 @@ impl Panel {
         }
         self.focused = focused;
         let screen = s.screen;
+        let filling = self.filling(s);
+        if self.fill.is_some() && !filling {
+            self.cancel_fill(ui, s);
+            return;
+        }
+        let templates = self.managing_templates(s);
+        if self.templates.is_some() && !templates {
+            self.templates = None;
+            ui.clear_focus();
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
         let editor = self.composing(s);
         if self.compose.is_some() && !editor {
             s.cancel_edit();
@@ -368,15 +400,19 @@ impl Panel {
         }
         // Read the exact chord before the activation guard removes modified
         // Enter. A mixed batch must never turn a bypass into a submission.
-        let bypass = !editor && actions && self.bypass_shortcut(ui, s);
-        activation::guard(ui);
+        let bypass = !editor && !filling && actions && self.bypass_shortcut(ui, s);
+        if self.template_tag() != 41 {
+            activation::guard(ui);
+        }
+
         let composing = !ui.input().preedit.is_empty();
         let ime = composing || self.preedit;
         self.preedit = composing;
         // Drain a queued cancellation before any button activation or panel
         // shortcut. Open pickers have first claim on Escape.
         if !ime
-            && (screen != Screen::Settings || sheet.is_some())
+            && (!(filling || templates) || ui.key_pressed(Key::Escape))
+            && (screen != Screen::Settings || sheet.is_some() || templates)
             && (editor
                 || sheet.is_none()
                     && !matches!(screen, Screen::Start | Screen::Cards | Screen::Clear)
@@ -410,6 +446,17 @@ impl Panel {
             .border(1, STROKE)
             .overflow_hidden()
             .children(|ui| {
+                if filling {
+                    let tag = self.fill.as_ref().unwrap().tag();
+                    ui.key(("fill", tag), |ui| self.draw_fill(ui, s, w, ime));
+                    return;
+                }
+                if templates {
+                    ui.key(("templates", self.template_tag()), |ui| {
+                        self.draw_templates(ui, s, w, ime)
+                    });
+                    return;
+                }
                 if editor {
                     ui.key("compose", |ui| self.draw_compose(ui, s, w, ime));
                     return;
@@ -436,6 +483,7 @@ impl Panel {
             });
         if !ime
             && screen == Screen::Settings
+            && !templates
             && sheet.is_none()
             && s.screen == screen
             && s.visible
@@ -447,6 +495,8 @@ impl Panel {
             || !s.visible
             || first_example != self.is_first_example(s)
             || editor != self.composing(s)
+            || filling != self.filling(s)
+            || templates != self.managing_templates(s)
             || actions != self.in_actions(s)
             || sheet != self.library.as_ref().map(library::Sheet::tag)
         {
