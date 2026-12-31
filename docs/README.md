@@ -1,18 +1,19 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B16 日用试用版](m1/README.md) · 0.5.0-alpha.6**　Apple Silicon Mac 按 **Control + Option + V**，Windows ARM64 按 **Ctrl + Alt + V** 呼出面板。首次启动先选择记录方式。要保存截图，请在「偏好设置 → 本机历史」单独勾选「记录静态图片」。
+**[B17 日用试用版](m1/README.md) · 0.5.0-alpha.7**　Apple Silicon Mac 按 **Control + Option + V**，Windows ARM64 按 **Ctrl + Alt + V** 呼出快捷面板。首次启动先选择记录方式。需要连续取用多条记录时，点「资料库」或文件夹图标。
 
 | 想做什么 | 从这里开始 |
 |---|---|
 | 找回之前复制的文字、收藏或整理历史 | [日用指南与保留范围](m1/README.md) |
+| 连续复制多条记录、暂停时只取一次文字、复用上次手动步骤 | [资料库与上次手动动作](m1/archive.md) |
 | 取回截图，或同时复制 HTML 和纯文本 | [静态图片与富文本](m1/media.md) |
 | 清理网址、排版 JSON、整理名单或修改一份副本 | [动作与编辑](m1/actions.md) |
 | 制作 Markdown 链接或自建带变量的模板 | [套用和自建模板](m1/templates.md) |
 | 自动整理历史，联测并发布可复用流程 | [规则与流程](m1/rules.md) |
-| 核对 B16 试用包、客机结果与已知限制 | [B16 图片与富文本实测](m1/media-validation.md) · [构建说明](m1/build.md) |
-| 查看较早版本的验收记录 | [B15 规则实测](m1/rules-validation.md) · [B11 至 B14 日用实测](m1/daily-validation.md) |
+| 核对 B17 试用包、客机结果与已知限制 | [B17 资料库实测](m1/archive-validation.md) · [构建说明](m1/build.md) |
+| 查看较早版本的验收记录 | [B16 图片与富文本实测](m1/media-validation.md) · [B15 规则实测](m1/rules-validation.md) · [B11 至 B14 日用实测](m1/daily-validation.md) |
 
-B16 在两台 ARM64 虚拟机上完成 PNG 和富文本回读。Windows 使用原本机历史库，退出并重开应用后验证。Mac 采用临时记录，本轮尚未验证主程序重开后恢复图片。
+B17 在两台 ARM64 虚拟机上都验证了资料库复制后保持打开、暂停期间手动清理网址且历史条数不变。Mac 打包应用采用临时记录，另用两进程验证新库恢复。Windows 沿用 B16 本机历史库。
 
 **B10 本机历史**　保留[原试用步骤](m1/README.md#三分钟试用重开应用找回收藏)和[两台客机重开后的实测记录](m1/validation.md)。
 
