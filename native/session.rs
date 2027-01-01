@@ -11,6 +11,7 @@ mod live;
 mod mask;
 mod once;
 mod pictures;
+mod prompt;
 mod rules;
 mod shortcuts;
 mod templates;
@@ -30,6 +31,7 @@ pub enum Screen {
     Settings,
     Conflict,
     ConfirmReplace,
+    ConfirmOnce,
     Clear,
     Recovery,
 }
@@ -56,6 +58,8 @@ enum Destination {
 enum Step {
     AwaitPanelRelease(Arc<Payload>),
     AwaitDirectRelease,
+    AwaitOnceRelease,
+    AwaitOnceReturn,
     Read,
     Focus(Option<Arc<Payload>>),
     Write,
@@ -138,6 +142,7 @@ pub struct Session<H: Host> {
     latest: Option<(u64, u64)>,
     field: Option<FieldPaste>,
     once: Option<once::Pending>,
+    prompt: Option<prompt::Request>,
     pub demo: bool,
     pub selected: Selection,
     committed_at_open: u64,
@@ -230,6 +235,7 @@ impl<H: Host> Session<H> {
             latest: None,
             field: None,
             once: None,
+            prompt: None,
             demo: false,
             selected: Selection::default(),
             committed_at_open: 0,
@@ -626,7 +632,7 @@ impl<H: Host> Session<H> {
         }
         if binding == Binding::Direct
             && key.is_some()
-            && (!self.send_enabled || self.recording != Recording::On || !self.can_send())
+            && (!self.send_enabled || !self.can_configure_direct() || !self.can_send())
         {
             return Err(Fault::Denied);
         }
@@ -655,6 +661,7 @@ impl<H: Host> Session<H> {
     fn reset_view(&mut self) {
         self.end_recording_key();
         self.cancel_once();
+        self.prompt = None;
         self.cancel_mask_check();
         self.archive = false;
         self.images.clear();
@@ -683,9 +690,9 @@ impl<H: Host> Session<H> {
         self.message = None;
     }
     fn waiting_for_panel_release(&self) -> bool {
-        self.operation
-            .as_ref()
-            .is_some_and(|op| matches!(op.step, Step::AwaitPanelRelease(_)))
+        self.operation.as_ref().is_some_and(|op| {
+            matches!(op.step, Step::AwaitPanelRelease(_) | Step::AwaitOnceRelease)
+        })
     }
     /// The focus handoff has not been attempted yet. Dropping this ticket
     /// cannot race an I/O worker, and must not cancel independent monitoring.
@@ -823,6 +830,7 @@ impl<H: Host> Session<H> {
     fn invalidate(&mut self) {
         self.end_recording_key();
         self.cancel_once();
+        self.prompt = None;
         self.cancel_mask_check();
         self.images.clear();
         self.reads.clear();
@@ -881,8 +889,13 @@ impl<H: Host> Session<H> {
             self.wake();
             return;
         }
+        let quiet = !self.busy()
+            && self.field.is_none()
+            && !self.rewrite_in_flight()
+            && !self.workers.events.pending_panel_close();
         self.retire_feedback();
         self.invalidate();
+        let previous = self.recording;
         self.recording = state;
         if state == Recording::On {
             self.local.ended_rules = false;
@@ -890,7 +903,18 @@ impl<H: Host> Session<H> {
         if state != Recording::Paused {
             self.epoch().acknowledge_pause();
         }
-        if state != Recording::On {
+        // An intentional pause can retain an explicitly registered key
+        // only as an entry to a one-use prompt. Never re-arm it on resume.
+        let asks = quiet
+            && previous == Recording::On
+            && state == Recording::Paused
+            && inspect
+            && self.direct_key.is_some()
+            && self.send_enabled
+            && self.can_send()
+            && self.capture_issue.is_none()
+            && self.epoch().pause_reason().is_none();
+        if !asks && (state != Recording::On || previous == Recording::Paused) {
             self.unbind_direct();
         }
         if state == Recording::Off {
@@ -1596,7 +1620,7 @@ impl<H: Host> Session<H> {
             self.resolve(Verified::Failed(Fault::Expired));
             return;
         }
-        if let Step::AwaitPanelRelease(data) = &op.step {
+        if matches!(op.step, Step::AwaitPanelRelease(_) | Step::AwaitOnceRelease) {
             let Some(target) = op.ticket.target.as_ref() else {
                 self.resolve(Verified::Failed(Fault::NoTarget));
                 return;
@@ -1638,7 +1662,11 @@ impl<H: Host> Session<H> {
                 self.cancel_panel_wait();
                 return;
             }
-            self.operation.as_mut().unwrap().step = Step::Focus(Some(data.clone()));
+            self.operation.as_mut().unwrap().step = match &op.step {
+                Step::AwaitPanelRelease(data) => Step::Focus(Some(data.clone())),
+                Step::AwaitOnceRelease => Step::AwaitOnceReturn,
+                _ => unreachable!(),
+            };
             self.dismiss();
         }
         let Some(op) = self.operation.as_ref() else {
@@ -1650,12 +1678,15 @@ impl<H: Host> Session<H> {
         if matches!(op.step, Step::Read) {
             return;
         }
-        match op.ticket.ready(host) {
+        match op
+            .ticket
+            .ready_for_focus(host, matches!(op.step, Step::AwaitOnceReturn))
+        {
             Err(e) => self.resolve(Verified::Failed(e)),
             Ok(false) => (),
             Ok(true) => {
                 let permit = op.ticket.write_permit(host);
-                if matches!(op.step, Step::AwaitDirectRelease) {
+                if matches!(op.step, Step::AwaitDirectRelease | Step::AwaitOnceReturn) {
                     let Some(generation) = op.ticket.generation else {
                         self.resolve(Verified::Failed(Fault::Unavailable));
                         return;
@@ -1926,6 +1957,16 @@ impl<H: Host> Session<H> {
                     self.open(Invocation::default())
                 } else {
                     self.raise = true
+                }
+            }
+            NativeEvent::ConfirmDirect(inv) if !self.busy() && !self.visible => {
+                self.dismiss_notice();
+                if let Err(fault) = self.paused_hotkey(inv) {
+                    self.forget();
+                    if !self.locked && !self.quit {
+                        self.last_receipt = Some(Receipt::Rejected(fault));
+                        self.pending_notice = Some((Notice::Rejected(fault), None));
+                    }
                 }
             }
             NativeEvent::Direct(inv) if !self.busy() => {

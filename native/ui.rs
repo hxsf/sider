@@ -128,6 +128,7 @@ enum Surface {
     Preview,
     Conflict,
     ConfirmReplace,
+    OnePaste,
     Actions,
     Fill,
     Library,
@@ -143,6 +144,7 @@ impl Surface {
             Self::Setup => (available.min(1044.), 610.),
             Self::Preferences => (available.min(1112.), 598.),
             Self::Preview => (available.min(1026.), 519.),
+            Self::OnePaste => (available.min(630.), 300.),
             Self::Conflict => (available.min(932.), 471.),
             Self::ConfirmReplace => (available.min(920.), 507.),
             Self::Actions => (available.min(1146.), 586.),
@@ -374,6 +376,8 @@ impl Panel {
         let displays = ui.monitors();
         let layout = if self.filling(s) || self.template_tag() == 42 {
             Surface::Fill
+        } else if s.screen == Screen::ConfirmOnce {
+            Surface::OnePaste
         } else if s.screen == Screen::Conflict {
             Surface::Conflict
         } else if s.screen == Screen::ConfirmReplace {
@@ -822,6 +826,7 @@ impl Panel {
                         self.read_conflict(ui, s, w, ime)
                     }
                     Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
+                    Screen::ConfirmOnce => self.ask_once_page(ui, s, w, ime),
                     Screen::Clear => self.clear_history(ui, s),
                 });
             });

@@ -35,6 +35,9 @@ pub enum NativeEvent {
     Recorded(Key),
     Panel(Invocation),
     Direct(Invocation),
+    /// Explicitly paused when the key was pressed. Never interpreted as an
+    /// immediate request, even after a later transition back to recording.
+    ConfirmDirect(Invocation),
     Changed,
     TogglePause,
     /// Re-evaluate the available panel entry points without reading data.

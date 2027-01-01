@@ -137,6 +137,7 @@ struct State {
     focus: focus::Focus,
     send_enabled: Cell<bool>,
     binding_capture: Cell<bool>,
+    ask_before_direct: Cell<bool>,
     hook: Cell<HWINEVENTHOOK>,
     tray: tray::Tray,
     notice: notice::Popup,
@@ -278,15 +279,18 @@ impl State {
                 (self.sink)(NativeEvent::Recorded(hotkey.chord));
                 return;
             }
+            let confirm = binding == Binding::Direct && self.ask_before_direct.get();
             let generation = clipboard::sequence();
             let target = if !self.send_enabled.get() || self.hook.get().is_null() {
                 None
             } else {
-                self.focus.capture(binding, hotkey.key)
+                self.focus
+                    .capture(if confirm { Binding::Panel } else { binding }, hotkey.key)
             };
             let invocation = Invocation { generation, target };
             (self.sink)(match binding {
                 Binding::Panel => NativeEvent::Panel(invocation),
+                Binding::Direct if confirm => NativeEvent::ConfirmDirect(invocation),
                 Binding::Direct => NativeEvent::Direct(invocation),
             });
             break;
@@ -455,6 +459,7 @@ impl Host for Desktop {
             board,
             send_enabled: Cell::new(false),
             binding_capture: Cell::new(false),
+            ask_before_direct: Cell::new(false),
             hook: Cell::new(null_mut()),
             taskbar_created,
             focus: Default::default(),
@@ -509,6 +514,7 @@ impl Host for Desktop {
     }
 
     fn set_capture(&mut self, active: Option<bool>) {
+        self.state.ask_before_direct.set(active == Some(false));
         self.state.tray.capture(self.state.hwnd, active);
     }
     fn copy_feedback(&mut self) {

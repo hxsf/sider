@@ -267,6 +267,11 @@ impl Ticket {
     /// A waiting return to the original window may finish asynchronously. A
     /// caller can wait, but must never request another focus transfer.
     pub fn ready(&self, host: &impl Host) -> Result<bool, Fault> {
+        self.ready_for_focus(host, false)
+    }
+    /// Only a confirmed, one-shot return from our own paused panel can
+    /// await asynchronous activation before the first read.
+    pub(crate) fn ready_for_focus(&self, host: &impl Host, returning: bool) -> Result<bool, Fault> {
         if !self.valid() {
             return Err(Fault::Expired);
         }
@@ -275,7 +280,7 @@ impl Ticket {
                 return Err(Fault::Denied);
             }
             if !host.focused(target) {
-                return if self.intent == Intent::Direct {
+                return if self.intent == Intent::Direct && !returning {
                     Err(Fault::NoTarget)
                 } else {
                     Ok(false)

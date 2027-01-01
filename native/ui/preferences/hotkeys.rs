@@ -136,14 +136,18 @@ impl Panel {
                     });
                 let direct_help = if cfg!(target_os = "linux") {
                     "此系统暂不支持直接增强"
-                } else if s.recording != Recording::On {
+                } else if !s.can_configure_direct() {
                     "先开始记录，再允许发送按键"
                 } else if !s.send_enabled {
                     "勾选「允许发送按键」后即可录制"
                 } else if !s.can_send() {
                     "请在系统能力中查看发送状态"
                 } else {
-                    "仅处理当前剪贴板，不取上一条历史"
+                    if s.recording == Recording::Paused {
+                        "暂停时每次先询问，继续记录时解绑此键"
+                    } else {
+                        "仅处理当前剪贴板，不取上一条历史"
+                    }
                 };
                 for (which, name, help) in [
                     (
@@ -154,7 +158,7 @@ impl Panel {
                     (Binding::Direct, "直接增强粘贴", direct_help),
                 ] {
                     let panel = which == Binding::Panel;
-                    let active = s.recording == Recording::On;
+                    let active = s.can_configure_direct();
                     let capable = s.has_platform() && !cfg!(target_os = "linux");
                     line(ui);
                     ui.row()

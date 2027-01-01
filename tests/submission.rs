@@ -1202,7 +1202,7 @@ fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_m
     use cliploom::rules::{
         Hook, Op, Pin, Sample, Spec, Step, book::Change, conditions::Conditions,
     };
-    for missing in [false, true] {
+    for (paused, missing) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut r = Rig::open("stale history");
         r.app.show_settings();
         let text = "https://example.com/?id=9&utm_source=sample#section";
@@ -1230,12 +1230,31 @@ fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_m
         r.wait(|app| app.simulation().is_some_and(|rep| rep.positive));
         r.app.publish_rule(request).unwrap();
         r.wait(Session::primed);
+        if paused {
+            r.app.set_recording(Recording::Paused);
+        }
         r.app.dismiss();
         r.host.publish(text);
-        r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        if paused {
+            r.app
+                .native_event(NativeEvent::ConfirmDirect(r.host.invocation()));
+            let token = r.app.direct_once_prompt().unwrap();
+            assert_eq!(r.host.state().reads, 1);
+            r.app.confirm_direct_once(token).unwrap();
+        } else {
+            r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        }
         r.settled();
         let state = r.host.state();
-        assert_eq!(state.restores, 0);
+        assert_eq!(state.restores, usize::from(paused));
+        // With recording enabled the independent observer may also accept
+        // this external copy. A paused one-use grant must not do so.
+        if paused {
+            assert_eq!(state.reads, 2);
+            assert_eq!(r.app.count(), 1);
+            assert_eq!(r.app.save_count(), 1);
+            assert_eq!(r.app.recording, Recording::Paused);
+        }
         if missing {
             assert!(state.writes.is_empty() && state.sends.is_empty());
             assert_eq!(state.text, text);
@@ -1352,5 +1371,101 @@ fn visible_copy_notices_retire_on_a_changed_or_unknown_generation_without_readin
             assert_eq!(s.reads, 1);
             assert_eq!(s.sends.len(), usize::from(!plain));
         }
+    }
+}
+
+#[test]
+fn t14_t26_paused_key_is_only_a_question_until_an_explicit_one_use_choice() {
+    let mut r = Rig::open("old");
+    r.app.set_recording(Recording::Paused);
+    assert!(r.app.direct_key.is_some());
+    r.app.dismiss();
+    let generation = r.host.publish("  actual current  ");
+    let ask = || NativeEvent::ConfirmDirect(r.host.invocation());
+    r.app.native_event(ask());
+    let first = r.app.direct_once_prompt().unwrap();
+    assert_eq!(r.app.screen, Screen::ConfirmOnce);
+    assert_eq!(r.host.state().reads, 1);
+    assert!(r.app.selected.entry().is_none() && r.app.matching().is_empty());
+    r.app.dismiss();
+    assert_eq!(r.app.confirm_direct_once(first), Err(Fault::Expired));
+    r.app.native_event(ask());
+    let current = r.app.direct_once_prompt().unwrap();
+    assert_ne!(first, current);
+    assert_eq!(r.app.confirm_direct_once(first), Err(Fault::Expired));
+    assert_eq!(r.host.state().reads, 1);
+    r.host.released.store(false, SeqCst);
+    r.app.confirm_direct_once(current).unwrap();
+    assert!(r.app.visible && r.app.busy());
+    assert!(r.app.confirm_direct_once(current).is_err());
+    assert_eq!(r.host.state().reads, 1);
+    assert_eq!(r.host.state().restores, 0);
+    r.host.released.store(true, SeqCst);
+    r.settled();
+    assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
+    assert_eq!(r.app.count(), 1);
+    assert_eq!(r.app.save_count(), 1);
+    assert_eq!(r.app.recording, Recording::Paused);
+    assert_eq!(r.app.send_attempt_count, 1);
+    assert!(!r.app.visible);
+    let state = r.host.state();
+    assert_eq!(state.restores, 1);
+    assert_eq!(state.reads, 2);
+    assert_eq!(state.text, "actual current");
+    assert_eq!(state.writes, [(generation, WriteMode::User)]);
+    assert_eq!(state.sends, [generation + 1]);
+    drop(state);
+    r.app.set_recording(Recording::On);
+    r.wait(Session::primed);
+    assert!(r.app.direct_key.is_none());
+}
+
+#[test]
+fn t14_t26_approval_cannot_follow_a_new_board_a_lost_target_or_an_old_invocation() {
+    for case in 0..6 {
+        let mut r = Rig::open("old");
+        let original = r.host.invocation();
+        r.app.set_recording(Recording::Paused);
+        r.app.dismiss();
+        r.host.publish("  current  ");
+        r.app.native_event(NativeEvent::Direct(original));
+        assert_eq!(r.host.state().reads, 1);
+        assert!(r.app.direct_once_prompt().is_none());
+        let inv = r.host.invocation();
+        r.app.open(inv.clone());
+        r.app.ask_direct_once().unwrap();
+        let stamp = r.app.direct_once_prompt().unwrap();
+        match case {
+            0 => {
+                r.host.publish("other");
+                assert_eq!(r.app.confirm_direct_once(stamp), Err(Fault::Expired));
+            }
+            1 => {
+                r.host.focus.store(WINDOW + 1, SeqCst);
+                r.app.confirm_direct_once(stamp).unwrap();
+            }
+            2 => {
+                r.app.native_event(NativeEvent::Lock);
+                r.app.native_event(NativeEvent::Unlock);
+            }
+            3 => {
+                r.app.set_send(false);
+            }
+            4 => {
+                r.host.released.store(false, SeqCst);
+                r.app.confirm_direct_once(stamp).unwrap();
+                r.app.native_event(NativeEvent::Hide);
+                r.host.released.store(true, SeqCst);
+            }
+            _ => {
+                r.app.set_recording(Recording::On);
+                r.app.dismiss();
+                r.app.native_event(NativeEvent::ConfirmDirect(inv));
+            }
+        }
+        r.settled();
+        assert!(r.app.confirm_direct_once(stamp).is_err());
+        assert_eq!(r.host.state().reads, 1);
+        r.no_commit();
     }
 }

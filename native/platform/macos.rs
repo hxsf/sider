@@ -43,6 +43,7 @@ struct State {
     // by itself authorise target inspection for this session.
     send_enabled: Cell<bool>,
     binding_capture: Cell<bool>,
+    ask_before_direct: Cell<bool>,
     feedback_expired: Cell<bool>,
     notice: notice::Banner,
 }
@@ -88,6 +89,7 @@ impl State {
             return;
         }
         let enabled = self.send_enabled.get();
+        let confirm = binding == Binding::Direct && self.ask_before_direct.get();
         if binding == Binding::Direct && !enabled {
             return;
         }
@@ -123,9 +125,9 @@ impl State {
         if superseded() {
             return;
         }
-        let session = front
-            .filter(|_| generation.is_some())
-            .and_then(|app| focus::Session::capture(app, next, binding));
+        let session = front.filter(|_| generation.is_some()).and_then(|app| {
+            focus::Session::capture(app, next, if confirm { Binding::Panel } else { binding })
+        });
         let target = session.as_ref().map(focus::Session::target);
         // A native call may pump a nested run loop. A newer invocation
         // owns its lease, even if this callback is the last to return.
@@ -136,6 +138,7 @@ impl State {
         let event = Invocation { generation, target };
         (self.sink)(match binding {
             Binding::Panel => NativeEvent::Panel(event),
+            Binding::Direct if confirm => NativeEvent::ConfirmDirect(event),
             Binding::Direct => NativeEvent::Direct(event),
         });
     }
@@ -161,6 +164,7 @@ impl Host for Desktop {
             suspended: Cell::new(0),
             send_enabled: Cell::new(false),
             binding_capture: Cell::new(false),
+            ask_before_direct: Cell::new(false),
             feedback_expired: Cell::new(false),
             notice: notice::Banner::default(),
         });
@@ -210,6 +214,7 @@ impl Host for Desktop {
         self.menu.available()
     }
     fn set_capture(&mut self, active: Option<bool>) {
+        self.state.ask_before_direct.set(active == Some(false));
         self.menu.capture(active)
     }
     fn copy_feedback(&mut self) {

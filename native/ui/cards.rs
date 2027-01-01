@@ -608,7 +608,9 @@ impl Panel {
         }
         // On small panels reserve a separate line for navigation and receipts.
         // A one-column panel must still let a pointer reach older cards.
-        let stacked = count > 0 && w <= 745.;
+        let stacked = count > 0
+            && (w <= 745.
+                || w < 950. && s.recording == Recording::Paused && s.target_name().is_some());
         let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
         if stacked {
             ui.row()
@@ -649,6 +651,9 @@ impl Panel {
                     ui.spacer()
                 } else {
                     self.navigation(ui, s, w, status, count);
+                    if s.screen != original {
+                        return;
+                    }
                     if desktop && count > 0 {
                         keyboard &= !self.shelf_menu(ui, s);
                         if s.editing_copy() || !s.visible || self.library.is_some() || s.busy() {
@@ -881,6 +886,31 @@ impl Panel {
             }
         };
         if !s.demo && s.recording == Recording::Paused && !s.library_blocked() {
+            if s.target_name().is_some() && s.send_enabled {
+                let direct = ui
+                    .button("增强一次…")
+                    .small()
+                    .outline()
+                    .icon(I::Zap)
+                    .tooltip("仅这一次，确认后读取当前文字并粘贴到原窗口")
+                    .aria_label("直接增强一次")
+                    .disabled(!s.can_ask_direct_once());
+                if (if w < 1070. {
+                    direct.icon_only()
+                } else {
+                    direct
+                })
+                .clicked()
+                {
+                    ui.clear_focus();
+                    self.editing = false;
+                    if let Err(e) = s.ask_direct_once() {
+                        s.message = Some(e.message());
+                    }
+                    ui.request_repaint();
+                    return;
+                }
+            }
             let once = ui
                 .button(if w >= 900. {
                     "仅用一次剪贴板文字"
@@ -893,7 +923,9 @@ impl Panel {
                 .outline()
                 .tooltip("只读取当前文字，预览后可手动复制。保持暂停，不加入历史")
                 .disabled(!s.can_use_once());
-            if (if w < 500. && count > 0 {
+            if (if count > 0
+                && (w < 500. || s.target_name().is_some() && (746.0..1070.).contains(&w))
+            {
                 once.icon_only()
             } else {
                 once
@@ -1748,6 +1780,105 @@ impl Panel {
                 Self::submit(s, Intent::Paste)
             }
         }
+    }
+
+    pub(super) fn ask_once_page(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        let id = s.direct_once_prompt();
+        let narrow = w < 540. || ui.window_size().1 < 340.;
+        let name = s
+            .target_name()
+            .map(|t| display_name(t, if narrow { 14 } else { 32 }));
+        let panel = if narrow { 12 } else { 19 };
+        ui.row()
+            .w_fill()
+            .h(36)
+            .items_center()
+            .gap(9)
+            .children(|ui| {
+                ui.image(logo()).size(28, 28);
+                ui.text("直接增强一次")
+                    .text_size(if narrow { 17 } else { 19 })
+                    .font_bold();
+                ui.spacer();
+                chip(ui, "记录已暂停", MUTED, WHITE);
+            });
+        ui.column()
+            .fill()
+            .p(panel)
+            .gap(if narrow { 8 } else { 13 })
+            .bg(WHITE)
+            .border(1, STROKE)
+            .rounded(14)
+            .children(|ui| {
+                if let Some(app) = name {
+                    ui.row()
+                        .w_fill()
+                        .h(30)
+                        .gap(7)
+                        .items_center()
+                        .children(|ui| {
+                            glyph(ui, I::Zap, 20., TEAL);
+                            ui.text(format!("粘贴到 {app}"))
+                                .w_fill()
+                                .font_bold()
+                                .text_size(if narrow { 16 } else { 19 })
+                                .truncate();
+                        });
+                } else {
+                    ui.text("未发送").text_size(18).font_semibold();
+                }
+                if id.is_some() {
+                    ui.text("仅读取当前剪贴板文字，按粘贴规则处理。没有匹配时，尝试去掉首尾空白。")
+                        .w_fill()
+                        .text_size(14)
+                        .text_color(INK);
+                    ui.text("结果可能替换剪贴板。本次不加入历史，缺少必填内容时停止。")
+                        .w_fill()
+                        .text_size(13)
+                        .text_color(MUTED);
+                    ui.request_repaint_after(Duration::from_secs(1));
+                } else {
+                    ui.text(s.message.unwrap_or("请返回目标窗口后重新唤出"))
+                        .w_fill()
+                        .text_color(WARN);
+                }
+            });
+        ui.row()
+            .w_fill()
+            .h(40)
+            .items_center()
+            .gap(8)
+            .children(|ui| {
+                if ui
+                    .button(if id.is_none() && !s.busy() {
+                        "关闭"
+                    } else {
+                        "取消"
+                    })
+                    .outline()
+                    .clicked()
+                {
+                    self.hide(s);
+                    return;
+                }
+                ui.spacer();
+                if let Some(token) = id {
+                    ui.key(("grant-once", token), |ui| {
+                        let blocked = ime || !ui.window_focused();
+                        if ui
+                            .button("仅读取并粘贴这一次")
+                            .primary()
+                            .disabled(blocked)
+                            .clicked()
+                        {
+                            if let Err(e) = s.confirm_direct_once(token) {
+                                s.message = Some(e.message())
+                            }
+                            ui.request_repaint();
+                        }
+                    })
+                }
+            });
     }
 
     pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State) {

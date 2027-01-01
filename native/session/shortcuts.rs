@@ -22,7 +22,7 @@ impl<H: Host> Session<H> {
                 Binding::Panel => matches!(self.screen, Screen::Start | Screen::Settings),
                 Binding::Direct => {
                     self.screen == Screen::Settings
-                        && self.recording == Recording::On
+                        && self.can_configure_direct()
                         && self.send_enabled
                         && self.can_send()
                 }
@@ -80,7 +80,11 @@ impl<H: Host> Session<H> {
         let incoming = match event {
             NativeEvent::Recorded(key) => Some(*key),
             NativeEvent::Panel(_) if self.key_capture.is_some() => self.panel_key,
-            NativeEvent::Direct(_) if self.key_capture.is_some() => self.direct_key,
+            NativeEvent::Direct(_) | NativeEvent::ConfirmDirect(_)
+                if self.key_capture.is_some() =>
+            {
+                self.direct_key
+            }
             _ => return false,
         };
         // A late Recorded event is always consumed, including after Cancel.

@@ -503,7 +503,7 @@ impl Panel {
 
     fn bindings(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let capable = s.has_platform() && !cfg!(target_os = "linux");
-        let active = s.recording == Recording::On;
+        let active = s.can_configure_direct();
         pref_row(
             ui,
             "呼出或收起面板",
@@ -535,7 +535,11 @@ impl Panel {
         pref_row(
             ui,
             "直接增强",
-            "去除首尾空白后粘贴纯文本。原样格式无法核实时停止。",
+            if s.recording == Recording::Paused {
+                "暂停时每次先询问，恢复记录后快捷键解绑。"
+            } else {
+                "去除首尾空白后粘贴纯文本。原样格式无法核实时停止。"
+            },
             |ui| {
                 self.binding_control(
                     ui,
