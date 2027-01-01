@@ -223,8 +223,25 @@ impl<H: Host> Session<H> {
     pub(super) fn storage_busy(&self) -> bool {
         self.library_blocked() || self.local.mode == Mode::Opening
     }
-    pub(super) fn enabling_library(&self) -> bool {
-        self.library_loading() && self.local.enabling.is_some()
+    pub(super) fn pause_before_close(&mut self) {
+        if self.library_loading() {
+            // The opener may have committed but not delivered its settings.
+            // Order the pause after that open and before Lock or Finish.
+            self.enqueue(Command::Edit(Edit::PauseIfRecording), false);
+        } else if self.recording == Recording::On {
+            self.change_recording(Recording::Paused, false);
+        }
+    }
+
+    pub(super) fn persist_pending_quit(&mut self) {
+        if self.is_saved() || self.library_loading() {
+            let edit = match self.workers.events.take_quit_preference() {
+                Some(NativeEvent::StopAll) => Edit::StopAll,
+                Some(NativeEvent::TogglePause) => Edit::PauseIfRecording,
+                _ => return,
+            };
+            self.enqueue(Command::Edit(edit), false);
+        }
     }
     pub(super) fn persist_full_stop(&mut self) {
         // Queue before a possible lock or quit. Never replace an opening
@@ -286,7 +303,10 @@ impl<H: Host> Session<H> {
         self.wake();
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
-        let controls = matches!(&cmd, Command::Edit(Edit::Configure(..) | Edit::StopAll));
+        let controls = matches!(
+            &cmd,
+            Command::Edit(Edit::Configure(..) | Edit::PauseIfRecording | Edit::StopAll)
+        );
         let rule_change = matches!(&cmd, Command::Edit(Edit::Rules { .. }));
         let template_change = matches!(&cmd, Command::Edit(Edit::Template(..)));
         let Some(lib) = self.local.worker.as_mut() else {

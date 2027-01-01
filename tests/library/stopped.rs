@@ -7,6 +7,96 @@ use cliploom::{
 };
 
 #[test]
+fn a_queued_toggle_before_lock_cannot_resume_a_paused_profile() {
+    for paused in [true, false] {
+        let mut r = Rig::new();
+        r.enable();
+        r.app.dismiss();
+        if paused {
+            r.app.set_recording(Recording::Paused);
+            r.settle();
+        }
+        let starts = r.host.0.lock().unwrap().starts;
+        (r.signal)(NativeEvent::TogglePause);
+        (r.signal)(NativeEvent::Lock);
+        r.app.pump();
+        assert_eq!(r.app.recording, Recording::Paused);
+        assert!(!r.watching() && !r.app.visible);
+        assert_eq!(r.host.0.lock().unwrap().starts, starts);
+        assert_eq!(r.app.stats(), (0, 0, 0));
+    }
+}
+
+#[test]
+fn a_queued_toggle_before_quit_never_resumes_or_reopens() {
+    for state in [
+        Recording::On,
+        Recording::Paused,
+        Recording::Stopped,
+        Recording::Off,
+    ] {
+        let mut r = Rig::new();
+        if state != Recording::Off {
+            r.enable();
+            r.app.set_recording(state);
+            r.settle();
+        }
+        r.app.dismiss();
+        let starts = r.host.0.lock().unwrap().starts;
+        (r.signal)(NativeEvent::TogglePause);
+        (r.signal)(NativeEvent::Quit);
+        r.until(|s| s.quit);
+        assert!(!r.watching() && !r.app.visible);
+        assert_eq!(r.host.0.lock().unwrap().starts, starts);
+        assert_eq!(r.app.stats(), (0, 0, 0));
+        // Quit leaves the pending storage receipt undelivered. Only an On
+        // profile needs a new control edit before ordered shutdown.
+        assert_eq!(r.app.is_saving(), state == Recording::On);
+    }
+}
+
+#[test]
+fn a_pause_queued_while_enabling_cannot_start_the_monitor_before_closing() {
+    for quit in [true, false] {
+        let mut r = Rig::new();
+        r.app.enable_library();
+        assert!(r.app.library_loading() && !r.watching());
+        r.change("intervening change");
+        (r.signal)(NativeEvent::TogglePause);
+        (r.signal)(if quit {
+            NativeEvent::Quit
+        } else {
+            NativeEvent::Lock
+        });
+        if quit {
+            r.until(|s| s.quit);
+        } else {
+            r.settle();
+        }
+        assert!(!r.watching() && !r.app.visible);
+        assert_eq!(r.host.0.lock().unwrap().starts, 0);
+        assert_eq!(r.app.stats(), (0, 0, 0));
+    }
+}
+
+#[test]
+fn a_direct_window_quit_cannot_bypass_a_queued_recording_control() {
+    for action in [NativeEvent::TogglePause, NativeEvent::StopAll] {
+        let mut r = Rig::new();
+        r.enable();
+        (r.signal)(action);
+        // CPUI may call quit_requested before the next update.
+        r.app.stop();
+        assert!(r.app.quit && !r.watching());
+        assert!(
+            r.app.is_saving(),
+            "the queued preference was lost before Finish"
+        );
+        assert_eq!(r.app.stats(), (0, 0, 0));
+    }
+}
+
+#[test]
 fn full_stop_preserves_books_scope_stars_and_groups_then_skips_every_intervening_change() {
     let mut r = Rig::new();
     r.app.set_policy(Policy {

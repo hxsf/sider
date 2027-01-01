@@ -779,6 +779,7 @@ impl<H: Host> Session<H> {
         self.quit = true;
         self.dismiss_notice();
         self.epoch().revoke();
+        self.persist_pending_quit();
         self.recording = Recording::Off;
         self.watch_lease = None;
         self.baseline = Baseline::Pending;
@@ -900,7 +901,7 @@ impl<H: Host> Session<H> {
         let was_stopped = self.recording == Recording::Stopped;
         if state == Recording::Stopped
             && self.recording == Recording::Off
-            && !self.enabling_library()
+            && !self.library_loading()
         {
             return;
         }
@@ -2094,6 +2095,11 @@ impl<H: Host> Session<H> {
                 }
             }
             NativeEvent::StopAll => self.set_recording(Recording::Stopped),
+            NativeEvent::TogglePause
+                if !self.locked && self.workers.events.closing_or_locking() =>
+            {
+                self.pause_before_close();
+            }
             NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
             NativeEvent::Panel(inv)
                 if !self.locked

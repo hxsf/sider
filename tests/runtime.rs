@@ -520,6 +520,10 @@ fn controls_preempt_an_invocation_storm_and_keep_lock_before_unlock() {
     sink(NativeEvent::Quit);
     sink(NativeEvent::Panel(Default::default()));
     assert!(!new.valid());
+    assert!(matches!(
+        events.native.try_recv(),
+        Ok(NativeEvent::TogglePause)
+    ));
     assert!(matches!(events.native.try_recv(), Ok(NativeEvent::Quit)));
     assert!(events.native.try_recv().is_err());
 }

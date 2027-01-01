@@ -137,6 +137,7 @@ pub(crate) enum Edit {
     ClearUnstarred,
     Configure(Settings, bool),
     // May follow an open whose settings have not reached the UI yet.
+    PauseIfRecording,
     StopAll,
     Shortcut(Option<Key>),
     Prune,
@@ -256,6 +257,12 @@ impl Edit {
                 state.settings.panel_key = key;
                 return Ok(Effect::Control);
             }
+            Self::PauseIfRecording => {
+                if state.settings.recording == Recording::On {
+                    state.settings.recording = Recording::Paused;
+                }
+                return Ok(Effect::Control);
+            }
             Self::StopAll => {
                 state.settings.recording = Recording::Stopped;
                 return Ok(Effect::Control);
@@ -326,6 +333,10 @@ pub(crate) struct Library {
 
 impl Library {
     pub fn start(dir: Option<PathBuf>, wake: cpui::Waker) -> Result<Self, Error> {
+        Self::own(Worker::new(dir), wake)
+    }
+
+    fn own(mut worker: Worker, wake: cpui::Waker) -> Result<Self, Error> {
         // submit() caps ordinary and control jobs at MAX_PENDING + 8.
         // Keep the last slot for an ordered, nonblocking Finish.
         let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8 + read::READ_PENDING + 1);
@@ -335,7 +346,6 @@ impl Library {
         let join = thread::Builder::new()
             .name("clip-library".into())
             .spawn(move || {
-                let mut worker = Worker::new(dir);
                 while let Ok(Job { number, command }) = rx.recv() {
                     if matches!(command, Command::Finish) {
                         return worker.finish();
@@ -413,7 +423,9 @@ impl Library {
         };
         let control = matches!(
             command,
-            Command::Edit(Edit::Configure(..) | Edit::StopAll) | Command::Lock | Command::Unlock
+            Command::Edit(Edit::Configure(..) | Edit::PauseIfRecording | Edit::StopAll)
+                | Command::Lock
+                | Command::Unlock
         );
         if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
         {
@@ -550,6 +562,13 @@ impl Worker {
                     .ok_or(Fault::Unavailable)
                     .and_then(|db| db.read(read, &valid)),
             )),
+            // Discovery may have returned Inactive. A queued shutdown must
+            // never create a profile or convert an absent profile to an error.
+            Command::Edit(Edit::StopAll | Edit::PauseIfRecording)
+                if self.database.is_none() && self.last_error.is_none() =>
+            {
+                Ok(Response::NoChange)
+            }
             Command::Edit(change) => {
                 let db = self
                     .database

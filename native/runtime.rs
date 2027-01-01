@@ -114,12 +114,9 @@ impl NativeInbox {
         match ev {
             NativeEvent::Quit | NativeEvent::Lock => {
                 epoch.revoke();
-                // A requested full stop must reach the storage queue before
-                // locking or finishing the library, even within the same pump.
-                q.retain(|e| {
-                    matches!(e, NativeEvent::StopAll)
-                        || matches!(ev, NativeEvent::Lock) && matches!(e, NativeEvent::TogglePause)
-                });
+                // Settle the earlier pause before closing the library. While
+                // the boundary remains queued the toggle can only pause.
+                q.retain(|e| matches!(e, NativeEvent::StopAll | NativeEvent::TogglePause));
             }
             NativeEvent::Unlock => {
                 if q.iter().any(|e| matches!(e, NativeEvent::Unlock)) {
@@ -187,6 +184,23 @@ impl NativeInbox {
     }
     pub fn pending_control(&self) -> bool {
         self.0.lock().unwrap().front().is_some_and(control)
+    }
+    pub(crate) fn closing_or_locking(&self) -> bool {
+        self.0.lock().unwrap().iter().any(|event| {
+            matches!(
+                event,
+                NativeEvent::Quit | NativeEvent::Lock | NativeEvent::StopAll
+            )
+        })
+    }
+    /// A window quit can precede the next update. The queue coalesces
+    /// these requests and a full stop has already displaced any toggle.
+    pub(crate) fn take_quit_preference(&self) -> Option<NativeEvent> {
+        let mut q = self.0.lock().unwrap();
+        let index = q
+            .iter()
+            .position(|e| matches!(e, NativeEvent::TogglePause | NativeEvent::StopAll))?;
+        q.remove(index)
     }
     /// Inspect without dequeuing. Returning activation on macOS can enqueue
     /// our own Hide. A new invocation or session transition supersedes a hint.
