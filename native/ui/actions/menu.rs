@@ -10,6 +10,7 @@ fn action_row(
     selected: bool,
     enabled: bool,
     note: Option<&str>,
+    blocked: Option<&str>,
 ) -> bool {
     let shade = if selected { PALE } else { WHITE };
     let h = if ui.window_size().1 >= 525. {
@@ -49,8 +50,8 @@ fn action_row(
             let mut clicked = false;
             ui.with_theme(skin, |ui| {
                 let button = ui.button(label).small().ghost().disabled(!enabled);
-                clicked = if let Some(note) = note {
-                    button.aria_description(note)
+                clicked = if let Some(reason) = blocked.or(note) {
+                    button.aria_description(reason).tooltip(reason)
                 } else {
                     button
                 }
@@ -182,8 +183,10 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         .as_ref()
         .and_then(|data| Panel::suggestion(&data.text));
     let actionable = !s.busy() && s.selected.ready() == Some(p.view) && !p.frozen;
-    let allowed = actionable && p.ready() && !p.bypass && !s.mask_reset_required();
-    let add = allowed && p.steps.len() < MAX_STEPS;
+    let blocked = preview_block(s, p, actionable);
+    let append = append_block(p, blocked);
+    let allowed = blocked.is_none();
+    let add = append.is_none();
     let fields = p.missing.is_some();
     let long = p
         .result
@@ -214,7 +217,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         let quick =
             offer_link_template(s, p) && (contains(&q, LINK_TEMPLATE) || contains(&q, "套用模板"));
         if quick {
-            if link_template_button(ui, p, add, tall) {
+            if link_template_button(ui, p, append, tall) {
                 *edit = Some(Edit::Template);
             }
             if q.is_empty() {
@@ -234,10 +237,27 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             let note = match event {
                 Edit::Compose if long => Some("超过 64 KiB，暂不支持编辑副本"),
                 Edit::Add(Action::Markdown) => Some(MARKDOWN_NOTE),
+                Edit::Template if s.updating_templates() => Some("正在更新模板，请稍后再试"),
+                Edit::SaveCopy if !enabled && blocked.is_none() => {
+                    Some(if s.recording != Recording::On {
+                        "请先继续记录，再另存到历史"
+                    } else if s.is_saving() || !s.primed() {
+                        "本机历史尚未就绪，请稍后再试"
+                    } else {
+                        "当前结果已另存"
+                    })
+                }
                 _ => None,
             };
+            let reason = if enabled {
+                None
+            } else if matches!(event, Edit::SaveCopy | Edit::Compose) {
+                note.or(blocked)
+            } else {
+                append.or(note)
+            };
             if ui.key((title, stamp), |ui| {
-                action_row(ui, title, active, enabled, note)
+                action_row(ui, title, active, enabled, note, reason)
             }) {
                 *edit = Some(event);
             }
@@ -268,7 +288,9 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 item(
                     template,
                     selected == Some(Template) && !p.automatic,
-                    actionable && (add || fields) && !s.updating_templates(),
+                    actionable
+                        && (add || fields && !s.mask_reset_required())
+                        && !s.updating_templates(),
                     Edit::Template,
                 );
             }
@@ -308,7 +330,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 }
                 found = true;
                 if ui.key((op, stamp), |ui| {
-                    action_row(ui, op.title(), selected == Some(op), add, None)
+                    action_row(ui, op.title(), selected == Some(op), add, None, append)
                 }) {
                     *edit = Some(Edit::Add(op));
                 }
@@ -334,6 +356,14 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 3
             })
             .children(|ui| {
+                // The comparison pane already shows pending and bypass
+                // status beside the recovery action.
+                if let Some(reason) = append
+                    && (!p.bypass || p.frozen)
+                    && !p.pending
+                {
+                    action_hint(ui, reason);
+                }
                 if q.is_empty() {
                     rule_prefix(ui, s, p);
                 }
@@ -467,9 +497,10 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 if ui.key(("rule", stamp), |ui| {
                     ui.button("用手动步骤建规则")
                         .aria_label("存为规则")
+                        .aria_description(blocked.unwrap_or("仅带入动作配置，不保存样本和填写值"))
                         .w_fill()
                         .primary()
-                        .tooltip("仅带入动作配置，不保存样本和填写值")
+                        .tooltip(blocked.unwrap_or("仅带入动作配置，不保存样本和填写值"))
                         .disabled(!allowed)
                         .clicked()
                 }) {
@@ -494,12 +525,12 @@ pub(super) fn draw_filtered(
     ui: &mut Ui<'_>,
     p: &Preview,
     query: &str,
-    editable: bool,
+    blocked: Option<&str>,
     edit: &mut Option<Edit>,
 ) {
     use Action::*;
     let q = query.trim().to_ascii_lowercase();
-    let add = editable && p.ready() && !p.bypass && p.steps.len() < MAX_STEPS;
+    let add = blocked.is_none();
     let mut found = false;
     for step in [
         CleanLink,
@@ -534,7 +565,9 @@ pub(super) fn draw_filtered(
             .small()
             .outline()
             .disabled(!add);
-        if (if step == Markdown {
+        if (if let Some(reason) = blocked {
+            button.aria_description(reason)
+        } else if step == Markdown {
             button.aria_description(MARKDOWN_NOTE)
         } else {
             button

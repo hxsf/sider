@@ -10,6 +10,33 @@ mod menu;
 const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
 const LINK_TEMPLATE: &str = "套用 Markdown 链接模板";
 const SHORT_DESKTOP: f32 = 430.;
+const RESTORE_FIRST: &str = "已跳过处理，恢复后可继续添加动作";
+
+// Keep narrow, filtered and full-size action lists on the same gate. Undo
+// and clearing the plan remain available when only appending is blocked.
+fn preview_block(s: &State, p: &Preview, editable: bool) -> Option<&'static str> {
+    if p.frozen {
+        Some("目标已释放，仅可复制")
+    } else if !editable || p.pending {
+        Some("请等当前处理完成")
+    } else if s.mask_reset_required() && !s.demo {
+        Some("请先在设置中核对遮盖词")
+    } else if p.bypass {
+        Some(RESTORE_FIRST)
+    } else if p.missing.is_some() {
+        Some("请先填写必填项")
+    } else if !p.ready() {
+        Some("上一步未完成，请先核对结果")
+    } else {
+        None
+    }
+}
+fn append_block(p: &Preview, blocked: Option<&'static str>) -> Option<&'static str> {
+    blocked.or((p.steps.len() >= MAX_STEPS).then_some("已达 16 步上限，请先撤销一步"))
+}
+fn action_hint(ui: &mut Ui<'_>, reason: &'static str) {
+    ui.text(reason).w_fill().text_size(13).text_color(WARN);
+}
 
 fn offer_link_template(s: &State, p: &Preview) -> bool {
     // The fill page opens its preferred manual pin, otherwise the first
@@ -29,7 +56,7 @@ fn offer_link_template(s: &State, p: &Preview) -> bool {
         && !s.updating_templates()
 }
 
-fn link_template_button(ui: &mut Ui<'_>, p: &Preview, enabled: bool, tall: bool) -> bool {
+fn link_template_button(ui: &mut Ui<'_>, p: &Preview, blocked: Option<&str>, tall: bool) -> bool {
     let mut theme = ui.theme();
     theme.accent = PALE;
     theme.accent_foreground = TEAL;
@@ -43,8 +70,8 @@ fn link_template_button(ui: &mut Ui<'_>, p: &Preview, enabled: bool, tall: bool)
                 .icon(I::Plus)
                 .primary()
                 .w_fill()
-                .aria_description("使用清理后的链接，填写标题并核对后再确认")
-                .disabled(!enabled)
+                .aria_description(blocked.unwrap_or("使用清理后的链接，填写标题并核对后再确认"))
+                .disabled(blocked.is_some())
                 .clicked()
         })
     })
@@ -290,6 +317,8 @@ impl Panel {
             return;
         };
         let editable = !p.frozen && !s.busy() && s.selected.ready() == Some(p.view);
+        let blocked = preview_block(s, p, editable);
+        let append = append_block(p, blocked);
         let mut edit = None;
         let mut typing = self.editing || ime;
         let Some(data) = row.inline() else {
@@ -334,23 +363,24 @@ impl Panel {
         // changes. Each control still belongs to exactly one displayed reply.
         let controls = |ui: &mut Ui<'_>, query: &str, edit: &mut Option<Edit>| {
             ui.key((p.request, p.pending), |ui| {
-                if shortcut
-                    && query.trim().is_empty()
-                    && link_template_button(ui, p, editable, false)
+                if let Some(reason) = append {
+                    action_hint(ui, reason);
+                }
+                if shortcut && query.trim().is_empty() && link_template_button(ui, p, append, false)
                 {
                     *edit = Some(Edit::Template);
                 }
                 if query.trim().is_empty() {
-                    parameters(ui, p, editable, edit);
+                    parameters(ui, p, blocked.is_none(), edit);
                 }
                 if narrow && p.has_steps() {
                     body(ui, label, result, true);
                     line(ui);
                 }
                 if query.trim().is_empty() {
-                    tools(ui, p, editable, short, edit)
+                    tools(ui, p, append, short, edit)
                 } else {
-                    menu::draw_filtered(ui, p, query, editable, edit);
+                    menu::draw_filtered(ui, p, query, append, edit);
                 }
             });
         };
@@ -661,7 +691,7 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
             if p.empty_cleanup() { WARN } else { DANGER },
         )
     } else if p.bypass && !p.frozen {
-        ("已跳过处理，恢复后可继续添加动作", WARN)
+        (RESTORE_FIRST, WARN)
     } else if p.pending {
         ("正在生成预览…", MUTED)
     } else if !p.params.is_empty() && p.steps.as_slice() == [Action::CleanLink] && !p.automatic {
@@ -816,9 +846,16 @@ fn parameters(ui: &mut Ui<'_>, p: &Preview, editable: bool, edit: &mut Option<Ed
     }
 }
 
-fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut Option<Edit>) {
+fn tools(
+    ui: &mut Ui<'_>,
+    p: &Preview,
+    blocked: Option<&str>,
+    short: bool,
+    edit: &mut Option<Edit>,
+) {
     use Action::*;
-    let add = editable && p.ready() && !p.bypass && p.steps.len() < MAX_STEPS;
+    let add = blocked.is_none();
+    let help = blocked.unwrap_or("追加到当前步骤，仅更改预览");
     let suggestion = p.result.as_ref().and_then(|d| Panel::suggestion(&d.text));
     let selected = p.steps.last().copied();
     let json = suggestion == Some(PrettyJson);
@@ -829,6 +866,7 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
             .is_none_or(|step| step.action != CleanLink)
         && ui
             .button(CleanLink.title())
+            .aria_description(help)
             .icon(I::Link)
             .small()
             .w_fill()
@@ -844,7 +882,7 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
             .is_some_and(|source| source.html.is_some())
         && ui
             .button(Markdown.title())
-            .aria_description(MARKDOWN_NOTE)
+            .aria_description(blocked.unwrap_or(MARKDOWN_NOTE))
             .icon(I::FileText)
             .small()
             .w_fill()
@@ -854,23 +892,15 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
     {
         *edit = Some(Edit::Add(Markdown));
     }
-    if !short {
-        hint(
-            ui,
-            if add {
-                "添加动作"
-            } else if p.steps.len() >= MAX_STEPS {
-                "已达 16 步上限"
-            } else {
-                "可用动作"
-            },
-        );
+    if !short && add {
+        hint(ui, "添加动作");
     }
     let mut pair = |ui: &mut Ui<'_>, left: Action, right: Action| {
         ui.row().w_fill().gap(6).children(|ui| {
             for step in [left, right] {
                 if ui
                     .button(step.title())
+                    .aria_description(help)
                     .small()
                     .outline()
                     .w_fill()
@@ -893,6 +923,7 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
     }
     if ui
         .button(JoinLines.title())
+        .aria_description(help)
         .w_fill()
         .small()
         .outline()

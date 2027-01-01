@@ -656,6 +656,53 @@ fn selecting_the_output_never_submits_or_restores_unavailable_content() {
 }
 
 #[test]
+fn t19_disabled_steps_explain_the_block_and_recover_after_undo_or_resume() {
+    for (w, h) in [(1146., 586.), (768., 324.), (360., 360.)] {
+        let mut f = targeted(w, h, "  Cliploom  ", false);
+        let check = |f: &Fixture, reason: &str| {
+            let tree = f.ctx.accessibility();
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Button
+                        && node.label() == Some(Step::Trim.title())
+                        && node.is_disabled()
+                        && node.description().is_some_and(|d| d.contains(reason))
+                }),
+                "{w} × {h} missing action description: {reason}"
+            );
+            assert!(
+                tree.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Label
+                        && node
+                            .value()
+                            .or(node.label())
+                            .is_some_and(|v| v.contains(reason))
+                }),
+                "{w} × {h} missing visible reason: {reason}"
+            );
+            assert_eq!(f.state().stats(), (1, 0, 0));
+        };
+        f.shell.session.as_mut().unwrap().apply_step(Step::Upper);
+        wait_preview(&mut f);
+        f.shell.session.as_mut().unwrap().set_bypass(true);
+        wait_preview(&mut f);
+        check(&f, "恢复后可继续添加动作");
+        f.shell.session.as_mut().unwrap().set_bypass(false);
+        wait_preview(&mut f);
+        f.button(Step::Trim.title());
+        for _ in 1..cliploom::transform::MAX_STEPS {
+            f.shell.session.as_mut().unwrap().apply_step(Step::Upper);
+            wait_preview(&mut f);
+        }
+        check(&f, "已达 16 步上限");
+        f.click("撤销一步");
+        wait_preview(&mut f);
+        f.button(Step::Trim.title());
+        assert!(!f.exposed("已达 16 步上限"));
+    }
+}
+
+#[test]
 fn desktop_actions_explain_loss_and_the_edit_limit_before_selection() {
     use cliploom::session::EDIT_LIMIT;
     let data = "x".repeat(EDIT_LIMIT + 1);
