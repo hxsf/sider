@@ -2,20 +2,20 @@
 
 Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找回文字和截图、保留文字格式、清理网址，也能把常用步骤做成模板和规则。默认由你核对后复制，到目标窗口按系统粘贴键。
 
-**[B28 修补与双端实测](docs/acceptance/b28/README.md)**　已修正应用名排除、草稿范围及联测判定，补上即时结果提示。M0、M1 仍未完成验收。[B27 逐项复审](docs/acceptance/b27/README.md)对照 36 项功能、35 条双端用例和 34 页设计稿。
+**[B30 交付与验收](docs/acceptance/b30/README.md)**　分组与收藏独立。资料库按需取回正文，规则可以逐步核对版本与试算结果。支持保留历史的全部停止和暂停时单次增强。[B27 复审](docs/acceptance/b27/README.md)与 [B28 修补](docs/acceptance/b28/README.md)保留原结论。M0、M1 尚未全部签收。
 
-**B28 日用试用版 · 0.5.0-alpha.18**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
+**B30 日用试用版 · 0.5.0-alpha.20**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
 
 [B27 图标与配色](docs/m1/icons.md) · [来源与搜索](docs/m1/sources.md) · [B25 实拍与核对](docs/m1/shelf.md) · [原稿对照](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
 
-![B27 使用本机应用图标，卡片顶栏和浅底跟随图标主色。](docs/m1/assets/ui-b27-panel.png)
+![B30 用本机应用图标和主色显示卡片。合成示例中已允许发送，实际默认仅复制。](docs/acceptance/b30/images/local-panel.png)
 
 ## 选择平台
 
 | 平台 | 试用包 | 默认呼出面板 | 在目标窗口粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B28.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B28.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B30.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B30.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
 
 **升级后以设置页的键位为准。** 已保存的旧组合会保留。首次设置可点「设置面板快捷键」。日后打开「偏好设置」，在「呼出底部面板」一行点「重新录制」。按下组合，全部松开后按 Enter 或点「保存快捷键」。面板键在这台设备上保留，即使没有开启历史。详见[录制与停用快捷键](docs/m1/README.md#录制与停用快捷键)。
 
@@ -28,7 +28,9 @@ Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找�
 
 想保留网页格式，可在预览中选择「保留格式 → 复制富文本」。要记录截图，进入「偏好设置 → 全部设置 → 本机历史」，勾选「记录静态图片」，再复制图片。小窗口没有「全部设置」按钮时直接选相应分类。
 
-只想处理当前文字又不想恢复记录时，在已暂停的快捷面板点「仅用一次剪贴板文字」。核对预览后可手动处理和复制，文字和编辑结果不会另存到历史。
+**卡片标记决定数字键的作用。** Mac 用 Command 加数字，Windows 用 Ctrl 加数字。默认「选中」只定位。开启允许发送后，符合条件的纯文本卡会显示「直贴」，松键并重新核对后可直接粘贴。
+
+暂停后可用「仅用一次剪贴板文字」预览，或明确确认「增强一次」。在「本机历史」选「全部停止并保留历史」会停止读写，不删除既有记录。
 
 需要经常整理网址时，到「资料库 → 自动规则 → 新建规则」，保留「整理网页链接」和「仅历史」，保存草稿、联测通过后发布。新网址会在历史里去掉跟踪参数，系统剪贴板仍保留原网址。Windows 的剪贴板回写需在本机历史模式下另行确认。
 
@@ -45,7 +47,7 @@ Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找�
 
 - **Mac**　换用本地临时签名的新版可能触发钥匙串确认，换签后恢复旧库仍待验证。请保留原库和原钥匙。本机库不可用时可用「临时编辑」直接键入文字，关闭即丢弃，不读写系统剪贴板。
 - **Windows ARM64**　Tiny11 客机上验证了 B18 新库重开后保留已遮盖的记录和收藏。系统刚启动时，若面板确认剪贴板为空，请重新选中卡片，核对「替换剪贴板并复制」按钮所指的内容再操作。
-- **已有本机历史**　B29 首次打开旧库就会升级格式，纯文字库也会升级。升级后请继续使用 B29 或更新版本。详见[升级说明](docs/m1/media.md#打开旧资料库)。
+- **已有本机历史**　首次打开 B28 或更早版本的库会迁移，包括纯文字库。首次保存规则变更还会升级规则格式。请继续使用 B30 或更新版本。详见[升级说明](docs/m1/media.md#打开旧资料库)。
 
 ![B22 历史截图，Mac 客机中在快捷面板直接输入拼音，选词时保留原卡片。](docs/m1/assets/mac-b22-composition.png)
 

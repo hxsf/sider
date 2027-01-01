@@ -1,8 +1,8 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B28 日用试用版](m1/README.md) · 0.5.0-alpha.18**　Apple Silicon Mac 按 **Option + V**，Windows ARM64 按 **Alt + V** 呼出快捷面板。按卡片上的 Command 或 Ctrl 加数字选中，再单独确认复制。连续取用多条记录时，点「资料库」或文件夹图标。
+**[B30 日用试用版](m1/README.md) · 0.5.0-alpha.20**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
 
-**[B28 修补与双端实测](acceptance/b28/README.md)**　已修正应用名排除、草稿范围及联测判定，补上即时结果提示。M0、M1 仍未完成验收。[B27 逐项复审](acceptance/b27/README.md)对照 36 项功能、35 条双端用例和 34 页设计稿。
+**[B30 交付与验收](acceptance/b30/README.md)**　分组与收藏独立。资料库按需取回正文，规则可以逐步核对版本与试算结果。支持保留历史的全部停止和暂停时单次增强。[B27 复审](acceptance/b27/README.md)与 [B28 修补](acceptance/b28/README.md)保留原结论。M0、M1 尚未全部签收。
 
 | 想做什么 | 从这里开始 |
 |---|---|
