@@ -11,6 +11,7 @@ mod before_save;
 mod publication;
 mod recovery;
 mod save_pressure;
+mod wake_handoff;
 
 #[derive(Clone)]
 struct Device(Arc<Mutex<(u64, Payload, Sink)>>);
