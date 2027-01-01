@@ -1,6 +1,27 @@
 use super::*;
 use cliploom::platform::Binding;
 
+const SESSION_LIMIT: &str = "最多 24 条、8 MiB，锁屏或退出清空";
+const SESSION_HINT: &str = "仅存于内存。锁屏、休眠、切换用户或退出时清空本次历史。";
+const RESUME: &str = "本机历史继续记录或保持暂停";
+const RULES_ENDED: &str = "锁屏、休眠或切换用户后已清除临时规则，请先检查。";
+
+fn setup_title(s: &State) -> &'static str {
+    if s.library_blocked() {
+        "本机历史暂不可用"
+    } else if !s.has_platform() {
+        "当前桌面仅可试用示例"
+    } else if s.temporary_rules_ended() && s.mask_reset_required() {
+        "记录已关闭，请先重设遮盖词"
+    } else if s.temporary_rules_ended() {
+        "记录已关闭"
+    } else if s.mask_reset_required() {
+        "重新设置遮盖词后可开启记录"
+    } else {
+        "从下一次复制开始记录"
+    }
+}
+
 impl Panel {
     pub(super) fn loading(ui: &mut Ui<'_>, s: &mut State) {
         ui.column()
@@ -108,18 +129,27 @@ impl Panel {
         }
 
         if narrow {
+            // Leave room for both retention choices and the privacy note
+            // when it reappears just above the short layout.
+            let tight = height < 390. && local;
             ui.column()
                 .fill()
-                .gap(if short { 5 } else { 9 })
+                .gap(if tight {
+                    3
+                } else if short {
+                    5
+                } else {
+                    9
+                })
                 .children(|ui| {
-                    introduction(ui, s, w, short);
+                    introduction(ui, s, w, short, tight);
                     ui.column()
                         .w_fill()
                         .bg(WASH)
                         .rounded(10)
                         .px(10)
-                        .py(6)
-                        .gap(3)
+                        .py(if tight { 3 } else { 6 })
+                        .gap(if tight { 0 } else { 3 })
                         .children(|ui| {
                             ui.row().w_fill().items_center().gap(8).children(|ui| {
                                 ui.text("独立呼出面板").font_semibold().text_size(13);
@@ -133,7 +163,7 @@ impl Panel {
                 .fill()
                 .gap(if w >= 900. { 36 } else { 18 })
                 .children(|ui| {
-                    introduction(ui, s, w, short);
+                    introduction(ui, s, w, short, false);
                     ui.column()
                         .w((w * 0.39).floor().max(242.))
                         .h_fill()
@@ -294,6 +324,13 @@ impl Panel {
                     } else {
                         "开启本次记录"
                     };
+                    let memory_hint = if scratch {
+                        "只可键入，关闭即清空，不读写剪贴板或历史"
+                    } else if mask {
+                        "请先重新设置遮盖词或明确停用遮盖"
+                    } else {
+                        SESSION_HINT
+                    };
                     let memory = ui
                         .button(if compact_actions && !mask && !scratch {
                             "仅本次"
@@ -301,11 +338,8 @@ impl Panel {
                             memory_label
                         })
                         .aria_label(memory_label)
-                        .tooltip(if scratch {
-                            "只可键入，关闭即清空，不读写剪贴板或历史"
-                        } else {
-                            "仅在内存中记录，退出即清空"
-                        })
+                        .aria_description(memory_hint)
+                        .tooltip(memory_hint)
                         .disabled(s.is_saving() || s.busy() || !s.has_platform() && !scratch);
                     let memory = if local && !mask {
                         memory.outline()
@@ -340,6 +374,11 @@ impl Panel {
                         let b = ui
                             .button(if compact_actions { short_label } else { label })
                             .aria_label(label)
+                            .aria_description(if retry {
+                                "重新打开本机历史"
+                            } else {
+                                "正常重启应用后，本机历史继续记录或保持暂停"
+                            })
                             .primary()
                             .disabled(s.is_saving() || !s.has_platform() || !s.library_available());
                         if setup_clicked(
@@ -508,37 +547,39 @@ fn example_url(ui: &mut Ui<'_>, before: bool, narrow: bool, short: bool) {
         });
 }
 
-fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
+fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool, tight: bool) {
     let compact = w < 750.;
     let tall = w >= 640. && ui.window_size().1 >= 420.;
     ui.column()
         .fill()
         .gap(if tall {
             15
+        } else if tight {
+            2
         } else if short {
             4
         } else {
             8
         })
         .children(|ui| {
+            ui.text(setup_title(s))
+                .text_size(if tight {
+                    18
+                } else if compact || short {
+                    20
+                } else {
+                    24
+                })
+                .font_bold();
             ui.text(if s.library_blocked() {
-                "本机历史暂不可用"
-            } else if !s.has_platform() {
-                "当前桌面仅可试用示例"
-            } else if s.mask_reset_required() {
-                "重新设置遮盖词后可开启记录"
-            } else {
-                "从下一次复制开始记录"
-            })
-            .text_size(if compact || short { 20 } else { 24 })
-            .font_bold();
-            ui.text(if s.library_blocked() {
-                s.library_note().unwrap_or("已暂停记录。可以重试或先试用示例。")
+                s.library_note()
+                    .unwrap_or("已暂停记录。可以重试或先试用示例。")
             } else if !s.has_platform() {
                 "未连接系统剪贴板。可先试用内置示例。"
+            } else if s.temporary_rules_ended() {
+                RULES_ENDED
             } else if s.library_available() && tall {
-                if s.temporary_rules_ended(){"锁屏已清除临时规则，记录已关闭。请先检查规则，再重新开启。"}else{
-                "在本机查找文字和链接，开启前的内容不会被读取。\n选择本机历史后，下次启动可以继续使用。"}
+                "在本机查找文字和链接，不读取开启前的内容。\n图片需另行开启。试用示例使用内置数据。"
             } else if tall {
                 "在本机查找复制过的文字和链接，无需账号。\n仅保留本次记录，不读取开启前的内容。"
             } else if compact {
@@ -548,18 +589,28 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool) {
             })
             .text_size(if compact { 13 } else { 14 })
             .line_height(if short { 17 } else { 21 })
-            .text_color(MUTED)
+            .text_color(if s.temporary_rules_ended() {
+                WARN
+            } else {
+                MUTED
+            })
             .w_fill();
             ui.column().fill().children(|ui| {
-                policy_row(
-                    ui,
-                    "仅本次",
-                    "最多 24 条、共 8 MiB，退出清空",
-                    compact,
-                );
+                policy_row(ui, "仅本次", SESSION_LIMIT, compact);
                 if s.library_available() {
-                    policy_row(ui,"本机历史", if compact { "30 天或 1,000 条，共 64 MiB" }
-                        else { "普通项 30 天或 1,000 条，总计 64 MiB" },compact);
+                    policy_row(
+                        ui,
+                        "本机历史",
+                        if compact {
+                            "普通项 30 天或 1,000 条，共 64 MiB"
+                        } else {
+                            "普通项 30 天或 1,000 条，总计 64 MiB"
+                        },
+                        compact,
+                    );
+                    if !s.library_blocked() {
+                        policy_row(ui, "正常重启", RESUME, compact);
+                    }
                 }
                 policy_row(ui, "敏感内容", "跳过已标记的内容和已排除的应用", compact);
                 policy_row(
@@ -741,7 +792,7 @@ impl Panel {
                     } else if let Some(note) = s.library_note() {
                         note
                     } else if s.library_available() {
-                        "记录可能包含私人信息。可以随时暂停、设置排除应用或清空历史。仅本次最多 24 条、8 MiB，退出清空。"
+                        "正常重启应用后，本机历史继续记录或保持暂停。记录可能包含私人信息，可随时暂停、设置排除应用或清空历史。"
                     } else {
                         "记录可能包含私人信息。可以随时暂停、设置排除应用或清空历史。"
                     };
@@ -798,35 +849,33 @@ fn setup_description(ui: &mut Ui<'_>, s: &State, scale: f32) {
     ui.column().fill().children(|ui| {
         ui.column().w_fill().h(space(144.)).children(|ui| {
             ui.row().h(space(4.));
-            let title = if s.library_blocked() { "本机历史暂不可用" }
-                else if !s.has_platform() { "当前桌面仅可试用示例" }
-                else if s.mask_reset_required() { "重新设置遮盖词后可开启记录" }
-                else { "从下一次复制开始记录" };
-            ui.text(title).font_bold().text_size(26).line_height(36);
+            ui.text(setup_title(s)).font_bold().text_size(26).line_height(36);
             ui.row().h(space(17.));
             ui.text(if s.library_blocked() {
                 s.library_note().unwrap_or("已暂停记录。可以重试或先试用示例。")
             } else if !s.has_platform() {
                 "未连接系统剪贴板。可先试用内置示例。"
             } else if s.temporary_rules_ended() {
-                "锁屏已清除临时规则，记录已关闭。请先检查规则，再重新开启。"
+                RULES_ENDED
             } else if local {
                 "可记录文字、链接和图片。在本机查找与处理内容，不需要账号。开启前的内容不会被读取。图片需另行开启。"
             } else {
                 "可记录文字和链接。在本机查找与处理内容，不需要账号。开启前的内容不会被读取。"
-            }).text_size(16).line_height(if scale<0.9 {23} else {26}).text_color(MUTED).w_fill();
+            }).text_size(16).line_height(if scale<0.9 {23} else {26})
+              .text_color(if s.temporary_rules_ended() { WARN } else { MUTED }).w_fill();
         });
         for (title,value) in [
-            ("历史保留",if local {"30 天或 1,000 条，先到为准，共 64 MiB"} else {"最多 24 条、8 MiB，退出清空"}),
-            ("敏感内容","跳过敏感标记与已排除的应用"),
-            ("原生粘贴键","交给系统处理")
-        ] {
+            Some(("仅本次",SESSION_LIMIT)),
+            local.then_some(("本机历史","30 天或 1,000 条，先到为准，共 64 MiB")),
+            Some(("敏感内容","跳过敏感标记与已排除的应用")),
+            Some(("原生粘贴键","交给系统处理"))
+        ].into_iter().flatten() {
             line(ui);
             ui.row().w_fill().h(space(39.)).items_center().children(|ui| {
                 ui.text(title).text_size(15).font_medium().text_color(MUTED).w(139);
                 ui.text(value).text_size(15).font_medium().w_fill();
             });
-            ui.row().h(space(16.));
+            ui.row().h(space(if local { 4. } else { 16. }));
         }
     });
 }
