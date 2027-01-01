@@ -769,6 +769,7 @@ pub struct Context {
     pub(crate) access_session: u64,
     private_scope: Option<u64>,
     private_redraw: bool,
+    digit_presented: bool,
     // Native press or release target awaiting the next layout, including decorations.
     private_mouse: Option<(Option<Id>, Option<Id>)>,
     /// Physical per logical pixel, for accessibility coordinates and images.
@@ -1080,6 +1081,7 @@ impl Context {
             access_session: 0,
             private_scope: None,
             private_redraw: false,
+            digit_presented: false,
             private_mouse: None,
             scale: 1.0,
             images: images::Images::default(),
@@ -1174,12 +1176,24 @@ impl Context {
                 || self.access_requests.iter().any(|(_, req)| matches!(req, AccessRequest::Click)))
     }
 
+    pub(crate) fn invalidate_digit_target(&mut self) {
+        self.digit_presented = false;
+        self.input.reject_digit();
+    }
+
+    /// A new local non-repeat main key or a focus loss awaits its first pass.
+    /// Applications use this only when already waiting on a card shortcut.
+    pub fn pending_card_input(&self) -> bool {
+        crate::isolation::enabled() && self.input.card_key
+    }
+
     /// The last layout changed hit targets without updating the visible image.
     /// Reject actions directed at that image before routing the retry's input.
     /// Keep typing, IME state, focus changes and Escape. A rejected click may
     /// have meant "Back", so the app must also cancel a pending focus return.
     #[cfg(target_os = "macos")]
     pub(crate) fn discard_unpresented_actions(&mut self) {
+        self.invalidate_digit_target();
         self.input.cancel |= self.input.pressed
             || self.input.down
             || self.input.released
@@ -1305,6 +1319,9 @@ impl Context {
         if drawn {
             self.keep_paints(renderer.logical_size());
         }
+        self.digit_presented = drawn && self.window_focused && self.private_scope.is_some()
+            && !self.input.has_held() && !self.input.request_recorder
+            && self.access_requests.is_empty() && !self.unsettled();
         if let (Some(start), Some(layout), Some(painted)) = (start, layout, painted) {
             if self.timings.len() >= TIMINGS {
                 self.timings.remove(0);
@@ -1343,6 +1360,24 @@ impl Context {
         renderer: &mut Renderer,
         app: &mut A,
     ) -> (Option<Rect>, Duration) {
+        if self.input.digit_pending() {
+            let presented = self.digit_presented && self.panel_shortcut_focus()
+                && self.window == crate::Window::MAIN
+                && self.private_scope == Some(app.private_scope(self.window))
+                && self.triggering.is_empty()
+                && self.access_requests.is_empty() && self.private_mouse.is_none()
+                && self.painted_with.is_some_and(|(_, size, scale)| {
+                    size == renderer.logical_size() && scale == self.scale
+                })
+                && self.native.as_ref().is_none_or(|window| {
+                    let (w, h) = renderer.logical_size();
+                    window.has_focus()
+                        && window.is_visible() == Some(true)
+                        && window.is_minimized() == Some(false)
+                        && crate::platform::screens::panel_visible(window, (w * self.scale, h * self.scale))
+                });
+            self.input.validate_digit(presented, self.native.is_some());
+        }
         // Redraw may precede the next app update. Never let Enter/Space
         // overtake queued cancellation, double-activate a click, or turn
         // candidate selection into a command. Keep the actual click and text.
@@ -1407,8 +1442,18 @@ impl Context {
     /// The panel owns keyboard navigation. Check again after layout since a
     /// dialog or focus request may have been declared after the search field.
     pub(crate) fn can_offer_search_ime(&self) -> bool {
+        self.ime.is_none() && self.panel_owns_keys()
+    }
+
+    pub(crate) fn panel_shortcut_focus(&self) -> bool {
+        crate::isolation::enabled() && self.window_focused && self.panel_owns_keys()
+            && !self.input.request_recorder && self.input.recorder.is_none()
+            && !self.input.composition_pending && self.input.preedit.is_empty()
+            && self.input.text.is_empty() && !self.input.cancel
+    }
+
+    fn panel_owns_keys(&self) -> bool {
         self.focus.is_none()
-            && self.ime.is_none()
             && self.focus_requests.is_empty()
             && self.assistive_focus.is_none()
             && self.modal.is_none()

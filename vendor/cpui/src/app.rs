@@ -161,6 +161,7 @@ pub trait App: 'static {
 struct PanelInput {
     window: Window,
     pending: bool,
+    card_key: bool,
     confirmation_down: bool,
     interrupted: bool,
 }
@@ -248,6 +249,12 @@ impl<'a> AppControl<'a> {
     /// a handoff. No input is consumed and no redraw is scheduled here.
     pub fn pending_panel_input(&self, window: Window) -> bool {
         self.panel_inputs.iter().any(|v| v.window == window && v.pending)
+    }
+
+    /// A new non-modifier key was pressed in this isolated, visible window.
+    /// See [`crate::Context::pending_card_input`]. No releases or repeats.
+    pub fn pending_card_input(&self, window: Window) -> bool {
+        self.panel_inputs.iter().any(|v| v.window == window && v.card_key)
     }
 
     /// A local Enter, keypad Enter or Space press has not been released.

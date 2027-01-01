@@ -7,6 +7,205 @@ use cpui::{
 
 const MARKER: &str = "synthetic-8361";
 
+// The driver feature is a dev-dependency on these two desktop platforms.
+#[cfg(any(target_os = "macos", windows))]
+mod digits {
+    use super::*;
+
+    #[derive(Default)]
+    struct Panel {
+        scope: u64,
+        seen: Vec<u8>,
+        selected: usize,
+        recording: bool,
+        recorded: usize,
+        miss: bool,
+        focus: bool,
+        unfocus: bool,
+        owns_focus: bool,
+        pending_passes: usize,
+        layouts: usize,
+    }
+    impl App for Panel {
+        fn private_scope(&self, _: cpui::Window) -> u64 {
+            self.scope
+        }
+        fn skip_test_frame(&mut self) -> bool {
+            std::mem::take(&mut self.miss)
+        }
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.layouts += 1;
+            self.pending_passes += usize::from(ui.pending_card_input());
+            if self.recording
+                && let Some((_, _, keys)) = ui.record_shortcut()
+            {
+                self.recorded += keys.len();
+            }
+            if let Some(n) = ui.input().confirmed_digit() {
+                assert!(ui.pending_card_input() && ui.panel_shortcut_focus());
+                assert!(ui.shortcut_pressed(Shortcut::command(char::from(b'0' + n))));
+                self.seen.push(n);
+            }
+            if ui.shortcut_pressed(Shortcut::command('1')) {
+                self.selected += 1;
+            }
+            let target = ui.button("select").response();
+            if std::mem::take(&mut self.focus) {
+                ui.focus(&target);
+            }
+            if std::mem::take(&mut self.unfocus) {
+                ui.clear_focus();
+            }
+            self.owns_focus = ui.panel_shortcut_focus();
+        }
+    }
+    fn fixture() -> (Context, Offscreen, Panel) {
+        enable_input_isolation();
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(400., 140., 1.).unwrap();
+        let mut app = Panel::default();
+        frame(&mut ctx, &mut target, &mut app);
+        (ctx, target, app)
+    }
+
+    #[test]
+    fn selection_shortcuts_are_not_evidence_and_layout_replays_never_duplicate_it() {
+        let (mut ctx, mut target, mut app) = fixture();
+        ctx.input.push_shortcut(Shortcut::command('1'));
+        frame(&mut ctx, &mut target, &mut app);
+        assert!(app.seen.is_empty() && app.selected == 1);
+        app.focus = true;
+        app.layouts = 0;
+        app.pending_passes = 0;
+        ctx.input.push_test_digit(1);
+        assert!(ctx.pending_card_input());
+        assert!(ctx.input.confirmed_digit().is_none());
+        frame(&mut ctx, &mut target, &mut app);
+        assert!(app.layouts >= 2);
+        assert_eq!(app.seen, [1]);
+        assert_eq!(app.selected, 2);
+        assert!(!ctx.pending_card_input() && ctx.input.confirmed_digit().is_none());
+        assert_eq!(app.pending_passes, 1);
+        assert!(!app.owns_focus);
+        ctx.input.push_test_digit(2);
+        frame(&mut ctx, &mut target, &mut app);
+        assert_eq!(app.seen, [1]);
+        app.unfocus = true;
+        frame(&mut ctx, &mut target, &mut app);
+        assert!(app.owns_focus);
+        for n in 2..=9 {
+            ctx.input.push_test_digit(n);
+            frame(&mut ctx, &mut target, &mut app);
+        }
+        assert_eq!(app.seen, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn assistive_focus_blocks_confirmation_until_the_panel_regains_its_keys() {
+        let (mut ctx, mut target, mut app) = fixture();
+        let id = ctx
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Button)
+            .unwrap()
+            .0;
+        assert!(ctx.accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None
+        }));
+        frame(&mut ctx, &mut target, &mut app);
+        assert_eq!(ctx.accessibility().focus, id);
+        ctx.input.push_test_digit(2);
+        frame(&mut ctx, &mut target, &mut app);
+        assert!(app.seen.is_empty() && !app.owns_focus);
+        app.unfocus = true;
+        frame(&mut ctx, &mut target, &mut app);
+        ctx.input.push_test_digit(2);
+        frame(&mut ctx, &mut target, &mut app);
+        assert_eq!(app.seen, [2]);
+    }
+
+    #[test]
+    fn a_missed_unfocused_resized_or_replaced_page_must_first_present_again() {
+        let (mut ctx, mut target, mut app) = fixture();
+        ctx.reset_private_state();
+        ctx.input.push_test_digit(1);
+        frame(&mut ctx, &mut target, &mut app);
+        ctx.input.push_test_digit(2);
+        app.scope += 1;
+        frame(&mut ctx, &mut target, &mut app);
+        ctx.input.push_test_digit(3);
+        ctx.set_window_focused(false);
+        ctx.set_window_focused(true);
+        frame(&mut ctx, &mut target, &mut app);
+        ctx.input.push_test_digit(4);
+        target = Offscreen::new(450., 140., 1.).unwrap();
+        frame(&mut ctx, &mut target, &mut app);
+        app.miss = true;
+        assert!(!ctx.frame(&mut target, &mut app).drawn);
+        ctx.input.push_test_digit(5);
+        frame(&mut ctx, &mut target, &mut app);
+        assert!(app.seen.is_empty());
+        ctx.input.push_test_digit(6);
+        frame(&mut ctx, &mut target, &mut app);
+        assert_eq!(app.seen, [6]);
+    }
+
+    #[test]
+    fn mixed_and_composing_or_recording_keys_never_gain_evidence() {
+        for case in 0..13 {
+            let (mut ctx, mut target, mut app) = fixture();
+            if case == 0 {
+                ctx.input.preedit.push('候');
+                frame(&mut ctx, &mut target, &mut app);
+                ctx.input.preedit.clear();
+            }
+            ctx.input.push_test_digit(1);
+            match case {
+                0 => (),
+                1 => ctx.input.preedit.push('候'),
+                2 => ctx.input.text.push('文'),
+                3 => ctx.input.push_test_digit(1),
+                4 => ctx.input.push_key(Key::Tab),
+                5 => ctx.input.push_shortcut(Shortcut::command('v')),
+                6 => ctx.input.push_primary_press(),
+                7 => ctx.input.touch = true,
+                8 => ctx.input.scroll = 1.,
+                9 => ctx.input.cancel = true,
+                10 => ctx.input.shift = true,
+                11 => {
+                    let id = ctx
+                        .accessibility()
+                        .nodes
+                        .into_iter()
+                        .find(|(_, n)| n.role() == Role::Button)
+                        .unwrap()
+                        .0;
+                    assert!(ctx.accessibility_action(ActionRequest {
+                        action: Action::Click,
+                        target_tree: TreeId::ROOT,
+                        target_node: id,
+                        data: None
+                    }));
+                }
+                _ => app.recording = true,
+            }
+            frame(&mut ctx, &mut target, &mut app);
+            assert!(app.seen.is_empty(), "case {case}");
+        }
+        let (mut ctx, mut target, mut app) = fixture();
+        app.recording = true;
+        frame(&mut ctx, &mut target, &mut app);
+        ctx.input.push_test_digit(1);
+        frame(&mut ctx, &mut target, &mut app);
+        assert_eq!(app.recorded, 1);
+        assert!(app.seen.is_empty() && app.selected == 0);
+    }
+}
+
 #[derive(Default)]
 struct Field {
     value: String,

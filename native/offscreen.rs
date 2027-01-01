@@ -154,6 +154,13 @@ impl Host for Desktop {
     fn request_send_access(&mut self) {
         panic!("unexpected permission prompt")
     }
+    fn can_check_digits(&self) -> bool {
+        true
+    }
+    fn digit_release(&self, _: Key) -> Option<Permit> {
+        let board = self.board.clone();
+        Some(Arc::new(move || !board.0.lock().unwrap().held))
+    }
     fn released(&self) -> bool {
         !self.board.0.lock().unwrap().held
     }
@@ -221,7 +228,8 @@ impl Fixture {
     }
     fn frame(&mut self) {
         let session = self.shell.session.as_mut().unwrap();
-        let pending = self.ctx.pending_panel_input();
+        let pending = self.ctx.pending_panel_input()
+            || session.awaiting_card_release() && self.ctx.pending_card_input();
         session.pump_with_pending_input(pending);
         if pending {
             session.cancel_copy_dismissal();

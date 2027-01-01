@@ -113,7 +113,8 @@ impl App for Shell {
             }
         }
         let s = self.session.as_mut().unwrap();
-        let pending = app.pending_panel_input(Window::MAIN);
+        let pending = app.pending_panel_input(Window::MAIN)
+            || s.awaiting_card_release() && app.pending_card_input(Window::MAIN);
         s.pump_with_pending_input(pending);
         // A real profile decides its initial registration asynchronously.
         // Keep the original counter format and never time a later recovery.

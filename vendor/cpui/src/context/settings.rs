@@ -409,6 +409,10 @@ impl Context {
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
         if !focused {
+            self.invalidate_digit_target();
+            // Presses waiting for key-up cannot survive focus leaving and
+            // returning before the next frame.
+            self.input.card_key = true;
             self.cancel_pointer();
         }
     }

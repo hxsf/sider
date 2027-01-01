@@ -216,6 +216,7 @@ impl<A: App> Runner<A> {
                     self.panel_inputs.push(super::PanelInput {
                         window: view.key,
                         pending: view.ctx.pending_panel_input(),
+                        card_key: view.ctx.pending_card_input(),
                         confirmation_down: view.confirmation_keys != 0,
                         interrupted: std::mem::take(&mut view.panel_lost_focus)
                             || !view.ctx.input.keys.is_empty()

@@ -496,6 +496,12 @@ impl Panel {
     }
 
     fn draw_page(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if s.awaiting_card_release() && ui.pending_card_input() {
+            s.cancel_panel_wait();
+            self.digits = cards::Digits::default();
+            ui.request_repaint();
+            return;
+        }
         #[cfg(target_os = "macos")]
         if ui.input().cancel {
             // A click discarded across a missed frame may have been Back.

@@ -1,6 +1,7 @@
-//! F12. A local card number selects an already visible event. It is never
-//! a copy or paste ticket, even when a real panel invocation has a target.
+//! F12. Logical shortcuts select. A matching native press on an eligible,
+//! already displayed plain card may request paste after release.
 use super::*;
+mod guard;
 
 fn ready(w: f32, send: bool) -> Fixture {
     let mut f = Fixture::new(w, if w < 700. { 360. } else { 324. });
@@ -268,4 +269,97 @@ fn an_ultrawide_shelf_keeps_card_ten_accessible_without_reusing_another_number()
     chord(&mut f, '1');
     assert_eq!(f.state().selected.entry(), Some(ids[1]));
     untouched(&f);
+}
+
+fn instant(w: f32, send: bool) -> Fixture {
+    let mut f = Fixture::new(w, if w < 746. { 360. } else { 324. });
+    f.click("开启本次记录");
+    f.wait(Session::primed);
+    if send {
+        f.shell.session.as_mut().unwrap().set_send(true);
+        f.wait(Session::primed);
+    }
+    f.toggle();
+    f.publish("保留格式的文字");
+    for i in 1..=2 {
+        let mut board = f.board.0.lock().unwrap();
+        board.data = Payload::plain(format!("纯文本记录 {i}"));
+        board.generation += 1;
+        board.own = false;
+        drop(board);
+        (f.signal)(NativeEvent::Changed);
+        f.wait(|s| s.count() == i + 1);
+    }
+    f.board.0.lock().unwrap().held = true;
+    f.toggle();
+    f.frame();
+    f.frame();
+    f
+}
+
+#[test]
+fn t11_only_attested_physical_digits_start_a_displayed_plain_card() {
+    for (w, n) in [(360., 1), (768., 2), (1244., 2)] {
+        let mut f = instant(w, true);
+        assert!(f.exposed("松开后粘贴到原窗口"), "{w}");
+        let id = f.state().matching()[n - 1];
+        f.ctx.input.push_test_digit(n as u8);
+        f.frame();
+        assert_eq!(f.state().selected.entry(), Some(id));
+        assert!(f.state().busy() && f.state().visible, "{w}");
+        f.key(InputKey::Escape);
+        untouched(&f);
+    }
+}
+
+#[test]
+fn t11_an_ordinary_chord_mixed_input_or_changed_generation_never_becomes_a_direct_paste() {
+    for reason in 0..6 {
+        let mut f = instant(1244., reason != 0);
+        let n = if reason == 1 { 3 } else { 2 };
+        if reason == 0 {
+            assert!(!f.exposed("松开后粘贴到原窗口"));
+        }
+        if reason == 2 {
+            f.board.0.lock().unwrap().generation += 1;
+        }
+        if reason == 3 {
+            f.ctx.input.preedit = "拼音".into();
+        }
+        if reason == 5 {
+            f.ctx.input.push_shortcut(Shortcut::new(InputKey::Enter));
+        }
+        if reason == 4 {
+            chord(&mut f, '2')
+        } else {
+            f.ctx.input.push_test_digit(n);
+            f.frame();
+        }
+        untouched(&f);
+        if matches!(reason, 0 | 1 | 2 | 4) {
+            assert_eq!(
+                f.state().selected.entry(),
+                Some(f.state().matching()[usize::from(n) - 1])
+            );
+        }
+        f.frame();
+        untouched(&f);
+    }
+}
+
+#[test]
+#[ignore = "explicit synthetic numbered card review"]
+fn export_reviewed_digits() {
+    let dir = std::path::PathBuf::from(std::env::var_os("CLIPLOOM_DIGIT_REVIEW").unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    for (name, w) in [
+        ("narrow", 360.),
+        ("compact", 746.),
+        ("medium", 994.),
+        ("wide", 1244.),
+    ] {
+        let mut f = instant(w, true);
+        super::review::save(&mut f, &dir, name);
+        untouched(&f);
+    }
 }

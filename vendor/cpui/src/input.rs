@@ -1,6 +1,9 @@
 // Modified for Cliploom M0. See CLIPLOOM.md.
 //! Pointer, wheel, key, text and input method input of one frame.
 
+mod digit;
+pub(crate) use digit::PanelKeys;
+
 /// A named key or editing action.
 ///
 /// # Examples
@@ -827,6 +830,10 @@ pub struct Input {
     pub(crate) wheel_control: bool,
     /// One native paste request for this pass. Never carries text or enters held input.
     pub(crate) isolated_paste: bool,
+    // Isolated native digit evidence is never part of held or replayed input.
+    digit: digit::Batch,
+    /// New local primary key-down, including a non-shortcut that CPUI swallowed.
+    pub(crate) card_key: bool,
     /// A focused recorder in the last isolated layout. Its keys never enter
     /// the editor, clipboard or app shortcut queues.
     pub(crate) recorder: Option<Mods>,
@@ -902,6 +909,11 @@ impl Input {
     /// assert_eq!(ctx.input.keys, [Key::Backspace]);
     /// ```
     pub fn push_key(&mut self, key: Key) {
+        self.card_key = true;
+        self.edit_key(key);
+    }
+
+    fn edit_key(&mut self, key: Key) {
         self.keys.push(key);
         self.key_text.push((key, self.text.len()));
     }
@@ -925,6 +937,8 @@ impl Input {
     /// assert_eq!(ctx.input.keys, [Key::Undo]);
     /// ```
     pub fn push_shortcut(&mut self, shortcut: Shortcut) {
+        self.card_key = true;
+        self.reject_digit();
         if self.recorder.is_some() {
             // Keep ordinary keyboard navigation in the recorder. A mixed
             // batch never confirms a candidate, even across a Tab replay.
@@ -963,7 +977,7 @@ impl Input {
         }
         self.shortcuts.push(shortcut);
         if !paste && let Some(key) = edit {
-            self.push_key(key);
+            self.edit_key(key);
             if key == Key::Space {
                 self.text.push(' ');
             }
@@ -1113,6 +1127,8 @@ impl Input {
 
     /// Clears per-frame events. Keeps the pointer position, held state and preedit.
     pub(crate) fn end_frame(&mut self) {
+        self.digit = Default::default();
+        self.card_key = false;
         self.isolated_paste = false;
         self.request_recorder = false;
         self.recorded.clear();

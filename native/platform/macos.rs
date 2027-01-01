@@ -190,6 +190,15 @@ impl Host for Desktop {
     fn bind(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
         self.state.keys.bind(binding, key)
     }
+    fn can_check_digits(&self) -> bool {
+        self.state.suspended.get() == 0 && self.state.keys.installed()
+    }
+    fn digit_release(&self, key: Key) -> Option<Permit> {
+        (self.can_check_digits()
+            && key.modifiers() == Key::CMD
+            && ('1'..='9').contains(&key.primary()))
+        .then(|| keys::digit_release(key))
+    }
     fn binding_released(&self, key: Key) -> bool {
         self.state.suspended.get() == 0 && self.state.keys.binding_released(key)
     }

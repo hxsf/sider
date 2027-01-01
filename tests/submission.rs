@@ -56,6 +56,8 @@ struct Fake {
     released: Arc<AtomicBool>,
     missing_generation: Arc<AtomicBool>,
     deny_send_once: Arc<AtomicBool>,
+    held_digit: Arc<AtomicU64>,
+    awaiting_return: Arc<AtomicBool>,
     missing_tray: Arc<AtomicBool>,
     notice_visible: Arc<AtomicBool>,
 }
@@ -191,6 +193,14 @@ impl Host for Fake {
     fn send_available(&self) -> bool {
         !self.deny_send_once.swap(false, SeqCst)
     }
+    fn can_check_digits(&self) -> bool {
+        true
+    }
+    fn digit_release(&self, key: Key) -> Option<Permit> {
+        let digit = key.primary().to_digit(10)? as u64;
+        let held = self.held_digit.clone();
+        Some(Arc::new(move || held.load(SeqCst) != digit))
+    }
     fn released(&self) -> bool {
         self.released.load(SeqCst)
     }
@@ -200,10 +210,13 @@ impl Host for Fake {
         if let Some((sink, event)) = state.during_restore.take() {
             sink(event);
         }
+        if self.awaiting_return.load(SeqCst) {
+            return Ok(());
+        }
         self.focused(t).then_some(()).ok_or(Fault::NoTarget)
     }
     fn focused(&self, t: &Target) -> bool {
-        self.focus.load(SeqCst) == t.token
+        !self.awaiting_return.load(SeqCst) && self.focus.load(SeqCst) == t.token
     }
     fn focus_permit(&self, target: &Target) -> Permit {
         let (focus, token) = (self.focus.clone(), target.token);
@@ -285,6 +298,8 @@ impl Rig {
     }
 }
 
+#[path = "submission/digits.rs"]
+mod digits;
 #[test]
 fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
     let mut r = Rig::open("first");

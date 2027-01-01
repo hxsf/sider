@@ -299,6 +299,14 @@ impl Keys {
 pub(super) struct Probe([Option<(u16, bool)>; 2]);
 const MODS: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 23);
 
+pub(super) fn digit_release(key: Key) -> Permit {
+    let digit = code(key);
+    // SAFETY: recheck only this panel's attested digit and modifiers.
+    std::sync::Arc::new(move || unsafe {
+        CGEventSourceFlagsState(0) & MODS == 0 && !CGEventSourceKeyState(0, digit)
+    })
+}
+
 impl Probe {
     pub(super) fn released(&self) -> bool {
         // kCGEventSourceStateCombinedSessionState. Never read typed text.

@@ -475,7 +475,7 @@ impl Panel {
         }
         self.first = self.first.min(count.saturating_sub(columns));
         let ordinary = s.query.is_empty();
-        if let Some(id) = self
+        if let Some((id, _)) = self
             .digits
             .resolve(ui, s, self.first, columns, keyboard && ordinary)
         {
@@ -522,6 +522,7 @@ impl Panel {
                     continue;
                 };
                 let info = CardInfo {
+                    direct: false,
                     application: self.app_icons.source(ui, &row.origin),
                     slot: i - self.first,
                     demo: false,
@@ -986,6 +987,7 @@ fn dark_card(
         ui.set_cursor(CursorIcon::Pointer);
     }
     CardHit {
+        visible: false,
         hit: tile.clicked(),
         star,
     }

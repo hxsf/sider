@@ -2071,6 +2071,18 @@ impl<'a> Ui<'a> {
         &self.ctx.input
     }
 
+    /// Whether this isolated window, rather than a control, dialog, menu,
+    /// recorder or active composition, owns the card shortcut.
+    pub fn panel_shortcut_focus(&self) -> bool {
+        !self.inert && self.ctx.panel_shortcut_focus()
+    }
+
+    /// See [`crate::Context::pending_card_input`]. Check before creating
+    /// a new operation when a frame can precede the next app update.
+    pub fn pending_card_input(&self) -> bool {
+        self.ctx.pending_card_input()
+    }
+
     /// Shows the tooltip `text` once the pointer rests on the widget of `response`, as
     /// [`Element::tooltip`] does. Use it when the text depends on where the pointer is, such as
     /// the value under it in a chart. For another side, alignment or delay, use

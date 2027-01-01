@@ -146,6 +146,59 @@ pub(crate) fn bounds(monitor: &MonitorHandle) -> Rect {
     Rect::new(x, y, size.width as f32, size.height as f32)
 }
 
+// Check only an actual candidate. Window and monitor coordinates are native
+// physical pixels; AppKit uses each monitor's own scale for its origin.
+// Ignore decoration and DWM shadow pixels outside the *client* rectangle.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn panel_visible(window: &Window, rendered: (f32, f32)) -> bool {
+    let (Some(monitor), Ok(at)) = (window.current_monitor(), window.inner_position()) else {
+        return false;
+    };
+    let size = window.inner_size();
+    if window.scale_factor() != monitor.scale_factor()
+        || rendered.0.round() != size.width as f32
+        || rendered.1.round() != size.height as f32
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    let area = super::apple::work_area(&monitor);
+    #[cfg(windows)]
+    let area = super::windows::work_area(&monitor);
+    let client = Rect::new(at.x as f32, at.y as f32, size.width as f32, size.height as f32);
+    area.is_some_and(|a| inside(client, a.intersect(bounds(&monitor))))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn panel_visible(_: &Window, _: (f32, f32)) -> bool {
+    false
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn inside(client: Rect, area: Rect) -> bool {
+    client.w > 0. && client.h > 0.
+        && client.x >= area.x && client.y >= area.y
+        && client.right() <= area.right() && client.bottom() <= area.bottom()
+}
+
+#[test]
+fn digit_work_area_uses_physical_client_edges_even_on_a_negative_monitor() {
+    let work = Rect::new(-2560., -168., 2560., 1380.);
+    assert!(inside(work, work));
+    let panel = Rect::new(-2500., 564., 2500., 648.);
+    assert!(inside(panel, work));
+    for cut in [
+        Rect { x: -2561., ..panel },
+        Rect { y: -169., ..panel },
+        Rect { w: 2501., ..panel },
+        Rect { h: 649., ..panel },
+        Rect { w: 0., ..panel },
+        Rect { y: f32::NAN, ..panel },
+    ] {
+        assert!(!inside(cut, work));
+    }
+}
+
 /// Where `window` is on the screen: its top left corner in logical pixels, where the system tells.
 pub(crate) fn position_of(window: &Window) -> Option<(f32, f32)> {
     if super::MOBILE || cfg!(target_arch = "wasm32") {

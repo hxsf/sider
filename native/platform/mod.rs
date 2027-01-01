@@ -255,6 +255,14 @@ pub trait Host: Sized + 'static {
     /// Only after a deliberate user action; no implicit permission prompts.
     fn request_send_access(&mut self) {}
     fn released(&self) -> bool;
+    /// A real card shortcut also needs a release check for its exact main-row
+    /// key. Other hosts never advertise this path.
+    fn can_check_digits(&self) -> bool {
+        false
+    }
+    fn digit_release(&self, _key: Key) -> Option<Permit> {
+        None
+    }
     /// One allowed return from the panel to the captured target.
     fn restore(&mut self, target: &Target) -> Result<(), Fault>;
     /// False after unrelated focus changes, even if the old window returns.

@@ -4,16 +4,17 @@ pub(super) mod search;
 mod toolbar;
 use super::*;
 use super::{app_color::tint as blend, app_icons::Artwork, library::Page};
-use cliploom::model::Entry;
+use cliploom::{model::Entry, session::CardPaste};
 use cpui::{CursorIcon, KeyCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // A number is local to the displayed page, never the index of a live query.
-// Neither native release probe attests the number key, so a number can only
-// select. A clipboard ticket requires a separate explicit gesture.
+// Only an already displayed plain card with a stable identity and the
+// same physical shortcut may upgrade this gesture from selection to paste.
 #[derive(Default)]
 pub(super) struct Digits {
     shown: Option<(u64, usize, [u64; 9])>,
+    choices: [Option<CardPaste>; 9],
     held: u16,
     press: Option<usize>,
     mixed: bool,
@@ -33,6 +34,7 @@ impl Digits {
         let eligible = cards && ui.window_focused() && !input.cancel;
         if !eligible {
             self.shown = None;
+            self.choices = [None; 9];
         }
         self.press = match input.shortcuts.as_slice() {
             [key]
@@ -81,8 +83,9 @@ impl Digits {
         first: usize,
         columns: usize,
         active: bool,
-    ) -> Option<u64> {
+    ) -> Option<(u64, Option<CardPaste>)> {
         let old = self.shown.take();
+        let before = std::mem::take(&mut self.choices);
         let slot = self.press.take();
         if !active || s.searching() || s.busy() || s.library_blocked() && !s.demo {
             return None;
@@ -92,12 +95,20 @@ impl Digits {
         let indexed = &page[..page.len().min(ids.len())];
         ids[..indexed.len()].copy_from_slice(indexed);
         self.shown = Some((s.scope, first, ids));
+        if ui.panel_shortcut_focus() && ui.window_size().1 >= 300. && ui.input().preedit.is_empty()
+        {
+            self.choices = s.card_pastes(&ids);
+        }
         let slot = slot?;
         let key = digit(slot);
         if old != self.shown || !ui.shortcut_pressed(key) {
             return None;
         }
-        page.get(slot).copied()
+        let intent = before[slot].filter(|choice| {
+            self.choices[slot] == Some(*choice)
+                && ui.input().confirmed_digit() == Some((slot + 1) as u8)
+        });
+        Some((*page.get(slot)?, intent))
     }
 }
 
@@ -523,13 +534,22 @@ impl Panel {
             }
         }
         self.first = self.first.min(count.saturating_sub(columns));
-        if let Some(id) = self.digits.resolve(
+        if let Some((id, instant)) = self.digits.resolve(
             ui,
             s,
             self.first,
             columns,
             !in_search && !filtered && ui.window_focused(),
         ) {
+            if let Some(choice) = instant {
+                ui.clear_focus();
+                self.editing = false;
+                if let Err(error) = s.paste_card(choice) {
+                    s.message = Some(error.message())
+                }
+                ui.request_repaint();
+                return;
+            }
             if s.selected.entry() != Some(id) {
                 s.select(id);
                 status = s.matching().iter().position(|event| *event == id);
@@ -570,6 +590,11 @@ impl Panel {
                                 },
                                 CardInfo {
                                     slot: i - self.first,
+                                    direct: self
+                                        .digits
+                                        .choices
+                                        .get(i - self.first)
+                                        .is_some_and(Option::is_some),
                                     demo: s.demo,
                                     star,
                                     repeat,
@@ -578,6 +603,11 @@ impl Panel {
                                 },
                             )
                         });
+                        if !result.visible
+                            && let Some(stamp) = self.digits.choices.get_mut(i - self.first)
+                        {
+                            *stamp = None;
+                        }
                         if result.star {
                             starred = Some(id);
                         } else if result.hit {
@@ -2347,6 +2377,7 @@ fn code_excerpt(ui: &mut Ui<'_>, text: &str) {
 
 struct CardInfo {
     slot: usize,
+    direct: bool,
     demo: bool,
     star: Option<bool>,
     repeat: usize,
@@ -2354,6 +2385,7 @@ struct CardInfo {
     application: Option<Artwork>,
 }
 struct CardHit {
+    visible: bool,
     hit: bool,
     star: bool,
 }
@@ -2369,6 +2401,7 @@ fn card(
 ) -> CardHit {
     let CardInfo {
         slot,
+        direct,
         demo,
         star,
         repeat,
@@ -2632,15 +2665,18 @@ fn card(
                                         .bg(Color::hex(0xfcfdfc))
                                         .children(|ui| {
                                             let shortcut = digit(slot);
-                                            ui.text(format!("{shortcut} 选中"))
+                                            let label = if direct { "直贴" } else { "选中" };
+                                            ui.text(format!("{shortcut} {label}"))
                                                 .aria_label(format!(
                                                     "本屏第 {} 张{}",
                                                     slot + 1,
                                                     if on { "，已选中" } else { "" }
                                                 ))
-                                                .aria_description(format!(
-                                                    "{shortcut} 只选中，不复制或粘贴"
-                                                ))
+                                                .aria_description(if direct {
+                                                    format!("{shortcut} 松开后粘贴到原窗口")
+                                                } else {
+                                                    format!("{shortcut} 只选中，不复制或粘贴")
+                                                })
                                                 .text_size(13)
                                                 .text_color(if on { TEAL } else { MUTED })
                                                 .font_medium();
@@ -2652,7 +2688,15 @@ fn card(
     if response.hovered() {
         ui.set_cursor(CursorIcon::Pointer)
     }
+    let r = response.rect();
+    let (w, h) = ui.window_size();
     CardHit {
+        visible: r.w > 0.
+            && r.h > 0.
+            && r.x >= 0.
+            && r.y >= 0.
+            && r.right() <= w
+            && r.bottom() <= h,
         hit: response.clicked(),
         star: toggle,
     }

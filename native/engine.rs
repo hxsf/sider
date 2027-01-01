@@ -220,6 +220,7 @@ pub struct Ticket {
     pub generation: Option<u64>,
     pub lease: Lease,
     pub deadline: Instant,
+    chord: Option<Permit>,
 }
 impl Ticket {
     pub fn new(
@@ -242,6 +243,7 @@ impl Ticket {
             generation: Some(generation),
             lease,
             deadline: Instant::now() + OP_LIMIT,
+            chord: None,
         })
     }
     pub(crate) fn empty_copy(id: u64, lease: Lease) -> Result<Self, Fault> {
@@ -255,13 +257,41 @@ impl Ticket {
             intent: Intent::Copy,
             target: None,
             deadline: Instant::now() + OP_LIMIT,
+            chord: None,
         })
     }
     pub fn valid(&self) -> bool {
         self.lease.valid() && Instant::now() < self.deadline
     }
+    pub(crate) fn wait_for_digit(&mut self, probe: Permit) {
+        debug_assert!(self.intent == Intent::Paste && self.target.is_some());
+        // Initial key-down waits. A later press after release retires the
+        // grant permanently, including on the serial writer.
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let state = AtomicU8::new(0);
+        self.chord = Some(Arc::new(move || {
+            if probe() {
+                let _ = state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+                state.load(Ordering::Acquire) == 1
+            } else {
+                let _ = state.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire);
+                false
+            }
+        }));
+    }
+    pub(crate) fn numbered(&self) -> bool {
+        self.chord.is_some()
+    }
+    pub(crate) fn digit_released(&self) -> bool {
+        self.chord.as_ref().is_none_or(|check| check())
+    }
     pub fn permit(&self) -> Permit {
-        self.lease.permit(self.deadline)
+        let lease = self.lease.permit(self.deadline);
+        if let Some(check) = self.chord.clone() {
+            Arc::new(move || lease() && check() && lease())
+        } else {
+            lease
+        }
     }
 
     /// A waiting return to the original window may finish asynchronously. A
@@ -278,6 +308,11 @@ impl Ticket {
         if let Some(target) = &self.target {
             if !host.send_available() {
                 return Err(Fault::Denied);
+            }
+            // Observe represses even while an asynchronous focus request is
+            // still pending. A later key-up cannot restore a revoked chord.
+            if !self.digit_released() {
+                return Err(Fault::Expired);
             }
             if !host.focused(target) {
                 return if self.intent == Intent::Direct && !returning {

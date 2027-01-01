@@ -210,6 +210,8 @@ pub(super) struct View {
     pub(super) modifiers: ModifiersState,
     // Kept outside frame input so consuming the button cannot lose the release.
     pub(super) confirmation_keys: u8,
+    digit_keys: crate::input::PanelKeys,
+    occluded: bool,
     pub(super) panel_lost_focus: bool,
     /// Shown on the screen: after the first frame, and again after each frame that ends being
     /// hidden.
@@ -350,6 +352,8 @@ impl View {
             appearance,
             modifiers: ModifiersState::empty(),
             confirmation_keys: 0,
+            digit_keys: Default::default(),
+            occluded: false,
             panel_lost_focus: false,
             shown: false,
             hidden,
@@ -971,6 +975,8 @@ impl View {
     pub(super) fn hide(&mut self) {
         self.visible = false;
         self.confirmation_keys = 0;
+        self.digit_keys = Default::default();
+        self.occluded = false;
         self.panel_lost_focus = false;
         #[cfg(target_os = "macos")]
         self.presentation_retry.clear();
@@ -1036,6 +1042,7 @@ impl View {
 
     /// Makes a hidden window draw again, from scratch, to show with its next frame.
     pub(super) fn unhide(&mut self) {
+        self.occluded = false;
         if crate::isolation::enabled() {
             // If minimized *then* hidden, frame() would stop before show() can
             // restore the window. Recover its size while still hidden instead.
@@ -1067,6 +1074,7 @@ impl View {
 
     /// Follows a new size or scale of the window.
     fn resized(&mut self) {
+        self.ctx.invalidate_digit_target();
         #[cfg(target_os = "macos")]
         {
             self.panel_resized = true;
@@ -1450,6 +1458,40 @@ impl View {
             return;
         }
         let scale = self.input_scale();
+        if crate::isolation::enabled() {
+            match &event {
+                WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                    self.digit_keys.observe(&mut self.ctx.input, event, *is_synthetic, self.modifiers);
+                    if !self.shown || self.held || self.hidden || !self.visible || self.occluded
+                        || self.minimized || !self.ctx.window_focused || self.ctx.input.recorder.is_some()
+                    {
+                        self.ctx.input.reject_digit();
+                    }
+                }
+                WindowEvent::Focused(false) => {
+                    self.digit_keys = Default::default();
+                    self.ctx.invalidate_digit_target();
+                    if self.shown && self.visible {
+                        self.redraw();
+                    }
+                }
+                WindowEvent::Occluded(covered) => {
+                    self.occluded = *covered;
+                    self.ctx.invalidate_digit_target();
+                }
+                WindowEvent::ModifiersChanged(modifiers)
+                    if crate::input::PanelKeys::extra_modifiers(modifiers.state()) =>
+                {
+                    self.ctx.input.reject_digit();
+                }
+                WindowEvent::Moved(_) if self.ctx.input.digit_pending() => self.ctx.input.reject_digit(),
+                WindowEvent::MouseInput { .. } | WindowEvent::Touch(_) |
+                WindowEvent::MouseWheel { .. } | WindowEvent::PinchGesture { .. } |
+                WindowEvent::PanGesture { .. } | WindowEvent::RotationGesture { .. } |
+                WindowEvent::DoubleTapGesture { .. } | WindowEvent::TouchpadPressure { .. } => self.ctx.input.reject_digit(),
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::Resized(_) => self.resized(),
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -1798,6 +1840,8 @@ impl View {
                 // window already regained focus by the time AppKit is queried.
                 if !focused && crate::isolation::enabled() && self.visible && self.ctx.window_focused {
                     self.panel_lost_focus = true;
+                    self.ctx.invalidate_digit_target();
+                    self.ctx.input.card_key = true;
                     self.ctx.waker.wake();
                 }
                 // winit 0.30 on macOS may send `Focused(true)` before the queued creation-time

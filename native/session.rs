@@ -5,7 +5,9 @@ pub use capabilities::{Availability, Capabilities, Capability};
 mod actions;
 mod compose;
 mod details;
+mod digits;
 pub use compose::EDIT_LIMIT;
+pub use digits::CardPaste;
 mod library;
 mod live;
 mod mask;
@@ -1409,14 +1411,20 @@ impl<H: Host> Session<H> {
     }
 
     pub fn submit(&mut self, intent: Intent, view: ViewKey) -> Result<(), Fault> {
-        self.submit_selected(intent, view, false)
+        self.submit_selected(intent, view, false, None)
     }
     /// The dedicated empty-clipboard button is the only source of this intent.
     /// An old Copy or Paste action never becomes a different authorization.
     pub fn copy_to_empty(&mut self, view: ViewKey) -> Result<(), Fault> {
-        self.submit_selected(Intent::Copy, view, true)
+        self.submit_selected(Intent::Copy, view, true, None)
     }
-    fn submit_selected(&mut self, intent: Intent, view: ViewKey, empty: bool) -> Result<(), Fault> {
+    fn submit_selected(
+        &mut self,
+        intent: Intent,
+        view: ViewKey,
+        empty: bool,
+        digit: Option<Permit>,
+    ) -> Result<(), Fault> {
         if self.busy()
             || self.locked
             || !self.visible
@@ -1496,6 +1504,9 @@ impl<H: Host> Session<H> {
             None if empty && intent == Intent::Copy => Ticket::empty_copy(self.serial(), lease)?,
             _ => return Err(Fault::Unavailable),
         };
+        if let Some(release) = digit {
+            ticket.wait_for_digit(release);
+        }
         if let Some(deadline) = expiry {
             ticket.deadline = ticket.deadline.min(deadline);
         }
@@ -1712,7 +1723,12 @@ impl<H: Host> Session<H> {
         let Some(op) = self.operation.as_ref() else {
             return;
         };
+        // Poll the same chord while awaiting the platform receipt too.
+        // If it was pressed again, later release cannot revive the ticket.
         if matches!(op.step, Step::Write) {
+            if op.ticket.numbered() && op.ticket.lease.valid() {
+                let _ = op.ticket.digit_released();
+            }
             if !op.ticket.valid() {
                 self.message = Some("写入仍在等待 · 不会自动重试");
                 self.workers.pace(false)
@@ -1736,13 +1752,16 @@ impl<H: Host> Session<H> {
                 return;
             }
             if self.pending_panel_input {
+                if op.ticket.numbered() {
+                    self.cancel_panel_wait();
+                }
                 return;
             }
             let Some(host) = self.host.as_mut().filter(|h| h.send_available()) else {
                 self.resolve(Verified::Failed(Fault::Denied));
                 return;
             };
-            if !host.released() {
+            if !op.ticket.digit_released() || !host.released() {
                 return;
             }
             // Do not return focus for a choice whose destination has already

@@ -504,6 +504,19 @@ impl Host for Desktop {
             .binding_capture
             .set(active && self.state.suspended.get() == 0);
     }
+    fn can_check_digits(&self) -> bool {
+        self.state.suspended.get() == 0 && focus::input_available()
+    }
+    fn digit_release(&self, key: Key) -> Option<Permit> {
+        if !self.can_check_digits()
+            || key.modifiers() != Key::CTRL
+            || !('1'..='9').contains(&key.primary())
+        {
+            return None;
+        }
+        let digit = vk(key);
+        Some(std::sync::Arc::new(move || focus::binding_released(digit)))
+    }
     fn binding_released(&self, key: Key) -> bool {
         self.state.suspended.get() == 0 && focus::binding_released(vk(key))
     }
