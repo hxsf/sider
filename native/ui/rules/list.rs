@@ -1,5 +1,6 @@
 //! The published version and an unapplied draft can exist side by side.
 use super::*;
+use crate::ui::rule_editor::save;
 use cliploom::rules::{Op, Route};
 
 pub(super) fn index(
@@ -27,6 +28,17 @@ pub(super) fn index(
         })
         .collect();
     let full = book.entries.len() >= 64;
+    let new_save = |ui: &mut Ui<'_>| {
+        !flows
+            && s.is_saved()
+            && ui
+                .button("新建保存规则")
+                .small()
+                .outline()
+                .tooltip("在本机历史中分组或仅保留纯文本，不改写剪贴板")
+                .disabled(busy || full)
+                .clicked()
+    };
     let mut event = Event::Stay;
     ui.row()
         .w_fill()
@@ -101,6 +113,9 @@ pub(super) fn index(
                     },
                 );
             }
+            if w >= 740. && new_save(ui) {
+                event = save_editor();
+            }
             if ui
                 .button(if flows {
                     "新建工作流"
@@ -164,6 +179,9 @@ pub(super) fn index(
             if flows {
                 return;
             }
+            if w < 740. && new_save(ui) {
+                event = save_editor();
+            }
             if s.writeback_enabled() {
                 if ui
                     .button("关闭剪贴板回写")
@@ -210,7 +228,7 @@ pub(super) fn index(
         for (i,&index) in visible.iter().enumerate() {
             let record=&book.entries[index];
             let next = ui.key((book.revision, record.id), |ui| {
-                row(ui, record, i, book, w, busy, &visible)
+                row(ui, record, i, s, w, busy, &visible)
             });
             if !matches!(next, Event::Stay) {
                 event = next;
@@ -218,6 +236,26 @@ pub(super) fn index(
         }
     });
     event
+}
+
+fn save_editor() -> Event {
+    use cliploom::rules::conditions::{Conditions, Field, Test};
+    let spec = Spec {
+        name: "整理网页摘录".into(),
+        hook: Hook::Save,
+        conditions: Conditions {
+            tests: vec![Test {
+                field: Field::Kind,
+                value: "html".into(),
+                not: false,
+            }],
+            ..Default::default()
+        },
+        steps: vec![],
+        stop: false,
+        save: Default::default(),
+    };
+    Event::Open(Page::editor(None, spec))
 }
 
 fn description(ui: &mut Ui<'_>, r: &Record, spec: &Spec, paused: bool) {
@@ -247,8 +285,13 @@ fn description(ui: &mut Ui<'_>, r: &Record, spec: &Spec, paused: bool) {
         });
         let info = if let (Some(active), Some(current)) = (r.active, live) {
             if let Some(draft) = &r.draft {
+                let stage = if draft.hook == Hook::Save && draft.save.is_empty() {
+                    "草稿待补充分组或格式"
+                } else {
+                    "草稿待发布"
+                };
                 format!(
-                    "当前 v{active} · {}   /   草稿待发布 · {}",
+                    "当前 v{active} · {}   /   {stage} · {}",
                     current.hook.label(),
                     draft.name
                 )
@@ -258,12 +301,18 @@ fn description(ui: &mut Ui<'_>, r: &Record, spec: &Spec, paused: bool) {
         } else {
             details(spec)
         };
-        ui.text(&info)
+        let wrap = ui.window_size().0 < 720. && spec.hook == Hook::Save;
+        let summary = ui
+            .text(&info)
             .w_fill()
-            .truncate()
             .tooltip(info)
             .text_color(MUTED)
             .text_size(13);
+        if wrap {
+            summary.line_height(17).line_clamp(2);
+        } else {
+            summary.truncate();
+        }
     });
 }
 
@@ -271,6 +320,22 @@ fn details(spec: &Spec) -> String {
     let mut steps = spec.steps.iter().filter(|step| step.enabled);
     let hook = spec.hook.label();
     let count = spec.conditions.tests.len();
+    if spec.hook == Hook::Save {
+        let mut summary = hook.to_owned();
+        if spec.save.is_empty() {
+            summary.push_str(" · 待补充分组或格式");
+        }
+        if !spec.save.group.is_empty() {
+            summary.push_str(&format!(" · 分组「{}」", spec.save.group));
+        }
+        if spec.save.plain_text {
+            summary.push_str(" · 仅纯文本");
+        }
+        if spec.stop {
+            summary.push_str(" · 停止后续保存规则");
+        }
+        return summary;
+    }
     let Some(first) = steps.next() else {
         return format!("{hook} · {count} 个条件");
     };
@@ -316,11 +381,12 @@ fn row(
     ui: &mut Ui<'_>,
     r: &Record,
     i: usize,
-    book: &Book,
+    s: &State,
     w: f32,
     busy: bool,
     visible: &[usize],
 ) -> Event {
+    let book = s.rules();
     let Some(spec) = r.draft.as_ref().or_else(|| r.published()) else {
         return Event::Stay;
     };
@@ -430,7 +496,10 @@ fn row(
                         .aria_label(format!("{label} · {}", current.name))
                         .small()
                         .outline()
-                        .disabled(busy)
+                        .disabled(
+                            busy || !r.enabled
+                                && save::issue(current, s.is_saved(), true).is_some(),
+                        )
                         .clicked()
                     {
                         next = if !r.enabled {
@@ -442,13 +511,15 @@ fn row(
                         };
                     }
                 }
+                let issue = save::issue(spec, s.is_saved(), true);
                 if r.draft.is_some()
                     && ui
                         .button("联测发布")
                         .aria_label(format!("联测发布 · {name}"))
                         .small()
                         .primary()
-                        .disabled(busy)
+                        .tooltip(issue.unwrap_or("先用样本联测，再确认发布"))
+                        .disabled(busy || issue.is_some())
                         .clicked()
                 {
                     next = simulation(r, spec, Change::Publish(r.id));
@@ -528,7 +599,7 @@ pub(super) fn versions(ui: &mut Ui<'_>, s: &State, id: u64, busy: bool, w: f32) 
                             })
                             .outline()
                             .small()
-                            .disabled(busy)
+                            .disabled(busy || save::issue(spec, s.is_saved(), true).is_some())
                             .clicked()
                         {
                             event = simulation(r, spec, Change::Activate(Pin { id, revision }));

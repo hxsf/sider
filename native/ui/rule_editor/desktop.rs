@@ -85,6 +85,7 @@ impl Editor {
             (Hook::Paste, "增强粘贴前"),
             (Hook::Flow, "可复用工作流"),
             (Hook::Block, "禁止保存"),
+            (Hook::Save, "保存前整理"),
         ]
         .into_iter()
         .filter(|(h, _)| self.allows_hook(*h))
@@ -151,13 +152,18 @@ impl Editor {
         }
         line(ui);
         let copy = self.spec.hook == Hook::Copy;
+        let short = copy || self.spec.hook == Hook::Save && ui.window_size().1 < 590.;
         ui.scroll()
             .fill()
-            .gap(if copy { 2 } else { 8 })
-            .py(if copy { 2 } else { 12 })
+            .gap(if short { 2 } else { 8 })
+            .py(if short { 2 } else { 12 })
             .children(|ui| {
                 self.desktop_conditions(ui, s, ime, reveal);
                 line(ui);
+                if self.spec.hook == Hook::Save {
+                    self.save_options(ui, s, ime, true);
+                    return;
+                }
                 if self.spec.hook == Hook::Block {
                     ui.column()
                         .w_fill()
@@ -195,6 +201,10 @@ impl Editor {
         reveal: Option<Reveal>,
     ) {
         let paste = self.spec.hook == Hook::Paste;
+        if self.spec.hook == Hook::Save && self.spec.conditions.has_target() {
+            note(ui, "已保留粘贴规则的条件，不能将目标应用用作保存条件。");
+            return;
+        }
         let group = &mut self.spec.conditions;
         let choices = [
             Field::Source,
@@ -322,10 +332,13 @@ impl Editor {
                     None
                 };
                 let summary = condition_hint(group, self.spec.hook);
-                let help = prompt
-                    .or(focused)
-                    .or(summary.as_deref())
-                    .unwrap_or("条件始终根据原始内容判断。");
+                let help = prompt.or(focused).or(summary.as_deref()).unwrap_or(
+                    if self.spec.hook == Hook::Save {
+                        "条件按待存副本判断。"
+                    } else {
+                        "条件始终根据原始内容判断。"
+                    },
+                );
                 ui.text(help)
                     .text_size(13)
                     .text_color(if prompt.is_some() { WARN } else { MUTED });
@@ -468,6 +481,8 @@ impl Editor {
         }
         let disabled =
             ime || s.is_saving() || s.busy() || s.updating_rules() || s.updating_templates();
+        let block = save::issue(&self.spec, s.is_saved(), false);
+        let trial = save::issue(&self.spec, s.is_saved(), true);
         ui.row()
             .w_fill()
             .h(60)
@@ -475,7 +490,22 @@ impl Editor {
             .items_center()
             .children(|ui| {
                 self.example_button(ui, false, disabled);
-                if matches!(self.spec.hook, Hook::Copy | Hook::Paste) {
+                if self.spec.hook == Hook::Save {
+                    ui.text(save::STOP).font_medium().text_color(MUTED);
+                    ui.switch(&mut self.spec.stop, "")
+                        .aria_label(save::STOP)
+                        .min_h(32)
+                        .disabled(ime);
+                    if let Some(issue) = trial {
+                        ui.text(issue)
+                            .text_size(13)
+                            .line_height(17)
+                            .text_color(WARN)
+                            .w_fill();
+                    } else {
+                        hint(ui, "联测通过后才可发布");
+                    }
+                } else if matches!(self.spec.hook, Hook::Copy | Hook::Paste) {
                     ui.text("命中后停止其他普通规则")
                         .font_medium()
                         .text_color(MUTED);
@@ -495,7 +525,9 @@ impl Editor {
                         },
                     );
                 }
-                ui.spacer();
+                if trial.is_none() {
+                    ui.spacer();
+                }
                 if ui.button("取消").ghost().disabled(ime).clicked() {
                     next = Decision::Cancel;
                 }
@@ -503,7 +535,7 @@ impl Editor {
                     .button("保存草稿")
                     .w(131)
                     .outline()
-                    .disabled(disabled)
+                    .disabled(disabled || block.is_some())
                     .clicked()
                 {
                     next = Decision::Save;
@@ -514,12 +546,12 @@ impl Editor {
                     .button("模拟运行")
                     .w(178)
                     .primary()
-                    .disabled(disabled || pending)
-                    .tooltip(if pending {
+                    .disabled(disabled || pending || trial.is_some())
+                    .tooltip(trial.unwrap_or(if pending {
                         SOURCE_CHOICE
                     } else {
                         "先保存草稿，再用独立样本联测。不会直接启用。"
-                    })
+                    }))
                     .clicked()
                 {
                     next = Decision::Simulate;

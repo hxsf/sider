@@ -14,6 +14,7 @@ pub(super) mod apps;
 mod desktop;
 pub(super) mod inspect;
 pub(super) mod sample;
+pub(super) mod save;
 
 const SOURCE_CHOICE: &str = "来源待选择。请填写来源应用，或移除此条件以不限来源。";
 const PASTE_TARGET: &str = "目标条件仅适用于粘贴。请移除此条件，或切回粘贴规则。";
@@ -209,6 +210,12 @@ impl Editor {
         };
         let mut decision = desktop::Decision::Stay;
         if hook_changed {
+            self.inspecting = false;
+            self.example = None;
+            if before.hook == Hook::Save || self.spec.hook == Hook::Save {
+                // Stopping at a different stage requires a fresh choice.
+                self.spec.stop = false;
+            }
             self.ensure_guard();
             self.reset_fields(ui, None);
         } else if wide {
@@ -223,10 +230,14 @@ impl Editor {
                 .rounded(12)
                 .bg(WHITE)
                 .children(|ui| {
+                    if self.spec.hook == Hook::Save {
+                        self.save_options(ui, s, ime, false);
+                        line(ui);
+                    }
                     if self.spec.hook != Hook::Flow {
                         self.conditions(ui, s, ime, reveal);
                     }
-                    if self.spec.hook != Hook::Block {
+                    if !matches!(self.spec.hook, Hook::Block | Hook::Save) {
                         self.actions(ui, s, ime, reveal);
                     }
                 });
@@ -255,7 +266,13 @@ impl Editor {
                         .gap(gap)
                         .rounded(12)
                         .bg(WHITE)
-                        .children(|ui| self.actions(ui, s, ime, reveal));
+                        .children(|ui| {
+                            if self.spec.hook == Hook::Save {
+                                self.save_options(ui, s, ime, false);
+                            } else {
+                                self.actions(ui, s, ime, reveal);
+                            }
+                        });
                 }
             });
         }
@@ -286,7 +303,7 @@ impl Editor {
                 desktop::Decision::Cancel => EditEvent::Cancel,
                 desktop::Decision::Stay => EditEvent::Stay,
                 _ if changed || ime => EditEvent::Stay,
-                _ => match self.draft() {
+                _ => match self.draft(s, matches!(decision, desktop::Decision::Simulate)) {
                     Ok(spec) if matches!(decision, desktop::Decision::Simulate) => {
                         EditEvent::Simulate(self.id, spec)
                     }
@@ -310,7 +327,7 @@ impl Editor {
     }
 
     fn header(&mut self, ui: &mut Ui<'_>, w: f32, ime: bool) -> bool {
-        let hooks = [Hook::Copy, Hook::Paste, Hook::Flow, Hook::Block]
+        let hooks = [Hook::Copy, Hook::Paste, Hook::Flow, Hook::Block, Hook::Save]
             .into_iter()
             .filter(|&h| self.allows_hook(h))
             .map(|h| (h, h.label()))
@@ -399,6 +416,9 @@ impl Editor {
     // action sample or an explicit save needs a type-specific definition.
     fn definition(&self) -> Spec {
         let mut spec = self.spec.clone();
+        if spec.hook != Hook::Save {
+            spec.save = Default::default();
+        }
         if spec.hook != Hook::Copy {
             for step in &mut spec.steps {
                 step.route = Route::History;
@@ -413,12 +433,17 @@ impl Editor {
                 spec.steps.clear();
                 spec.stop = false;
             }
+            Hook::Save => spec.steps.clear(),
             _ => (),
         }
         spec
     }
 
     fn conditions(&mut self, ui: &mut Ui<'_>, s: &State, ime: bool, reveal: Option<Reveal>) {
+        if self.spec.hook == Hook::Save && self.spec.conditions.has_target() {
+            note(ui, save::TARGET);
+            return;
+        }
         let group = &mut self.spec.conditions;
         let count = group.tests.len();
         let modes = [MatchMode::All, MatchMode::Any].map(|m| (m, m.label()));
@@ -667,12 +692,14 @@ impl Editor {
         let mut save = false;
         let mut simulate = false;
         let mut cancel = false;
-        let choice = match self.spec.hook {
+        let block = save::issue(&self.spec, s.is_saved(), false);
+        let trial = save::issue(&self.spec, s.is_saved(), true);
+        let choice = block.or(match self.spec.hook {
             Hook::Flow => self.conversion_note(),
             Hook::Copy | Hook::Block if self.spec.conditions.has_target() => Some(PASTE_TARGET),
             _ if self.spec.conditions.tests.iter().any(pending_source) => Some(SOURCE_CHOICE),
-            _ => self.conversion_note(),
-        };
+            _ => trial.or_else(|| self.conversion_note()),
+        });
         let text = self.error.or(choice).unwrap_or(match self.spec.hook {
             Hook::Copy if w < 550. => "联测后发布。仅 Windows 可另开剪贴板回写。",
             Hook::Paste if w < 550. => "仅复制模式不套用粘贴规则。联测后发布。",
@@ -681,7 +708,7 @@ impl Editor {
             Hook::Copy => "草稿需联测发布。仅 Windows 保留本机历史时可另行开启剪贴板回写。",
             Hook::Paste => "仅复制模式不套用粘贴规则。保存草稿后需联测发布。",
             Hook::Flow => "流程只保留动作，调用时固定版本。保存草稿后需联测发布。",
-            Hook::Save => "只处理获准保存的副本，不改写系统剪贴板。",
+            Hook::Save => "只处理待存副本，不改系统剪贴板。联测后发布。",
             Hook::Block => "命中或无法判定时禁止保存。保存草稿后需联测发布。",
         });
         let warn = self.error.is_some() || choice.is_some();
@@ -713,7 +740,7 @@ impl Editor {
                     .button("保存草稿")
                     .small()
                     .outline()
-                    .disabled(ime || s.busy() || s.is_saving())
+                    .disabled(ime || block.is_some() || s.busy() || s.is_saving())
                     .clicked();
                 let pending = self.spec.hook != Hook::Flow
                     && self.spec.conditions.tests.iter().any(pending_source);
@@ -721,12 +748,14 @@ impl Editor {
                     .button("模拟运行")
                     .small()
                     .primary()
-                    .tooltip(if pending {
+                    .tooltip(trial.unwrap_or(if pending {
                         SOURCE_CHOICE
                     } else {
                         "先保存草稿，再用独立样本联测。不会直接启用。"
-                    })
-                    .disabled(ime || changed || pending || s.busy() || s.is_saving())
+                    }))
+                    .disabled(
+                        ime || changed || pending || trial.is_some() || s.busy() || s.is_saving(),
+                    )
                     .clicked();
             });
         if self.example.is_some() {
@@ -736,7 +765,7 @@ impl Editor {
             return EditEvent::Cancel;
         }
         if (save || simulate) && !changed {
-            match self.draft() {
+            match self.draft(s, simulate) {
                 Ok(spec) if simulate => return EditEvent::Simulate(self.id, spec),
                 Ok(spec) => return EditEvent::Save(self.id, spec),
                 Err(error) => {
@@ -748,8 +777,14 @@ impl Editor {
         EditEvent::Stay
     }
 
-    fn draft(&self) -> Result<Spec, &'static str> {
+    fn draft(&self, s: &State, trial: bool) -> Result<Spec, &'static str> {
         let mut spec = self.definition();
+        if let Some(issue) = save::issue(&spec, s.is_saved(), trial) {
+            return Err(issue);
+        }
+        if spec.hook == Hook::Save {
+            spec.save.group = spec.save.group.trim().to_owned();
+        }
         if spec.name.trim().is_empty()
             || spec.name.chars().count() > 40
             || spec.name.chars().any(char::is_control)

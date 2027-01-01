@@ -64,7 +64,7 @@ pub(in crate::ui) fn path(root: Option<Pin>, calls: &[Call], leaf: &Step) -> Str
 
 impl Editor {
     pub(super) fn inspect_button(&mut self, ui: &mut Ui<'_>, short: bool, ime: bool) {
-        if self.spec.hook == Hook::Block || self.spec.steps.is_empty() {
+        if matches!(self.spec.hook, Hook::Block | Hook::Save) || self.spec.steps.is_empty() {
             return;
         }
         let b = ui

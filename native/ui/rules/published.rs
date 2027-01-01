@@ -1,5 +1,6 @@
 //! U30 resolves the exact immutable version, never a working draft by name.
 use super::*;
+use crate::ui::rule_editor::save;
 use cliploom::rules::{
     Op, Route, Step,
     conditions::{Field, MatchMode, Test, kind_label},
@@ -59,6 +60,7 @@ pub(super) fn detail(
     let current = r.active == Some(pin.revision);
     let flow = spec.hook == Hook::Flow;
     let compact = w < 640.;
+    let cannot_test = save::issue(spec, s.is_saved(), true).is_some();
     let full = management::shows_rail(ui.window_size().0, ui.window_size().1);
     let (status, color, bg) = if !current {
         ("历史版", MUTED, WASH)
@@ -96,6 +98,8 @@ pub(super) fn detail(
             let title = ui
                 .text(if !compact {
                     spec.name.as_str()
+                } else if spec.hook == Hook::Save {
+                    "保存前整理 · 只读"
                 } else if flow {
                     "工作流详情"
                 } else {
@@ -148,7 +152,9 @@ pub(super) fn detail(
             .children(|ui| {
                 if compact {
                     ui.text(&spec.name).w_fill().font_semibold();
-                    hint(ui, format!("只读   /   {}", spec.hook.label()));
+                    if spec.hook != Hook::Save {
+                        hint(ui, format!("只读   /   {}", spec.hook.label()));
+                    }
                 }
                 if !current && let Some(active) = r.active {
                     ui.text(format!(
@@ -170,8 +176,12 @@ pub(super) fn detail(
                 } else {
                     conditions(ui, spec, compact, full);
                 }
-                for (i, step) in spec.steps.iter().enumerate() {
-                    operation(ui, s, i + 1, step, spec.hook, full);
+                if spec.hook == Hook::Save {
+                    save_policy(ui, spec, full);
+                } else {
+                    for (i, step) in spec.steps.iter().enumerate() {
+                        operation(ui, s, i + 1, step, spec.hook, full);
+                    }
                 }
                 if full {
                     ui.row().h(6);
@@ -212,7 +222,7 @@ pub(super) fn detail(
                 .gap(if compact { 5 } else { 12 })
                 .items_center()
                 .children(|ui| {
-                    if spec.stop {
+                    if spec.stop && spec.hook != Hook::Save {
                         let b = ui
                             .button(if compact {
                                 "停止示例"
@@ -231,7 +241,7 @@ pub(super) fn detail(
                             .button(if compact { "联测" } else { "联测当前版" })
                             .aria_label("联测当前版")
                             .outline()
-                            .disabled(busy);
+                            .disabled(busy || cannot_test);
                         if (if full { b.w(165) } else { b.small() }).clicked() {
                             next = Event::Open(Page::Simulate(Box::new(Lab::new(
                                 r,
@@ -254,7 +264,7 @@ pub(super) fn detail(
                             .button(if compact { short } else { label })
                             .aria_label(label)
                             .outline()
-                            .disabled(busy);
+                            .disabled(busy || cannot_test && (!current || !r.enabled));
                         if (if full { b.w(128) } else { b.small() }).clicked() {
                             next = if !current {
                                 Event::Open(Page::Simulate(Box::new(Lab::new(
@@ -489,6 +499,43 @@ fn operation(ui: &mut Ui<'_>, s: &State, i: usize, step: &Step, hook: Hook, full
         });
 }
 
+fn save_policy(ui: &mut Ui<'_>, spec: &Spec, full: bool) {
+    ui.column()
+        .w_fill()
+        .bg(WASH)
+        .rounded(10)
+        .border(1, STROKE)
+        .p(if full { 16 } else { 8 })
+        .gap(if full { 12 } else { 4 })
+        .children(|ui| {
+            for (label, value) in [
+                (
+                    "加入分组",
+                    if spec.save.group.is_empty() {
+                        "本规则不指定分组"
+                    } else {
+                        spec.save.group.as_str()
+                    },
+                ),
+                (
+                    "富文本",
+                    if spec.save.plain_text {
+                        "只保留纯文本"
+                    } else {
+                        "本规则不限制格式"
+                    },
+                ),
+            ] {
+                ui.row().w_fill().gap(10).items_start().children(|ui| {
+                    ui.text(label)
+                        .w(if full { 130 } else { 76 })
+                        .text_color(MUTED);
+                    ui.text(value).w_fill().font_semibold();
+                });
+            }
+        });
+}
+
 fn explanation(ui: &mut Ui<'_>, spec: &Spec) {
     let (title, note) = match spec.hook {
         Hook::Block => (
@@ -498,6 +545,14 @@ fn explanation(ui: &mut Ui<'_>, spec: &Spec) {
         Hook::Flow => (
             "按版本调用",
             "发布新版本不会改变旧引用。已停用的步骤仍保留在定义中。",
+        ),
+        Hook::Save => (
+            if spec.stop {
+                "命中后停止后续保存规则"
+            } else {
+                "命中后继续检查保存规则"
+            },
+            "按待存副本判断。不改系统剪贴板，不自动收藏。禁止保存仍生效。",
         ),
         _ if spec.stop => (
             "命中后停止其他普通规则",
