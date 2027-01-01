@@ -339,15 +339,21 @@ impl<H: Host> Session<H> {
             && self.screen == Screen::Preview
             && !self.busy()
             && self.actions.rich_allowed
-            && self
-                .preview()
-                .is_some_and(|p| p.ready() && !p.has_steps() && !p.frozen)
+            && self.preview().is_some_and(|p| {
+                p.ready()
+                    && !p.frozen
+                    && (!p.has_steps() || self.manual_output() == Some(ManualOutput::Rich))
+            })
     }
     pub fn rich_output(&self) -> bool {
         self.actions.rich && self.preview().is_some()
     }
     pub fn set_rich_output(&mut self, enabled: bool) {
-        if !self.can_keep_format() || self.actions.rich == enabled || self.editing_copy() {
+        if !self.can_keep_format()
+            || self.actions.rich == enabled
+            || self.editing_copy()
+            || self.preview().is_some_and(|p| p.has_steps())
+        {
             return;
         }
         self.release_target();

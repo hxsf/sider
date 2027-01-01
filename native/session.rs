@@ -3,6 +3,7 @@
 mod capabilities;
 pub use capabilities::{Availability, Capabilities, Capability};
 mod actions;
+pub use actions::ManualOutput;
 mod clock;
 mod compose;
 mod details;

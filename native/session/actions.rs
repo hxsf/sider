@@ -3,6 +3,15 @@
 use super::*;
 use crate::transform::{Action, Instruction, MAX_STEPS, Preview, Work};
 
+/// The first two choices use the approved original. Processing always
+/// starts there as well, and never carries its HTML into a changed result.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ManualOutput {
+    Rich,
+    Plain,
+    Processed,
+}
+
 #[derive(Default)]
 pub(super) struct Actions {
     pub(super) plan: Vec<Instruction>,
@@ -317,6 +326,95 @@ impl<H: Host> Session<H> {
         self.actions.plan.clear();
         self.rebuild_preview(false)
     }
+
+    pub fn manual_output(&self) -> Option<ManualOutput> {
+        self.checked_manual_output(self.selected.ready()?).ok()
+    }
+
+    fn checked_manual_output(&self, view: ViewKey) -> Result<ManualOutput, Fault> {
+        let p = self
+            .preview()
+            .filter(|p| p.view == view)
+            .ok_or(Fault::Expired)?;
+        if self.selected.ready() != Some(view) || self.workers.events.pending_panel_close() {
+            return Err(Fault::Expired);
+        }
+        if p.pending
+            || self.busy()
+            || self.trying_template()
+            || self.editing_copy()
+            || self.searching()
+            || self.storage_busy()
+        {
+            return Err(Fault::Busy);
+        }
+        let row = self.selected_row().ok_or(Fault::Expired)?;
+        // Bypassing an error or a pending job must not make it eligible.
+        if self.screen != Screen::Preview
+            || self.demo
+            || self.is_draft()
+            || self.mask_reset_required
+            || row.protected
+            || !self.actions.rich_allowed
+            || !row.has_html()
+            || self.actions.auto.is_some()
+            || p.automatic
+            || p.frozen
+            || p.steps.is_empty()
+            || p.steps.len() != self.actions.plan.len()
+            || !p.ready()
+            || p.missing.is_some()
+            || p.verified_steps.is_none()
+        {
+            return Err(Fault::Denied);
+        }
+        match self.recording {
+            Recording::On => {
+                self.monitored_lease()?;
+            }
+            Recording::Paused => (),
+            Recording::Off | Recording::Stopped => return Err(Fault::Denied),
+        }
+        if !p.bypass {
+            return Ok(ManualOutput::Processed);
+        }
+        // Only the exact original pair may be published with formatting.
+        let input = row.inline().ok_or(Fault::Expired)?;
+        if !p
+            .result
+            .as_ref()
+            .is_some_and(|data| Arc::ptr_eq(input, data))
+        {
+            return Err(Fault::Expired);
+        }
+        Ok(if self.actions.rich {
+            ManualOutput::Rich
+        } else {
+            ManualOutput::Plain
+        })
+    }
+
+    pub fn choose_manual_output(&mut self, view: ViewKey, mode: ManualOutput) -> Result<(), Fault> {
+        if self.checked_manual_output(view)? == mode {
+            return Ok(());
+        }
+        let skip = mode != ManualOutput::Processed;
+        self.rebuild_output(skip);
+        if self
+            .preview()
+            .is_none_or(|p| p.view == view || p.bypass != skip)
+        {
+            return Err(Fault::Expired);
+        }
+        if mode == ManualOutput::Rich {
+            // Rebuilding retired the presentation. Also drop the receiver:
+            // changing back cannot restore a focus grant.
+            self.forget();
+        }
+        self.actions.rich = mode == ManualOutput::Rich;
+        Ok(())
+    }
+
     pub fn set_bypass(&mut self, skip: bool) {
         if self.trying_template() {
             return;
@@ -327,6 +425,9 @@ impl<H: Host> Session<H> {
         {
             return;
         }
+        self.rebuild_output(skip);
+    }
+    fn rebuild_output(&mut self, skip: bool) {
         // Retain only the count of this particular, verified result. A new
         // plan, failed step or unresolved rule must never inherit this count.
         let count = self
