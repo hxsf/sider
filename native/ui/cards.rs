@@ -1011,7 +1011,7 @@ impl Panel {
                             .truncate()
                             .font_bold()
                             .text_size(16)
-                            .tooltip(display_name(app, 80));
+                            .tooltip(app_caption(app, 80));
                     });
                 if w >= 1210. {
                     ui.row().w(12);
@@ -1557,9 +1557,9 @@ impl Panel {
                             display_name(&application_label(app), 80)
                         )
                     } else if processed {
-                        format!("将处理结果粘贴到 {}", display_name(app, 80))
+                        format!("将处理结果粘贴到 {}", app_caption(app, 80))
                     } else {
-                        format!("以纯文本粘贴到 {}", display_name(app, 80))
+                        format!("以纯文本粘贴到 {}", app_caption(app, 80))
                     };
                     let paste = ui
                         .button(label)
@@ -1642,7 +1642,7 @@ impl Panel {
             .w_fill()
             .truncate();
             if let Some(name) = target.filter(|_| w >= 660.) {
-                hint(ui, format!("目标  {}", display_name(name, 22)));
+                hint(ui, format!("目标  {}", app_caption(name, 22)));
             } else if w > 540. && !s.demo {
                 hint(ui, "仅复制");
             }
@@ -1817,7 +1817,7 @@ impl Panel {
         let narrow = w < 540. || ui.window_size().1 < 340.;
         let name = s
             .target_name()
-            .map(|t| display_name(t, if narrow { 14 } else { 32 }));
+            .map(|t| app_caption(t, if narrow { 14 } else { 32 }));
         let panel = if narrow { 12 } else { 19 };
         ui.row()
             .w_fill()
@@ -2170,7 +2170,12 @@ pub(super) fn source(row: &Entry) -> String {
 }
 
 pub(super) fn application_label(original: &str) -> String {
-    display_name(cliploom::platform::application_name(original), 24)
+    app_caption(original, 24)
+}
+
+// OS identifiers still go to icon lookup and exact rule matching.
+pub(super) fn app_caption(original: &str, max: usize) -> String {
+    display_name(cliploom::platform::application_name(original), max)
 }
 
 // This label is measured in full-width glyphs. Short ASCII application
@@ -2718,6 +2723,10 @@ mod tests {
         assert_eq!(display_name("A\nB\u{202e}cd", 5), "ABcd");
         assert_eq!(display_name(" \n\r", 4), "未知");
         assert_eq!(display_name("甲乙丙", 2), "甲乙…");
+        assert_eq!(app_caption("diagnostic.exe", 14), "diagnostic");
+        assert_eq!(app_caption("com.apple.TextEdit", 14), "文本编辑");
+        assert_eq!(app_caption("  ", 14), "未知");
+        assert_eq!(display_name("work.log.txt", 24), "work.log.txt");
     }
     #[test]
     fn title_ink_is_readable_on_bright_dark_and_mid_tone_icon_colors() {

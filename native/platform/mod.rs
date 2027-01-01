@@ -65,6 +65,7 @@ pub enum Fault {
     Unsupported,
     TooLarge,
     Sensitive,
+    UnverifiedOriginal,
     MissingLinkTitle,
     MissingRequired,
     RuleStopped,

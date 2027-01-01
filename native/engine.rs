@@ -195,7 +195,7 @@ pub(crate) fn default_direct(
     } else if complete {
         Ok(None)
     } else {
-        Err(Fault::Unsupported)
+        Err(Fault::UnverifiedOriginal)
     }
 }
 
@@ -485,6 +485,7 @@ impl Fault {
             Self::ReadStalled => "读取超时 · 已暂停记录，请检查来源后继续",
             Self::ReadDenied => "系统拒绝读取 · 记录已暂停",
             Self::Unsupported => "当前格式或平台不支持此操作",
+            Self::UnverifiedOriginal => "未能核对所有原始格式 · 请回到原窗口手动粘贴",
             Self::TooLarge => "内容超出安全上限",
             Self::Sensitive => "已按隐私设置跳过",
             Self::MissingLinkTitle => "缺少链接标题，未粘贴 · 请重选或手动录入并填写标题",

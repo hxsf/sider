@@ -55,6 +55,7 @@ struct Fake {
     focus: Arc<AtomicU64>,
     released: Arc<AtomicBool>,
     missing_generation: Arc<AtomicBool>,
+    incomplete_formats: Arc<AtomicBool>,
     deny_send_once: Arc<AtomicBool>,
     held_digit: Arc<AtomicU64>,
     awaiting_return: Arc<AtomicBool>,
@@ -97,7 +98,7 @@ impl Clipboard for Fake {
             own: s.own,
             text: true,
             html: s.own && s.unexpected_html,
-            complete: true,
+            complete: !self.incomplete_formats.load(SeqCst),
         })
     }
 
@@ -1535,6 +1536,36 @@ fn losing_the_last_entry_during_one_use_consent_revokes_it_and_keeps_recovery_vi
         assert_eq!(r.app.confirm_direct_once(question), Err(Fault::Expired));
         assert_eq!(r.host.state().reads, 1);
         assert_eq!(r.host.state().restores, 0);
+        r.no_commit();
+    }
+}
+
+#[test]
+fn unverifiable_unchanged_text_explains_the_manual_fallback_without_rewriting() {
+    for paused in [false, true] {
+        let mut r = Rig::open("already trimmed");
+        r.host.incomplete_formats.store(true, SeqCst);
+        if paused {
+            r.app.set_recording(Recording::Paused);
+        }
+        r.app.dismiss();
+        if paused {
+            r.app
+                .native_event(NativeEvent::ConfirmDirect(r.host.invocation()));
+            let grant = r.app.direct_once_prompt().unwrap();
+            r.app.confirm_direct_once(grant).unwrap();
+        } else {
+            r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        }
+        r.settled();
+        assert_eq!(
+            r.app.last_receipt,
+            Some(Receipt::Rejected(Fault::UnverifiedOriginal))
+        );
+        r.app.show_pending_notice();
+        let notice = r.host.state().notices[0];
+        assert!(notice.detail().contains("手动粘贴") && notice.title().contains("未粘贴"));
+        assert_eq!(r.host.state().text, "already trimmed");
         r.no_commit();
     }
 }

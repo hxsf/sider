@@ -366,7 +366,7 @@ impl<H: Host> Session<H> {
                         if complete {
                             Ok(None)
                         } else {
-                            Err(Fault::Unsupported)
+                            Err(Fault::UnverifiedOriginal)
                         }
                     } else {
                         Ok(Some(output))

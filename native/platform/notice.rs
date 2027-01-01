@@ -20,6 +20,7 @@ impl Notice {
             Self::Partial => "写入不完整，未发送",
             Self::Unknown => "无法确认剪贴板内容，未发送",
             Self::Replaced => "剪贴板已更新，未发送",
+            Self::Rejected(Fault::UnverifiedOriginal) => "格式未能完整核对，未粘贴",
             Self::Rejected(Fault::MissingLinkTitle) => "缺少链接标题，未粘贴",
             Self::Rejected(Fault::MissingRequired) => "缺少必填项，未粘贴",
             Self::Rejected(Fault::RuleStopped) => "增强未完成，未粘贴",
@@ -35,6 +36,7 @@ impl Notice {
             Self::SendUnknown => "请先检查目标窗口。本次不会再发送。",
             Self::Partial | Self::Unknown => "请先检查剪贴板，再重新选择内容。",
             Self::Replaced => "请保留当前内容，回到面板刷新后重新选择。",
+            Self::Rejected(Fault::UnverifiedOriginal) => "请核对剪贴板内容，再在原窗口手动粘贴。",
             Self::Rejected(Fault::MissingLinkTitle) => {
                 "在目标窗口重新呼出面板，选择内容或手动录入，再填写标题。"
             }

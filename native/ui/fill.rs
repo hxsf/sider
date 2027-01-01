@@ -705,7 +705,7 @@ impl Fill {
                                         hint(ui, "目标");
                                         ui.text(s.target_name().map_or_else(
                                             || "仅复制".into(),
-                                            |name| cards::display_name(name, 32),
+                                            |name| cards::app_caption(name, 32),
                                         ))
                                         .font_medium()
                                         .w_fill()
@@ -871,7 +871,7 @@ impl Fill {
                             if review {
                                 "预览粘贴规则".to_owned()
                             } else {
-                                format!("粘贴至 {}", cards::display_name(target, limit))
+                                format!("粘贴至 {}", cards::app_caption(target, limit))
                             }
                         };
                         let label = name(if large || w >= 720. { 9 } else { 5 });

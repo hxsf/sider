@@ -56,7 +56,7 @@ impl Panel {
         };
         if let Some(target) = s.target_name() {
             context.push_str("    /    目标 ");
-            context.push_str(&cards::display_name(target, 24));
+            context.push_str(&cards::app_caption(target, 24));
         } else if !s.demo {
             context.push_str("    /    仅复制");
         }
