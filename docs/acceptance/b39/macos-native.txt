@@ -1,0 +1,2 @@
+PASS T03_HOTKEY os=macos other_registration=1 conflict=1 retained=1 rebound=1 released=1 sent=0
+T07_VERIFIED controls=1 replaced=1 writes=2 verified=2 dispatch_calls=1 replacement_calls=0 retries=0

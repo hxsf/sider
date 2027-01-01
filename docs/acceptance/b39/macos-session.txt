@@ -1,0 +1,18 @@
+mac-smoke FAILED
+mac-flow FAILED
+mac-placement PASS
+mac-rule-shelf PASS
+T01 prior lab directory preserved
+T01 created isolated profile PASS
+T01 baseline Preloaded PASS
+T10 long note offered
+T12 terminal URL offered
+T12 URL confirmed
+T12 URL confirmed
+T01 normal profile present
+T01 baseline While-Closed PASS
+T01 normal profile present
+T01 original directory restored PASS
+mac-smoke driver.rs:291:10 missing unselected card
+mac-flow driver.rs:291:10 missing unselected card
+seq=7 reset=0 markers=0 links=1 failures=0 active=1 key=0 focusA=1 focusB=0 | A paste=0 done=0 edits=0 raw=0 trim=0 url=0 clean=0 md=0 empty=1 | B paste=0 done=0 edits=0 raw=0 trim=0 url=0 clean=0 md=0 empty=1

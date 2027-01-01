@@ -1,0 +1,12 @@
+T35 seed events=250 elapsed_ms=428
+T35 seed events=500 elapsed_ms=850
+T35 seed events=750 elapsed_ms=1321
+T35 seed events=1000 elapsed_ms=1869
+T35 data text_bytes=54476800 stored_bytes=54764578 file_bytes=56832000 html=50 png=50
+T35 open open_us=116775 list_us=13 events=1000 retained_excerpt_bytes=486400 excerpt_limit_bytes=512000 inline=0 body_reads=0 html_reads=0 png_reads=0
+T35 detail detail_us=174 body_reads=1 html_reads=1 png_reads=0
+T35 tail search_us=94854 hits=1 slices=32 body_reads=950 html_reads=0 png_reads=0
+T35 source source_us=375 hits=1000 body_reads=0 html_reads=0 png_reads=0
+T35 thumbnail thumbnail_us=29 body_reads=0 html_reads=0 png_reads=1
+T35 delete delete_us=4741 stale_refused=2 reopen_us=101932 events=999 body_reads=0 html_reads=0 png_reads=0
+PASS T35 SQLCipher events=1000 unique=1000 deleted=1 after_delete_hits=0 elapsed_ms=2280

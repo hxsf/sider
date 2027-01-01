@@ -1,6 +1,6 @@
 # Cliploom M1 · 日用指南
 
-**B38 · 0.5.0-alpha.28 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b38/README.md)
+**B40 · 0.5.0-alpha.30 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b40/README.md)
 
 **升级前**　B29 起首次打开旧资料库就会迁移。B30 首次保存规则变更会写入新版规则格式。保存「保存前整理」草稿后，B32 及更早版本无法识别新规则。请继续使用当前版或更新版本。[历史升级](media.md#打开旧资料库) · [规则升级](rules.md#从旧版升级)
 
@@ -14,8 +14,8 @@
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B38.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B38.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B40.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B40.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -180,6 +180,8 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 
 ## 搜索、选择和分组
 
+**看命中原因**　「来源匹配」表示关键词命中了应用名或原始标识，「全文匹配」表示关键词命中完整正文，但没有出现在卡片使用的摘要里。紧凑双列会简写成「来源」「全文」。输入框有焦点时先按回车进入结果。全局快捷键占用某个数字组合时，其他卡片不会改号。
+
 **搜索没有完成时**，可点「重试搜索」，或在搜索框按回车。关键词和原列表范围都保留。要把刚复制的记录也放进来，请点刷新。确实没有匹配时，可缩短或清除关键词。
 
 卡片顶栏会显示来源应用图标，背景使用图标主色。未能取得图标时显示链接、文字或图片等内容类型图标。没有来源名时仍显示「未知」。[查看实拍与取色说明](icons.md)。
@@ -249,6 +251,8 @@ B28 会直接使用已有设置匹配之后的复制，**不需要为了升级�
 **Windows ARM64**　Tiny11 客机用 B18 新建本机历史，重开后核对遮盖并保留了两条记录和一条收藏。B16 的媒体恢复和 B17 沿用旧库的结果按各自构建记录，详见下方实测页。
 
 ## 本版范围
+
+[B40 卡片和双列复测](../acceptance/b40/README.md) · [B39 重开与不同来源检索](../acceptance/b39/README.md)
 
 [B38 连续搜索与代码卡片](../acceptance/b38/README.md)
 

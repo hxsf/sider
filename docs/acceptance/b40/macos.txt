@@ -1,0 +1,7 @@
+focused-ui PASS 39  ignored 7
+mac-smoke PASS
+mac-flow PASS
+dense PASS 1  ignored 0
+B40 checks finished
+M0_NATIVE frames=12 missed=0 controls=0/0 adapter=2/1 verified=1 insertions=1 other=0 dispatched=0
+M0_FLOW conflicts=2 kept=1 selection_cleared=1 reconfirmed=1 backfilled=0 resumed=1 adapter_reads=5 writes=1 sends=0

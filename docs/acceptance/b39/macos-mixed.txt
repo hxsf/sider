@@ -1,0 +1,48 @@
+T08_BEGIN mode=mixed round=1 os=macos arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T24_BEGIN attempts=20 seed=41 images=20 slow_ms=900 input=cpui_preedit_commit key=synthetic_escape effect=clear_search library=memory_favorite disk=independent_sync_data pulse_bytes=65536 times=us_from_read_start
+T24_ATTEMPT index=1
+T24_ROW index=1 mark=1483 marked=3080 image_ready=6720 star_ready=3514 commit=15275 found=17371 cancel=17392 cleared=18012 read_end=907237 disk0=1515-14859 disk1=15287-27430 disk2=27739-33682 overlap=1
+T24_ATTEMPT index=2
+T24_ROW index=2 mark=507 marked=885 image_ready=4803 star_ready=1630 commit=7281 found=8506 cancel=8525 cleared=9114 read_end=915046 disk0=535-6913 disk1=7310-13484 disk2=13731-19792 overlap=1
+T24_ATTEMPT index=3
+T24_ROW index=3 mark=603 marked=964 image_ready=5262 star_ready=1553 commit=9149 found=10515 cancel=10538 cleared=11387 read_end=905806 disk0=626-8628 disk1=9171-15265 disk2=15519-20970 overlap=1
+T24_ATTEMPT index=4
+T24_ROW index=4 mark=580 marked=1095 image_ready=5642 star_ready=1710 commit=7960 found=9224 cancel=9245 cleared=9952 read_end=905697 disk0=663-7520 disk1=7965-13182 disk2=13473-18442 overlap=1
+T24_ATTEMPT index=5
+T24_ROW index=5 mark=498 marked=880 image_ready=5940 star_ready=1646 commit=8142 found=9464 cancel=9488 cleared=10223 read_end=907684 disk0=523-7708 disk1=8155-13144 disk2=13613-19097 overlap=1
+T24_ATTEMPT index=6
+T24_ROW index=6 mark=1766 marked=3020 image_ready=11756 star_ready=4538 commit=12808 found=15293 cancel=15330 cleared=16631 read_end=907694 disk0=1899-12043 disk1=12837-19558 disk2=20140-26506 overlap=1
+T24_ATTEMPT index=7
+T24_ROW index=7 mark=1625 marked=2678 image_ready=11765 star_ready=4700 commit=22372 found=25752 cancel=25786 cleared=27318 read_end=905999 disk0=1729-21445 disk1=22409-35094 disk2=35529-43528 overlap=1
+T24_ATTEMPT index=8
+T24_ROW index=8 mark=1209 marked=2340 image_ready=8506 star_ready=3807 commit=10989 found=13294 cancel=13340 cleared=15828 read_end=908379 disk0=1278-10252 disk1=11012-18286 disk2=18955-25647 overlap=1
+T24_ATTEMPT index=9
+T24_ROW index=9 mark=1440 marked=2675 image_ready=9962 star_ready=4014 commit=11527 found=13846 cancel=13888 cleared=15087 read_end=911171 disk0=1625-10468 disk1=11587-18170 disk2=18582-24474 overlap=1
+T24_ATTEMPT index=10
+T24_ROW index=10 mark=2008 marked=3432 image_ready=11756 star_ready=5324 commit=15880 found=18666 cancel=18707 cleared=19949 read_end=908783 disk0=2261-14531 disk1=15934-23328 disk2=23992-30692 overlap=1
+T24_ATTEMPT index=11
+T24_ROW index=11 mark=1596 marked=3026 image_ready=11561 star_ready=4896 commit=11633 found=14050 cancel=14091 cleared=15374 read_end=905575 disk0=1860-11124 disk1=11800-18027 disk2=18458-25323 overlap=1
+T24_ATTEMPT index=12
+T24_ROW index=12 mark=285 marked=579 image_ready=3962 star_ready=883 commit=10432 found=11623 cancel=11646 cleared=12214 read_end=915132 disk0=314-10065 disk1=10443-18096 disk2=18312-24648 overlap=1
+T24_ATTEMPT index=13
+T24_ROW index=13 mark=4142 marked=5752 image_ready=12726 star_ready=7653 commit=15134 found=17496 cancel=17538 cleared=18745 read_end=901695 disk0=4288-14307 disk1=15160-22992 disk2=23440-30828 overlap=1
+T24_ATTEMPT index=14
+T24_ROW index=14 mark=1211 marked=2309 image_ready=8328 star_ready=3766 commit=9125 found=10831 cancel=10866 cleared=12428 read_end=907933 disk0=1286-8530 disk1=9143-15897 disk2=16306-21126 overlap=1
+T24_ATTEMPT index=15
+T24_ROW index=15 mark=1640 marked=3429 image_ready=12536 star_ready=5370 commit=15593 found=17876 cancel=17918 cleared=19239 read_end=909695 disk0=2005-14565 disk1=15630-23215 disk2=23731-30252 overlap=1
+T24_ATTEMPT index=16
+T24_ROW index=16 mark=4850 marked=7042 image_ready=14079 star_ready=9344 commit=15599 found=17783 cancel=17823 cleared=19172 read_end=906486 disk0=4961-14814 disk1=15623-22328 disk2=22796-28378 overlap=1
+T24_ATTEMPT index=17
+T24_ROW index=17 mark=1848 marked=3575 image_ready=12402 star_ready=6560 commit=13500 found=16738 cancel=16791 cleared=18253 read_end=909489 disk0=2082-12752 disk1=13568-20643 disk2=20983-27072 overlap=1
+T24_ATTEMPT index=18
+T24_ROW index=18 mark=1458 marked=3118 image_ready=11144 star_ready=4776 commit=14798 found=17093 cancel=17139 cleared=18690 read_end=905466 disk0=1592-14035 disk1=14835-22239 disk2=22931-29309 overlap=1
+T24_ATTEMPT index=19
+T24_ROW index=19 mark=1984 marked=3241 image_ready=11023 star_ready=5000 commit=14348 found=16942 cancel=16986 cleared=18648 read_end=910354 disk0=2230-13513 disk1=14377-22188 disk2=22703-29126 overlap=1
+T24_ATTEMPT index=20
+T24_ROW index=20 mark=1368 marked=3503 image_ready=14099 star_ready=5480 commit=15025 found=18217 cancel=18260 cleared=19554 read_end=906300 disk0=1783-14133 disk1=15090-22475 disk2=22976-29215 overlap=1
+T24_WINDOW native=1888x324 same_window=1
+T24_TIME phase=preedit n=20 median_us=1255 p95_us=2135 max_us=2192 target_us=100000 disk_overlap=20
+T24_TIME phase=search n=20 median_us=2300 p95_us=3238 max_us=3380 target_us=100000 disk_overlap=20
+T24_TIME phase=cancel n=20 median_us=1288 p95_us=1662 max_us=2488 target_us=100000 disk_overlap=20
+T24_DONE attempts=20 completed=20 overlap=20 sync_before_both_receipts=20 disk_syncs=60 frames=329 missed=0 within_target=1 board_writes=0 sends=0
+PASS desktop_load mode=mixed round=1 exit=1
