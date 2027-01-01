@@ -100,6 +100,7 @@ pub(super) fn navigation(ui: &mut Ui<'_>, s: &State, selected: Section) -> Optio
                         Recording::On => "准备中",
                         Recording::Paused => "记录已暂停",
                         Recording::Off => "记录已关闭",
+                        Recording::Stopped => "已全部停止",
                     };
                     ui.row()
                         .size(7, 7)
@@ -409,8 +410,11 @@ impl Panel {
                     .text_size(if l.compact { 17 } else { 19 });
                 ui.row().w_fill().h(38).drag_window();
                 let paused = s.recording == Recording::Paused;
-                if !l.compact || paused && (!detail || l.w >= 400.) {
-                    ui.text(if paused {
+                let stopped = s.recording == Recording::Stopped;
+                if !l.compact || (paused || stopped) && (!detail || l.w >= 400.) {
+                    ui.text(if stopped {
+                        "已全部停止"
+                    } else if paused {
                         "记录已暂停"
                     } else if s.is_saved() {
                         "此设备的记录"
@@ -899,7 +903,9 @@ impl Panel {
                         .text_size(if short { 18 } else { 23 })
                         .truncate();
                     // Keep the exact format and empty-board safeguards of the quick panel.
-                    if s.target_name().is_none() {
+                    if s.recording == Recording::Stopped {
+                        chip(ui, "仅管理", TEAL, PALE);
+                    } else if s.target_name().is_none() {
                         self.actions(ui, s, ready, l.w);
                     }
                 });
@@ -919,7 +925,8 @@ impl Panel {
                     chip(ui, label, MUTED, Color::hex(0xeaf0ed));
                     ui.spacer();
                     ui.key(("archive-entry", stamp, row.favorite), |ui| {
-                        if tool(ui, I::Eye, "预览记录", !ready) {
+                        if s.recording != Recording::Stopped && tool(ui, I::Eye, "预览记录", !ready)
+                        {
                             s.open_preview();
                             return;
                         }
@@ -1101,7 +1108,9 @@ fn metadata(
         .items_center()
         .children(|ui| {
             let note = s.message.or_else(|| s.library_note()).or_else(|| {
-                if row.picture_meta().is_some() {
+                if s.recording == Recording::Stopped {
+                    Some("已全部停止 · 只可浏览和管理历史")
+                } else if row.picture_meta().is_some() {
                     Some(pictures::copy_note(s))
                 } else if s.may_fill_empty() {
                     Some("仅在剪贴板仍为空时复制")

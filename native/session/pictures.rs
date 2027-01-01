@@ -279,7 +279,7 @@ impl<H: Host> Session<H> {
             && !self.quit
             && !self.storage_busy()
             && (self.anchor_ready() || self.may_fill_empty())
-            && self.recording != Recording::Off
+            && !matches!(self.recording, Recording::Off | Recording::Stopped)
             && self.picture_selected()
             && self.selected_row().is_some()
             && self.selected.ready().is_some_and(|key| {
@@ -299,7 +299,7 @@ impl<H: Host> Session<H> {
             || self.busy()
             || self.storage_busy()
             || self.is_saving()
-            || self.recording == Recording::Off
+            || matches!(self.recording, Recording::Off | Recording::Stopped)
             || self.policy.images == enable
             || (enable && (self.policy.mask.is_some() || self.mask_reset_required))
         {

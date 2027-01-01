@@ -40,6 +40,9 @@ pub enum Recording {
     Off,
     On,
     Paused,
+    /// Keep the library, but grant no clipboard access until a deliberate
+    /// transition to recording or paused manual use.
+    Stopped,
 }
 
 #[derive(PartialEq, Eq)]
@@ -819,9 +822,10 @@ impl<H: Host> Session<H> {
                 lease,
             }));
         if let Some(host) = self.host.as_mut() {
+            host.set_stopped(self.recording == Recording::Stopped);
             host.set_capture(match self.recording {
                 _ if self.locked => None,
-                Recording::Off => None,
+                Recording::Off | Recording::Stopped => None,
                 Recording::Paused => Some(false),
                 Recording::On => self.watch_lease.as_ref().map(|_| true),
             })
@@ -871,14 +875,34 @@ impl<H: Host> Session<H> {
         }
         self.direct_key = None;
     }
+    pub fn settling_stop(&self) -> bool {
+        self.recording == Recording::Stopped
+            && (self.is_saving() || self.busy() || self.rewrite_in_flight())
+    }
     pub fn set_recording(&mut self, state: Recording) {
         self.change_recording(state, true)
     }
     fn change_recording(&mut self, state: Recording, inspect: bool) {
-        if self.quit || self.locked || self.storage_busy() || state == self.recording {
+        if self.quit
+            || self.locked
+            || self.storage_busy() && state != Recording::Stopped
+            || state == self.recording
+        {
             return;
         }
-        if state == Recording::On && self.mask_reset_required {
+        let was_stopped = self.recording == Recording::Stopped;
+        if state == Recording::Stopped
+            && self.recording == Recording::Off
+            && !self.enabling_library()
+        {
+            return;
+        }
+        if self.settling_stop() {
+            return;
+        }
+        if self.mask_reset_required
+            && (state == Recording::On || was_stopped && state == Recording::Paused)
+        {
             // A lock discarded the mask literal. Never silently resume without
             // the user's protection, even from the tray or an old UI callback.
             self.reset_view();
@@ -920,13 +944,44 @@ impl<H: Host> Session<H> {
         if state == Recording::Off {
             self.policy.images = false;
             self.history.clear();
+        }
+        if matches!(state, Recording::Off | Recording::Stopped) {
+            self.automation.allow_writeback = false;
             self.send_enabled = false;
             if let Some(h) = self.host.as_mut() {
                 h.set_send_enabled(false)
             }
         }
-        self.persist_controls(state == Recording::Off);
+        if state == Recording::Stopped {
+            // Retire even a visible editor and any pending focus return. An
+            // already admitted platform write retains its detached receipt.
+            self.reset_view();
+            self.reset_filter();
+            self.needs_reset = true;
+            self.screen = if self.storage_busy() {
+                Screen::Start
+            } else {
+                Screen::Cards
+            };
+            self.persist_full_stop();
+        } else {
+            self.persist_controls(state == Recording::Off);
+        }
         self.resume_monitor();
+        if state == Recording::Stopped {
+            self.wake();
+            return;
+        }
+        if self.visible && was_stopped && state == Recording::Paused {
+            // No automatic read or anchor on this transition. An explicit
+            // refresh, a new invocation or a one-shot gesture is required.
+            self.reset_view();
+            self.screen = Screen::Cards;
+            self.freeze(false);
+            self.message = Some("已切到暂停记录 · 刷新后可手动复制");
+            self.wake();
+            return;
+        }
         if self.visible {
             if inspect && self.capture_issue != Some(Fault::ReadStalled) {
                 self.open(Invocation::default())
@@ -942,13 +997,13 @@ impl<H: Host> Session<H> {
     }
     pub fn toggle_pause(&mut self) {
         match self.recording {
-            Recording::Off => self.open(Invocation::default()),
+            Recording::Off | Recording::Stopped => self.open(Invocation::default()),
             Recording::Paused => self.set_recording(Recording::On),
             Recording::On => self.set_recording(Recording::Paused),
         }
     }
     pub fn set_send(&mut self, enabled: bool) {
-        if self.quit || self.locked {
+        if self.quit || self.locked || self.recording == Recording::Stopped {
             return;
         }
         self.invalidate();
@@ -1018,6 +1073,12 @@ impl<H: Host> Session<H> {
         self.visible = true;
         if self.storage_busy() {
             self.screen = Screen::Start;
+            self.forget();
+            self.wake();
+            return;
+        }
+        if self.recording == Recording::Stopped {
+            self.screen = Screen::Cards;
             self.forget();
             self.wake();
             return;
@@ -1146,12 +1207,16 @@ impl<H: Host> Session<H> {
         self.visible_serial = self.serial();
         self.empty_destination = false;
         self.deferred_destination = None;
-        self.anchor = self.host.as_ref().and_then(Host::current_generation);
+        self.anchor = if self.recording == Recording::Stopped {
+            None
+        } else {
+            self.host.as_ref().and_then(Host::current_generation)
+        };
         self.conflict = None;
         self.message = None;
         self.freeze(false);
         self.apply_filter();
-        if self.anchor.is_none() {
+        if self.anchor.is_none() && self.recording != Recording::Stopped {
             self.inspect();
         }
     }
@@ -1251,7 +1316,12 @@ impl<H: Host> Session<H> {
         self.select(self.matches[idx]);
     }
     pub fn show_conflict(&mut self) {
-        if self.busy() || self.demo || !self.visible || self.output_text().is_none() {
+        if self.recording == Recording::Stopped
+            || self.busy()
+            || self.demo
+            || !self.visible
+            || self.output_text().is_none()
+        {
             return;
         }
         let Some(old) = self.selected.ready() else {
@@ -1342,7 +1412,7 @@ impl<H: Host> Session<H> {
             return Err(Fault::Busy);
         }
         if self.demo
-            || self.recording == Recording::Off
+            || matches!(self.recording, Recording::Off | Recording::Stopped)
             || matches!(intent, Intent::Direct | Intent::Rewrite)
         {
             return Err(Fault::Denied);
@@ -1399,7 +1469,7 @@ impl<H: Host> Session<H> {
         let lease = match self.recording {
             Recording::On => self.monitored_lease()?,
             Recording::Paused => self.epoch().lease(),
-            Recording::Off => return Err(Fault::Denied),
+            Recording::Off | Recording::Stopped => return Err(Fault::Denied),
         };
         if intent.sends() && !self.target_available() {
             return Err(Fault::Denied);
@@ -1524,6 +1594,20 @@ impl<H: Host> Session<H> {
         )
         .then(|| op.ticket.permit());
         self.workers.pace(false);
+        if self.recording == Recording::Stopped && op.detached {
+            // An OS write may already have happened. There is nothing left
+            // to authorize: even a generation probe would reopen the board.
+            self.forget();
+            if self.visible && !self.locked && !self.quit {
+                self.message = Some(match verified {
+                    Verified::Written(_) => "之前的写入已完成，未发送粘贴按键",
+                    Verified::Failed(_) => "之前的写入已取消",
+                    _ => "之前的写入结果未核实，未发送粘贴按键",
+                });
+            }
+            self.wake();
+            return;
+        }
         let operation_id = op.ticket.id;
         let sending = op.ticket.intent.sends();
         let remember = op.ticket.permit();
@@ -1936,6 +2020,7 @@ impl<H: Host> Session<H> {
                     self.resume_monitor()
                 }
             }
+            NativeEvent::StopAll => self.set_recording(Recording::Stopped),
             NativeEvent::TogglePause if !self.locked => self.toggle_pause(),
             NativeEvent::Panel(inv)
                 if !self.locked
@@ -1959,7 +2044,9 @@ impl<H: Host> Session<H> {
                     self.raise = true
                 }
             }
-            NativeEvent::ConfirmDirect(inv) if !self.busy() && !self.visible => {
+            NativeEvent::ConfirmDirect(inv)
+                if !self.busy() && !self.visible && self.recording != Recording::Stopped =>
+            {
                 self.dismiss_notice();
                 if let Err(fault) = self.paused_hotkey(inv) {
                     self.forget();
@@ -1969,7 +2056,7 @@ impl<H: Host> Session<H> {
                     }
                 }
             }
-            NativeEvent::Direct(inv) if !self.busy() => {
+            NativeEvent::Direct(inv) if !self.busy() && self.recording != Recording::Stopped => {
                 self.dismiss_notice();
                 if let Err(e) = self.enhance(inv) {
                     if self.target.is_none() {

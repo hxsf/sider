@@ -83,7 +83,7 @@ fn raw_recording(r: Recording) -> i64 {
     match r {
         Recording::Off => 0,
         Recording::On => 1,
-        Recording::Paused => 2,
+        Recording::Paused | Recording::Stopped => 2,
     }
 }
 
@@ -231,6 +231,20 @@ impl Database {
             2 => Recording::Paused,
             _ => return Err(Error::Invalid),
         };
+        // The v1..3 profile has a three-value CHECK. A full stop looks
+        // paused to old readers. Its extra flag is encrypted and committed
+        // in the same transaction, never in the startup preference file.
+        if table(db, "full_stop")? {
+            let stopped: i64 =
+                db.query_row("SELECT stopped FROM full_stop WHERE singleton=1", [], |r| {
+                    r.get(0)
+                })?;
+            match (stopped, recording) {
+                (0, _) => (),
+                (1, Recording::Paused) => recording = Recording::Stopped,
+                _ => return Err(Error::Invalid),
+            }
+        }
         let interrupted =
             (recovering || dirty && !resume_after_lock) && recording != Recording::Off;
         if (interrupted || mask) && recording == Recording::On {
@@ -336,6 +350,11 @@ fn table(db: &Connection, name: &str) -> Result<bool, Error> {
 }
 fn settings_update(tx: &Transaction<'_>, state: &State, dirty: bool) -> Result<(), Error> {
     let s = &state.settings;
+    let stopped = s.recording == Recording::Stopped;
+    if stopped || table(tx, "full_stop")? {
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS full_stop(singleton INTEGER PRIMARY KEY CHECK (singleton=1),stopped INTEGER NOT NULL CHECK (stopped IN (0,1)))")?;
+        tx.execute("INSERT INTO full_stop VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET stopped=excluded.stopped", [stopped])?;
+    }
     if s.images || table(tx, "image_capture")? {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS image_capture(id INTEGER PRIMARY KEY CHECK (id=1),enabled INTEGER NOT NULL CHECK (enabled IN (0,1)))")?;
         tx.execute("INSERT INTO image_capture VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled",[s.images])?;

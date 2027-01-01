@@ -57,7 +57,7 @@ impl<H: Host> Session<H> {
             || self.demo
             || self.storage_busy()
             || !matches!(self.screen, Screen::Cards | Screen::Preview)
-            || self.recording == Recording::Off
+            || matches!(self.recording, Recording::Off | Recording::Stopped)
             || self.mask_reset_required
         {
             return Err(Fault::Denied);

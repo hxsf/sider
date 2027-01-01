@@ -42,6 +42,7 @@ struct State {
     // System Accessibility consent may outlive an app session. It does not
     // by itself authorise target inspection for this session.
     send_enabled: Cell<bool>,
+    stopped: Cell<bool>,
     binding_capture: Cell<bool>,
     ask_before_direct: Cell<bool>,
     feedback_expired: Cell<bool>,
@@ -86,6 +87,12 @@ impl State {
         }
         if self.binding_capture.get() {
             (self.sink)(NativeEvent::Recorded(key));
+            return;
+        }
+        if self.stopped.get() {
+            if binding == Binding::Panel {
+                (self.sink)(NativeEvent::Panel(Invocation::default()));
+            }
             return;
         }
         let enabled = self.send_enabled.get();
@@ -163,6 +170,7 @@ impl Host for Desktop {
             serial: Cell::new(0),
             suspended: Cell::new(0),
             send_enabled: Cell::new(false),
+            stopped: Cell::new(false),
             binding_capture: Cell::new(false),
             ask_before_direct: Cell::new(false),
             feedback_expired: Cell::new(false),
@@ -215,7 +223,10 @@ impl Host for Desktop {
     }
     fn set_capture(&mut self, active: Option<bool>) {
         self.state.ask_before_direct.set(active == Some(false));
-        self.menu.capture(active)
+        self.menu.capture(active, self.state.stopped.get())
+    }
+    fn set_stopped(&mut self, stopped: bool) {
+        self.state.stopped.set(stopped)
     }
     fn copy_feedback(&mut self) {
         if self.state.suspended.get() == 0 && self.menu.available() {
@@ -314,7 +325,7 @@ impl Host for Desktop {
         )
     }
     fn current_generation(&self) -> Option<u64> {
-        if self.state.suspended.get() != 0 {
+        if self.state.suspended.get() != 0 || self.state.stopped.get() {
             return None;
         }
         board::generation()

@@ -101,22 +101,25 @@ fn control(ev: &NativeEvent) -> bool {
             | NativeEvent::Unlock
             | NativeEvent::Quit
             | NativeEvent::TogglePause
+            | NativeEvent::StopAll
             | NativeEvent::Hide
     )
 }
 impl NativeInbox {
     fn push(&self, ev: NativeEvent, epoch: &Epoch) -> bool {
         let mut q = self.0.lock().unwrap();
-        if matches!(q.front(), Some(NativeEvent::Quit)) {
+        if q.iter().any(|e| matches!(e, NativeEvent::Quit)) {
             return false;
         }
         match ev {
             NativeEvent::Quit | NativeEvent::Lock => {
                 epoch.revoke();
-                q.retain(|e| matches!(e, NativeEvent::TogglePause));
-                if matches!(ev, NativeEvent::Quit) {
-                    q.clear()
-                }
+                // A requested full stop must reach the storage queue before
+                // locking or finishing the library, even within the same pump.
+                q.retain(|e| {
+                    matches!(e, NativeEvent::StopAll)
+                        || matches!(ev, NativeEvent::Lock) && matches!(e, NativeEvent::TogglePause)
+                });
             }
             NativeEvent::Unlock => {
                 if q.iter().any(|e| matches!(e, NativeEvent::Unlock)) {
@@ -124,8 +127,17 @@ impl NativeInbox {
                 }
                 q.retain(control);
             }
+            NativeEvent::StopAll => {
+                if q.iter().any(|e| matches!(e, NativeEvent::StopAll)) {
+                    return false;
+                }
+                epoch.revoke();
+                q.retain(|e| control(e) && !matches!(e, NativeEvent::TogglePause));
+            }
             NativeEvent::TogglePause => {
-                if q.iter().any(|e| matches!(e, NativeEvent::TogglePause)) {
+                if q.iter()
+                    .any(|e| matches!(e, NativeEvent::TogglePause | NativeEvent::StopAll))
+                {
                     return false;
                 }
                 epoch.revoke();

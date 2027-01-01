@@ -279,6 +279,12 @@ impl State {
                 (self.sink)(NativeEvent::Recorded(hotkey.chord));
                 return;
             }
+            if self.tray.stopped() {
+                if binding == Binding::Panel {
+                    (self.sink)(NativeEvent::Panel(Invocation::default()));
+                }
+                return;
+            }
             let confirm = binding == Binding::Direct && self.ask_before_direct.get();
             let generation = clipboard::sequence();
             let target = if !self.send_enabled.get() || self.hook.get().is_null() {
@@ -353,7 +359,7 @@ unsafe extern "system" fn window_proc(
                 s.dismiss_notice();
             }
             WM_CLIPBOARDUPDATE => {
-                if s.suspended.get() == 0 {
+                if s.suspended.get() == 0 && !s.tray.stopped() {
                     (s.sink)(NativeEvent::Changed);
                 }
             }
@@ -376,7 +382,15 @@ unsafe extern "system" fn window_proc(
                 if s.suspended.get() == 0
                     && let Some(event) = s.tray.action(hwnd, lparam)
                 {
-                    (s.sink)(event);
+                    if matches!(event, NativeEvent::StopAll) {
+                        (s.sink)(event);
+                        s.send_enabled.set(false);
+                        s.focus.clear();
+                        s.tray.set_stopped(hwnd, true);
+                        s.dismiss_notice();
+                    } else {
+                        (s.sink)(event);
+                    }
                 }
             }
             id if id != 0 && id == s.taskbar_created => {
@@ -513,6 +527,9 @@ impl Host for Desktop {
         reliable_tray_entry(self.state.taskbar_created, self.state.tray.available())
     }
 
+    fn set_stopped(&mut self, stopped: bool) {
+        self.state.tray.set_stopped(self.state.hwnd, stopped);
+    }
     fn set_capture(&mut self, active: Option<bool>) {
         self.state.ask_before_direct.set(active == Some(false));
         self.state.tray.capture(self.state.hwnd, active);
@@ -531,7 +548,7 @@ impl Host for Desktop {
     }
 
     fn current_generation(&self) -> Option<u64> {
-        if self.state.suspended.get() == 0 {
+        if self.state.suspended.get() == 0 && !self.state.tray.stopped() {
             clipboard::sequence()
         } else {
             None

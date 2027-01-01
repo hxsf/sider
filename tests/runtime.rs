@@ -523,3 +523,32 @@ fn controls_preempt_an_invocation_storm_and_keep_lock_before_unlock() {
     assert!(matches!(events.native.try_recv(), Ok(NativeEvent::Quit)));
     assert!(events.native.try_recv().is_err());
 }
+
+#[test]
+fn full_stop_survives_lock_or_quit_and_displaces_queued_resume_and_enhancement() {
+    for quit in [false, true] {
+        let events = Events::new(cpui::Waker::new(|| {}));
+        let sink = events.signals.native;
+        sink(NativeEvent::TogglePause);
+        let pending = events.signals.epoch.lease();
+        sink(NativeEvent::StopAll);
+        assert!(!pending.valid());
+        sink(NativeEvent::TogglePause);
+        sink(NativeEvent::StopAll);
+        sink(NativeEvent::Direct(Default::default()));
+        sink(NativeEvent::Lock);
+        sink(NativeEvent::Unlock);
+        if quit {
+            sink(NativeEvent::Quit);
+        }
+        sink(NativeEvent::Show);
+        assert!(matches!(events.native.try_recv(), Ok(NativeEvent::StopAll)));
+        if quit {
+            assert!(matches!(events.native.try_recv(), Ok(NativeEvent::Quit)));
+        } else {
+            assert!(matches!(events.native.try_recv(), Ok(NativeEvent::Lock)));
+            assert!(matches!(events.native.try_recv(), Ok(NativeEvent::Unlock)));
+        }
+        assert!(events.native.try_recv().is_err());
+    }
+}

@@ -63,7 +63,13 @@ impl<H: Host> Session<H> {
             explanation,
         };
         let desktop = (Unknown, "当前桌面不可用，可使用隔离示例");
-        let disabled = (Disabled, "先在快捷键设置中单独开启发送");
+        let stopped = self.recording == Recording::Stopped;
+        let closed = (Disabled, "已全部停止 · 只可管理保留的历史");
+        let disabled = if stopped {
+            closed
+        } else {
+            (Disabled, "先在快捷键设置中单独开启发送")
+        };
         let unsupported = (Unsupported, "此平台保留手动复制");
         let check = if platform.input_restricted {
             "当前输入环境暂不可用，请回到普通文本窗口后重试"
@@ -76,6 +82,8 @@ impl<H: Host> Session<H> {
             desktop
         } else if self.storage_busy() {
             (Limited, "本机记录暂不可用，请先核对本机历史")
+        } else if stopped {
+            closed
         } else if self.mask_reset_required() {
             (NeedsConsent, "请先核对遮盖设置")
         } else if self.recording == Recording::Off {
@@ -91,6 +99,8 @@ impl<H: Host> Session<H> {
         };
         let read = if !live {
             desktop
+        } else if stopped {
+            closed
         } else if self.capture_issue == Some(Fault::ReadDenied)
             || platform.read == ReadAccess::Denied
         {
@@ -116,6 +126,8 @@ impl<H: Host> Session<H> {
         };
         let write = if !live {
             desktop
+        } else if stopped {
+            closed
         } else if !platform.writer {
             (Limited, "当前会话不可写，请回到原桌面")
         } else if self.storage_busy() || self.recording == Recording::Off {

@@ -458,3 +458,4 @@ fn incomplete_profile_is_identified_and_preserved_instead_of_reporting_disk_pres
 
 mod lazy;
 mod migration;
+mod stopped;

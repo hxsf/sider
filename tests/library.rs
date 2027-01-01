@@ -533,6 +533,8 @@ mod mask;
 mod once;
 #[path = "library/shortcuts.rs"]
 mod shortcuts;
+#[path = "library/stopped.rs"]
+mod stopped;
 
 #[test]
 fn a_missing_version_is_not_an_authorization_to_use_an_empty_destination() {

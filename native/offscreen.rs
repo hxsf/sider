@@ -873,6 +873,7 @@ mod review;
 mod rule_editor;
 mod search;
 mod sources;
+mod stopped;
 mod templates;
 
 mod rules;

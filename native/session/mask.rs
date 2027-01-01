@@ -18,7 +18,7 @@ impl<H: Host> Session<H> {
     // source eligibility retain the existing separate clear-history flow.
     pub fn preserves_masked_history(&self, next: &Policy) -> bool {
         self.is_saved()
-            && self.recording == Recording::Paused
+            && matches!(self.recording, Recording::Paused | Recording::Stopped)
             && (self.mask_reset_required || self.policy.mask.is_some())
             && next.strict == self.policy.strict
             && next.excluded == self.policy.excluded
@@ -100,7 +100,11 @@ impl<H: Host> Session<H> {
         }
         self.resume_monitor();
         self.open(Invocation::default());
-        self.message = Some("已保留历史和收藏 · 点「继续记录」后才开始记录");
+        self.message = Some(if self.recording == Recording::Stopped {
+            "已保留历史和收藏 · 仍为全部停止"
+        } else {
+            "已保留历史和收藏 · 点「继续记录」后才开始记录"
+        });
         self.wake();
     }
 }

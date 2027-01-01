@@ -136,6 +136,8 @@ pub(crate) enum Edit {
     Delete(u64),
     ClearUnstarred,
     Configure(Settings, bool),
+    // May follow an open whose settings have not reached the UI yet.
+    StopAll,
     Shortcut(Option<Key>),
     Prune,
 }
@@ -252,6 +254,10 @@ impl Edit {
             Self::ClearUnstarred => h.clear_unstarred(),
             Self::Shortcut(key) => {
                 state.settings.panel_key = key;
+                return Ok(Effect::Control);
+            }
+            Self::StopAll => {
+                state.settings.recording = Recording::Stopped;
                 return Ok(Effect::Control);
             }
             Self::Configure(settings, clear) => {
@@ -407,7 +413,7 @@ impl Library {
         };
         let control = matches!(
             command,
-            Command::Edit(Edit::Configure(..)) | Command::Lock | Command::Unlock
+            Command::Edit(Edit::Configure(..) | Edit::StopAll) | Command::Lock | Command::Unlock
         );
         if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
         {

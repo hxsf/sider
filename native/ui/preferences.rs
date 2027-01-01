@@ -326,10 +326,16 @@ impl Panel {
                     .unwrap_or(match self.prefs.tab {
                         0 if s.is_saved() => "保留面板快捷键。发送按键需每次单独开启。",
                         0 => "记住面板快捷键，直接增强仅本次有效。",
+                        1 if keep && s.recording == Recording::Stopped => {
+                            "核对通过后保留历史，仍为全部停止。"
+                        }
                         1 if keep => "核对通过后保留已遮盖的记录和收藏。记录仍会暂停。",
                         1 if s.is_saved() => "更改保护设置会清空本机历史，包括收藏。",
                         1 => "应用保护设置会清空现有历史，从下一次复制生效。",
                         2 => "本页每 2 秒刷新。实际操作前还会再次检查。",
+                        4 if s.recording == Recording::Stopped => {
+                            "已全部停止。点完成查看恢复选项。"
+                        }
                         4 if s.is_saving() => "正在保存到本机…",
                         4 if s.is_saved() => "本机历史只保留在这台设备上。",
                         4 => "本次记录不会自动移入本机历史。",
@@ -347,6 +353,25 @@ impl Panel {
                     } else {
                         MUTED
                     });
+                if self.prefs.tab == 4
+                    && !s.library_blocked()
+                    && matches!(s.recording, Recording::On | Recording::Paused)
+                    && ui
+                        .button(if narrow {
+                            "全部停止"
+                        } else {
+                            "全部停止并保留历史"
+                        })
+                        .aria_label("全部停止并保留历史")
+                        .tooltip("立即停止采集、回写、单次读取和增强，保留现有历史")
+                        .outline()
+                        .small()
+                        .disabled(ime)
+                        .clicked()
+                {
+                    s.set_recording(Recording::Stopped);
+                    return;
+                }
                 if self.prefs.tab == 1 {
                     let can = policy
                         .as_ref()
@@ -411,7 +436,9 @@ impl Panel {
             }
             return;
         }
-        if cfg!(any(windows, target_os = "macos")) && s.recording != Recording::Off {
+        if cfg!(any(windows, target_os = "macos"))
+            && matches!(s.recording, Recording::On | Recording::Paused)
+        {
             let mut pictures = s.images_enabled();
             let blocked = s.mask_reset_required() || s.policy.mask.is_some();
             ui.row().w_fill().items_center().gap(10).children(|ui| {
@@ -455,7 +482,7 @@ impl Panel {
         .w_fill();
         line(ui);
         ui.row().w_fill().gap(8).children(|ui| {
-            if !saved && s.library_available() {
+            if !saved && s.library_available() && s.recording != Recording::Stopped {
                 if ui
                     .button("在本机保留历史")
                     .small()
@@ -499,6 +526,10 @@ impl Panel {
         .text_color(MUTED)
         .line_height(19)
         .w_fill();
+        if matches!(s.recording, Recording::On | Recording::Paused) {
+            ui.text("暂停记录仍可手动使用历史。全部停止还会取消待处理的任务、关闭单次读取与增强，保留历史和设置。")
+                .text_size(13).text_color(MUTED).line_height(19).w_fill();
+        }
     }
 
     fn bindings(&mut self, ui: &mut Ui<'_>, s: &mut State) {

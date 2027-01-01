@@ -113,6 +113,7 @@ impl<H: Host> Session<H> {
             || self.busy()
             || self.locked
             || self.quit
+            || !self.demo && self.recording == Recording::Stopped
             || !matches!(self.screen, Screen::Cards | Screen::Demo)
             || self.selected.ready().is_none()
             || self.selected_row().is_none()

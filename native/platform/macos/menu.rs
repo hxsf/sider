@@ -114,9 +114,22 @@ define_class!(
                 2 => NativeEvent::TogglePause,
                 3 => NativeEvent::Quit,
                 4 => NativeEvent::Hide,
+                5 => NativeEvent::StopAll,
                 _ => return,
             };
             with_state(|s| {
+                if matches!(action, NativeEvent::StopAll) {
+                    s.stopped.set(true);
+                    (s.sink)(action);
+                    s.send_enabled.set(false);
+                    s.notice.dismiss();
+                    s.forget();
+                    return;
+                }
+                if s.stopped.get() && matches!(action, NativeEvent::TogglePause) {
+                    (s.sink)(NativeEvent::Show);
+                    return;
+                }
                 if matches!(action, NativeEvent::Quit) {
                     // A menu can still be tracking before winit next pumps.
                     // Do not let this interval retain or inspect a target.
@@ -173,6 +186,7 @@ pub(super) struct Menu {
     actions: Retained<Actions>,
     item: Retained<NSStatusItem>,
     pause: Retained<NSMenuItem>,
+    stop: Retained<NSMenuItem>,
     inherited: Option<Retained<NSMenu>>,
     services: Option<Retained<NSMenu>>,
     visibility: Retained<VisibilityObserver>,
@@ -206,6 +220,8 @@ impl Menu {
         let no_key = ns_string!("");
         make(&menu, 1, ns_string!("显示 / 收起"), no_key);
         let pause = make(&menu, 2, ns_string!("开启记录…"), no_key);
+        let stop = make(&menu, 5, ns_string!("全部停止并保留历史"), no_key);
+        stop.setEnabled(false);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         make(&menu, 3, ns_string!("退出 Cliploom"), no_key);
         item.setMenu(Some(&menu));
@@ -291,6 +307,7 @@ impl Menu {
             actions,
             item,
             pause,
+            stop,
             inherited,
             services,
             visibility,
@@ -311,11 +328,13 @@ impl Menu {
                 .and_then(|menu| menu.itemWithTag(1))
                 .is_some_and(|entry| entry.isEnabled() && !entry.isHidden())
     }
-    pub(super) fn capture(&self, active: Option<bool>) {
+    pub(super) fn capture(&self, active: Option<bool>, stopped: bool) {
+        self.stop.setEnabled(active.is_some() && !stopped);
         if active.is_none() {
             self.restore_title();
         }
         self.pause.setTitle(match active {
+            _ if stopped => ns_string!("已全部停止 · 查看选项…"),
             None => ns_string!("开启记录…"),
             Some(true) => ns_string!("暂停记录"),
             Some(false) => ns_string!("继续记录"),

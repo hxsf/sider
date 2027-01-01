@@ -93,6 +93,7 @@ fn glyph(active: Option<bool>, mark: Mark) -> HICON {
 pub(super) struct Tray {
     present: Cell<bool>,
     active: Cell<Option<bool>>,
+    stopped: Cell<bool>,
     v4: Cell<bool>,
     timer: Cell<Option<usize>>,
     serial: Cell<usize>,
@@ -124,6 +125,17 @@ impl Tray {
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &descriptor(window));
             }
+        }
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    pub(super) fn set_stopped(&self, window: HWND, stopped: bool) {
+        if self.stopped.replace(stopped) != stopped {
+            self.cancel_timer(window);
+            self.refresh(window);
         }
     }
 
@@ -181,7 +193,11 @@ impl Tray {
 
     fn set_icon(&self, window: HWND, notice: Option<Notice>) -> bool {
         let active = self.active.get();
-        let (mark, tip) = appearance(active, notice);
+        let (mark, tip) = if self.stopped() {
+            (Mark::Clipboard, "Cliploom · 已全部停止".into())
+        } else {
+            appearance(active, notice)
+        };
         let icon = glyph(active, mark);
         if icon.is_null() {
             return false;
@@ -239,11 +255,15 @@ impl Tray {
             }
             AppendMenuW(menu, MF_STRING, 1, w!("显示 / 收起"));
             let pause = match self.active.get() {
+                _ if self.stopped() => w!("已全部停止 · 查看选项…"),
                 None => w!("开启记录…"),
                 Some(false) => w!("继续记录"),
                 Some(true) => w!("暂停记录"),
             };
             AppendMenuW(menu, MF_STRING, 2, pause);
+            if self.active.get().is_some() && !self.stopped() {
+                AppendMenuW(menu, MF_STRING, 4, w!("全部停止并保留历史"));
+            }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, 3, w!("退出 Cliploom"));
             SetForegroundWindow(window);
@@ -262,8 +282,10 @@ impl Tray {
         };
         match selection {
             1 => Some(NativeEvent::Panel(Default::default())),
+            2 if self.stopped() => Some(NativeEvent::Show),
             2 => Some(NativeEvent::TogglePause),
             3 => Some(NativeEvent::Quit),
+            4 => Some(NativeEvent::StopAll),
             _ => None,
         }
     }

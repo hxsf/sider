@@ -121,6 +121,7 @@ impl<H: Host> Session<H> {
     pub fn can_writeback(&self) -> bool {
         cfg!(windows)
             && self.workers.replace
+            && self.recording != Recording::Stopped
             && self.is_saved()
             && !self.locked
             && !self.quit

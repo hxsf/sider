@@ -431,7 +431,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn rewrite_finished(&mut self, status: Verified) {
         self.live.ongoing = None;
-        if self.quit || self.locked {
+        if self.quit || self.locked || self.recording == Recording::Stopped {
             return;
         }
         self.live.note = Some(match status {

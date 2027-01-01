@@ -20,6 +20,9 @@ use std::{
 const WAIT: Duration = Duration::from_secs(10);
 const WINDOW: u64 = 17;
 
+#[path = "lifecycle/stopped.rs"]
+mod stopped;
+
 fn wait_out_io_limit() {
     let until = Instant::now() + IO_LIMIT;
     while let Some(left) = until.checked_duration_since(Instant::now()) {

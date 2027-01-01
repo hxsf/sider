@@ -94,6 +94,9 @@ impl<H: Host> Session<H> {
         self.discard_preview();
         self.scope = self.scope.wrapping_add(1);
         self.archive = true;
+        if self.recording == Recording::Stopped {
+            self.freeze(false);
+        }
         let selected = self.selected.entry().filter(|id| self.row(*id).is_some());
         self.selected.begin();
         self.selected.select(selected);
@@ -102,6 +105,10 @@ impl<H: Host> Session<H> {
     }
     pub fn close_archive(&mut self) {
         if !self.archive || !self.can_manage() {
+            return;
+        }
+        if self.recording == Recording::Stopped {
+            self.open(Invocation::default());
             return;
         }
         self.release_target();
@@ -138,7 +145,9 @@ impl<H: Host> Session<H> {
             }),
             Mode::Failed(e) => Some(e.message()),
             _ if self.saving_panel_shortcut() => Some("正在保存面板快捷键…"),
-            Mode::Saved if self.is_saving() => Some(if self.recording == Recording::Paused {
+            Mode::Saved if self.is_saving() => Some(if self.recording == Recording::Stopped {
+                "正在保存全部停止状态…"
+            } else if self.recording == Recording::Paused {
                 "正在暂停并保存…"
             } else {
                 "正在保存到本机…"
@@ -214,10 +223,21 @@ impl<H: Host> Session<H> {
     pub(super) fn storage_busy(&self) -> bool {
         self.library_blocked() || self.local.mode == Mode::Opening
     }
+    pub(super) fn enabling_library(&self) -> bool {
+        self.library_loading() && self.local.enabling.is_some()
+    }
+    pub(super) fn persist_full_stop(&mut self) {
+        // Queue before a possible lock or quit. Never replace an opening
+        // library's unknown policy, exclusions or shortcut with UI defaults.
+        if self.is_saved() || self.library_loading() {
+            self.enqueue(Command::Edit(Edit::StopAll), false);
+        }
+    }
     pub fn enable_library(&mut self) {
         if !self.library_available()
             || self.storage_busy()
             || self.is_saved()
+            || self.recording == Recording::Stopped
             || self.is_saving()
             || self.quit
             || self.locked
@@ -251,17 +271,22 @@ impl<H: Host> Session<H> {
         }
         let command = if self.local.enabling.is_some() {
             let mut settings = self.settings();
-            settings.recording = Recording::On;
+            if self.recording != Recording::Stopped {
+                settings.recording = Recording::On;
+            }
             Command::Enable(settings)
         } else {
             Command::Retry
         };
         self.local.mode = Mode::Opening;
         self.enqueue(command, true);
+        if self.recording == Recording::Stopped {
+            self.persist_full_stop();
+        }
         self.wake();
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
-        let controls = matches!(&cmd, Command::Edit(Edit::Configure(..)));
+        let controls = matches!(&cmd, Command::Edit(Edit::Configure(..) | Edit::StopAll));
         let rule_change = matches!(&cmd, Command::Edit(Edit::Rules { .. }));
         let template_change = matches!(&cmd, Command::Edit(Edit::Template(..)));
         let Some(lib) = self.local.worker.as_mut() else {
@@ -298,7 +323,7 @@ impl<H: Host> Session<H> {
         self.local.control = None;
         self.retire_feedback();
         self.invalidate();
-        if self.recording != Recording::Off {
+        if self.recording == Recording::On {
             self.recording = Recording::Paused;
         }
         self.send_enabled = false;
@@ -457,7 +482,7 @@ impl<H: Host> Session<H> {
                 self.templates = templates;
                 self.automation = Default::default();
                 self.automation.book = rules;
-                self.local.control = None;
+                self.local.control = self.local.control.filter(|n| *n > reply.number);
                 self.retire_feedback();
                 self.invalidate();
                 self.reset_filter();
@@ -473,7 +498,13 @@ impl<H: Host> Session<H> {
                     self.policy.mask = None;
                 }
                 self.mask_reset_required = settings.mask && self.policy.mask.is_none();
-                self.recording = if self.mask_reset_required {
+                // A failed save must not silently downgrade a requested stop
+                // to ordinary pause on a subsequent successful open.
+                let retry_stop = self.recording == Recording::Stopped
+                    && settings.recording != Recording::Stopped;
+                self.recording = if retry_stop || settings.recording == Recording::Stopped {
+                    Recording::Stopped
+                } else if self.mask_reset_required {
                     Recording::Paused
                 } else {
                     settings.recording
@@ -484,6 +515,9 @@ impl<H: Host> Session<H> {
                     host.set_send_enabled(false)
                 }
                 self.restore_panel_shortcut(settings.panel_key, false);
+                if retry_stop && self.local.control.is_none() {
+                    self.persist_full_stop();
+                }
                 self.resume_monitor();
                 if self.visible
                     && !self.demo
@@ -491,7 +525,9 @@ impl<H: Host> Session<H> {
                 {
                     self.open(Invocation::default())
                 }
-                self.message = if interrupted {
+                self.message = if interrupted && self.recording == Recording::Stopped {
+                    Some("上次未正常退出，仍为全部停止")
+                } else if interrupted {
                     Some("上次没有正常退出，记录已暂停，请确认后继续")
                 } else if self.mask_reset_required {
                     Some("请重新设置遮盖词，再继续记录")

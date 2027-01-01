@@ -40,6 +40,8 @@ pub enum NativeEvent {
     ConfirmDirect(Invocation),
     Changed,
     TogglePause,
+    /// Revoke pending operations and suspend all clipboard access, retaining history.
+    StopAll,
     /// Re-evaluate the available panel entry points without reading data.
     AccessChanged,
     Show,
@@ -217,6 +219,9 @@ pub trait Host: Sized + 'static {
     fn tray_available(&self) -> bool;
     /// None = no consent, true = watching, false = paused.
     fn set_capture(&mut self, _active: Option<bool>) {}
+    /// A stopped panel hotkey only shows the control page. Do not sample a
+    /// clipboard generation or the focused application at invocation.
+    fn set_stopped(&mut self, _stopped: bool) {}
     /// Only a fast generation token, never a body read. None requires an
     /// asynchronous anchor at open and fails closed at final settlement.
     fn current_generation(&self) -> Option<u64> {

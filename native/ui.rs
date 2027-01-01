@@ -15,6 +15,7 @@ mod preferences;
 mod recorder;
 mod rule_editor;
 mod rules;
+mod stopped;
 mod templates;
 mod welcome;
 
@@ -122,6 +123,7 @@ fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     Shelf,
+    Stopped,
     RuleShelf,
     Setup,
     Preferences,
@@ -141,6 +143,7 @@ impl Surface {
             Self::Shelf => (available, if available <= 745. { 360. } else { 324. }),
             Self::RuleShelf if available >= 1000. && work_h >= 530. => (available, 519.),
             Self::RuleShelf => (available.min(1146.), 586.),
+            Self::Stopped => (available.min(580.), 360.),
             Self::Setup => (available.min(1044.), 610.),
             Self::Preferences => (available.min(1112.), 598.),
             Self::Preview => (available.min(1026.), 519.),
@@ -216,6 +219,8 @@ impl Panel {
             sheet.tag()
         } else if s.in_archive() && s.screen == Screen::Cards {
             self.archive_tag()
+        } else if s.recording == Recording::Stopped && s.screen == Screen::Cards {
+            12
         } else if s.screen == Screen::Settings {
             self.prefs.tab as u64
         } else if self.is_first_example(s) {
@@ -391,6 +396,11 @@ impl Panel {
             || s.in_archive() && s.screen == Screen::Cards && self.library.is_none()
         {
             Surface::Library
+        } else if s.recording == Recording::Stopped
+            && s.screen == Screen::Cards
+            && self.library.is_none()
+        {
+            Surface::Stopped
         } else if s.screen == Screen::Start || self.is_first_example(s) {
             Surface::Setup
         } else if matches!(
@@ -661,6 +671,19 @@ impl Panel {
             self.escape(ui, s);
             ui.request_repaint();
             s.wake();
+            return;
+        }
+        if cards && s.recording == Recording::Stopped {
+            ui.key("stopped", |ui| self.stopped(ui, s, w, h));
+            if !s.visible
+                || s.in_archive()
+                || s.screen != screen
+                || s.recording != Recording::Stopped
+            {
+                ui.clear_focus();
+                ui.request_repaint();
+                s.wake();
+            }
             return;
         }
         // While AppKit is resizing from 324pt, keep the existing card strip
