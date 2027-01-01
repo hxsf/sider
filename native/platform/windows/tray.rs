@@ -255,7 +255,7 @@ impl Tray {
             }
             AppendMenuW(menu, MF_STRING, 1, w!("显示 / 收起"));
             let pause = match self.active.get() {
-                _ if self.stopped() => w!("已全部停止 · 查看选项…"),
+                _ if self.stopped() => w!("已全部停止 · 显示面板"),
                 None => w!("开启记录…"),
                 Some(false) => w!("继续记录"),
                 Some(true) => w!("暂停记录"),

@@ -716,6 +716,11 @@ impl<H: Host> Session<H> {
     pub fn request_hide(&mut self) -> bool {
         if !self.can_hide() {
             self.cancel_panel_wait();
+            if self.screen == Screen::ConfirmOnce {
+                self.reset_view();
+                self.forget();
+                self.screen = Screen::Recovery;
+            }
             self.message = Some("无托盘和面板快捷键 · 请先绑定快捷键或点电源图标退出");
             self.wake();
             return false;
@@ -1153,6 +1158,15 @@ impl<H: Host> Session<H> {
         }
     }
     pub fn cards(&mut self) {
+        if self.screen == Screen::ConfirmOnce {
+            // The one-shot question carries no list snapshot or authority
+            // to keep using its clipboard generation after a cancellation.
+            self.cancel_panel_wait();
+            self.prompt = None;
+            self.forget();
+            self.anchor = None;
+            self.freeze(false);
+        }
         if self.screen == Screen::Preview
             && self.picture_selected()
             && self.selected.ready().is_some()
@@ -1654,6 +1668,11 @@ impl<H: Host> Session<H> {
         }
         if self.visible {
             self.message = Some(r.summary());
+            if self.screen == Screen::ConfirmOnce {
+                self.prompt = None;
+                self.anchor = None;
+                return;
+            }
             if let Some(id) = self.selected.entry().filter(|&id| self.row(id).is_some()) {
                 self.selected.select(Some(id));
                 if r == Receipt::Rejected(Fault::Changed) {

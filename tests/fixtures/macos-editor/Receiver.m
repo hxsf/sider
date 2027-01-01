@@ -219,7 +219,11 @@ int main(int argc, const char *argv[]) {
         FILE *logFile = fdopen(fd,"a");
         if (!logFile) return 74;
         NSApplication *app = NSApplication.sharedApplication;
-        if (![app setActivationPolicy:NSApplicationActivationPolicyRegular]) return 75;
+        // Launch Services already started the bundle as a regular app.
+        // A redundant policy change can fail even with a usable window.
+        if (app.activationPolicy != NSApplicationActivationPolicyRegular &&
+            ![app setActivationPolicy:NSApplicationActivationPolicyRegular] &&
+            app.activationPolicy != NSApplicationActivationPolicyRegular) return 75;
         Receiver *delegate = [Receiver new];
         delegate.logFile = logFile;
         app.delegate = delegate;

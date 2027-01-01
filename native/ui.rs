@@ -279,6 +279,10 @@ impl Panel {
             ui.clear_focus();
             return;
         }
+        if s.screen == Screen::ConfirmOnce {
+            self.hide(s);
+            return;
+        }
         if s.cancel_panel_wait() {
             s.cards();
             return;

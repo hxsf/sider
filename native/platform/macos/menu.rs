@@ -334,7 +334,7 @@ impl Menu {
             self.restore_title();
         }
         self.pause.setTitle(match active {
-            _ if stopped => ns_string!("已全部停止 · 查看选项…"),
+            _ if stopped => ns_string!("已全部停止 · 显示面板"),
             None => ns_string!("开启记录…"),
             Some(true) => ns_string!("暂停记录"),
             Some(false) => ns_string!("继续记录"),

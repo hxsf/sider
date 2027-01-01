@@ -46,6 +46,10 @@ fn t14_t26_separate_question_has_no_read_or_auto_confirmation_and_escape_drops_a
         assert_eq!(f.state().stats(), (1, 0, 0));
         f.key(InputKey::Escape);
         assert!(!f.state().busy());
+        assert!(!f.state().visible);
+        f.toggle();
+        assert_eq!(f.state().matching().len(), 1);
+        assert!(f.exposed("earlier-history-item"));
         assert_eq!(f.state().sent_count, 0);
         assert_eq!(f.state().recording, Recording::Paused);
     }

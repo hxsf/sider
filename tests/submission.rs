@@ -1492,6 +1492,34 @@ fn a_paused_one_use_question_must_not_return_focus_if_the_board_changes_while_he
         assert_eq!(r.host.state().restores, 0);
         assert_eq!(r.host.state().reads, 1);
         assert!(r.app.visible && r.app.direct_once_prompt().is_none());
+        assert_eq!(r.app.screen, Screen::ConfirmOnce);
+        assert!(!r.app.anchor_ready() && r.app.target_name().is_none());
+        r.no_commit();
+    }
+}
+
+#[test]
+fn losing_the_last_entry_during_one_use_consent_revokes_it_and_keeps_recovery_visible() {
+    for accepted in [false, true] {
+        let mut r = Rig::open("prior");
+        r.app.set_binding(Binding::Panel, None).unwrap();
+        r.app.set_recording(Recording::Paused);
+        r.app.dismiss();
+        r.app
+            .native_event(NativeEvent::ConfirmDirect(r.host.invocation()));
+        let question = r.app.direct_once_prompt().unwrap();
+        if accepted {
+            r.host.released.store(false, SeqCst);
+            r.app.confirm_direct_once(question).unwrap();
+        }
+        r.host.missing_tray.store(true, SeqCst);
+        assert!(!r.app.request_hide());
+        assert!(r.app.visible && !r.app.busy());
+        assert_eq!(r.app.screen, Screen::Recovery);
+        assert!(r.app.target_name().is_none() && r.app.direct_once_prompt().is_none());
+        assert_eq!(r.app.confirm_direct_once(question), Err(Fault::Expired));
+        assert_eq!(r.host.state().reads, 1);
+        assert_eq!(r.host.state().restores, 0);
         r.no_commit();
     }
 }
