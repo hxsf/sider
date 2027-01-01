@@ -99,6 +99,22 @@ fn prior(masked: bool) -> Fixture {
 }
 
 #[test]
+fn history_preview_distinguishes_rule_review_from_a_paste_request() {
+    let mut f = prior(false);
+    f.key(InputKey::Escape);
+    f.frame();
+    f.key(InputKey::Space);
+    f.frame();
+    assert!(f.state().paste_review_required());
+    assert!(f.exposed("粘贴需先预览规则结果，再确认发送"));
+    assert!(!f.exposed("只有粘贴会尝试向原窗口发出请求"));
+    f.click("预览粘贴规则");
+    f.wait(|s| s.output_text() == Some(CLEAN.to_uppercase().as_str()));
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    assert_eq!(f.state().sent_count, 0);
+}
+
+#[test]
 fn t25_bypass_counts_executed_leaves_and_names_the_permitted_source() {
     for masked in [true, false] {
         let mut f = prior(masked);

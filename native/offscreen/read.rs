@@ -334,6 +334,23 @@ fn stored_copy_lists_the_pinned_rule_and_never_offers_the_discarded_version() {
 }
 
 #[test]
+fn stored_copy_explains_the_write_and_retires_the_send_hint_with_the_target() {
+    for (w, h) in [(1070., 581.), (850., 440.), (768., 324.)] {
+        let mut f = history_preview(w, h);
+        assert!(f.exposed("复制和粘贴都可能改写系统剪贴板"));
+        assert!(f.exposed("只有粘贴会尝试向原窗口发出请求"));
+        f.shell.session.as_mut().unwrap().release_target();
+        f.frame();
+        assert!(f.exposed("确认复制会尝试改写系统剪贴板"));
+        assert!(f.exposed("不会向其他窗口发送按键"));
+        assert!(!f.exposed("粘贴历史副本至") && !f.exposed("只有粘贴会尝试"));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().sent_count, 0);
+        assert_eq!(f.board.0.lock().unwrap().data.text, ORIGINAL_MEETING);
+    }
+}
+
+#[test]
 #[ignore = "writes synthetic screen captures to a new CLIPLOOM_READ_REVIEW directory"]
 fn export_read_ui() {
     use super::review::save;
@@ -341,6 +358,12 @@ fn export_read_ui() {
         std::env::var_os("CLIPLOOM_READ_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    for (prefix, w, h) in [("design", 1070., 581.), ("short", 768., 324.)] {
+        let mut history = history_preview(w, h);
+        save(&mut history, &dir, &format!("{prefix}-u35"));
+        history.shell.session.as_mut().unwrap().release_target();
+        save(&mut history, &dir, &format!("{prefix}-u35-copy"));
+    }
     for (prefix, w, h) in [("narrow", 360., 300.), ("short", 768., 324.)] {
         let mut f = conflict_without_actions(w, h);
         save(&mut f, &dir, &format!("{prefix}-u04"));

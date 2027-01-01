@@ -238,7 +238,12 @@ fn strip(
     } else {
         source_name(s).into()
     };
-    let explain = if skip {
+    let explain = if skip && ready {
+        format!(
+            "本次使用{}。可确认复制或粘贴，恢复后可调整步骤。切换卡片后恢复处理。",
+            source_name(s)
+        )
+    } else if skip {
         format!("本次使用{}。切换卡片后恢复正常处理。", source_name(s))
     } else if p.pending {
         "核对完成后再选择动作".into()

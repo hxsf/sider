@@ -33,20 +33,29 @@ fn heading(ui: &mut Ui<'_>, title: &str, context: &str, icon: Option<&Artwork>) 
     line(ui);
 }
 
-fn context(s: &State, row: &Entry) -> String {
+fn context(s: &State, row: &Entry, paste: bool) -> String {
     if s.demo {
         return "示例内容 · 不写入系统".to_owned();
     }
     let app = |name: &str| display_name(&application_label(name), 16);
     let origin = display_name(&source(row), 16);
-    let target = s
-        .target_name()
-        .filter(|_| s.target_available())
-        .map_or_else(
-            || "仅复制".to_owned(),
-            |name| format!("目标  {}", app(name)),
-        );
+    let target = s.target_name().filter(|_| paste).map_or_else(
+        || "仅复制".to_owned(),
+        |name| format!("目标  {}", app(name)),
+    );
     format!("{origin}    /    {target}")
+}
+
+// Explain the current choice only. The stored version cannot prove what
+// the clipboard held at capture time or whether the target will accept it.
+pub(super) fn history_effect(s: &State, paste: bool) -> &'static str {
+    if !paste {
+        "确认复制会尝试改写系统剪贴板，不会向其他窗口发送按键。"
+    } else if s.paste_review_required() {
+        "复制会尝试改写系统剪贴板。粘贴需先预览规则结果，再确认发送。"
+    } else {
+        "复制和粘贴都可能改写系统剪贴板，只有粘贴会尝试向原窗口发出请求。"
+    }
 }
 
 fn guidance(ui: &mut Ui<'_>, action: Action, text: &str, short: bool) {
@@ -139,7 +148,8 @@ impl Panel {
         } else {
             self.app_icons.source(ui, &row.origin)
         };
-        heading(ui, title, &context(s, &row), app.as_ref());
+        let paste = s.target_available();
+        heading(ui, title, &context(s, &row, paste), app.as_ref());
         let format = row.has_html() && !s.demo && !s.is_draft() && !row.protected;
         let short = ui.window_size().1 < 515. || format || !row.applied.is_empty();
         let narrow = w < 950.;
@@ -247,6 +257,12 @@ impl Panel {
                         .children(|ui| {
                             ui.column().fill().children(|ui| {
                                 original_excerpt(ui, s, &row, step, kind, short);
+                                ui.row().h(36).w_fill().items_center().children(|ui| {
+                                    ui.text(history_effect(s, paste))
+                                        .w_fill()
+                                        .text_size(if narrow { 13 } else { 14 })
+                                        .text_color(MUTED);
+                                });
                             });
                             ui.column().w(1).h_fill().bg(OUTLINE);
                             ui.column().w((w * 0.36).min(435.)).h_fill().children(|ui| {

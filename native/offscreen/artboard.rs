@@ -310,12 +310,14 @@ fn the_review_strip_never_writes_on_bypass_or_reuses_a_submission_between_states
     assert!(p.request > request && p.matched.is_empty() && p.matched_pins.is_empty());
     let skipped = p.request;
     assert!(f.exposed("本次跳过 1 步") && f.exposed("本次使用原文"));
+    assert!(f.exposed("可确认复制或粘贴") && f.exposed("恢复后可调整步骤"));
     assert_ne!(f.state().selected.ready(), before);
     assert!(!f.action(processed, Action::Click));
     let old = f.button("复制纯文本");
     f.click("恢复处理");
     f.wait(|s| s.output_text() == Some(CLEAN));
     let restored = f.state().preview().unwrap();
+    assert!(!f.exposed("恢复后可调整步骤"));
     assert!(restored.request > skipped && restored.bypassed_steps().is_none());
     assert!(!f.action(old, Action::Click));
     assert_eq!(f.state().stats(), (5, 0, 0));
@@ -323,6 +325,25 @@ fn the_review_strip_never_writes_on_bypass_or_reuses_a_submission_between_states
     f.wait(|s| !s.visible && s.verified_writes() == 1);
     assert_eq!(f.state().sent_count, 0);
     assert_eq!(f.board.0.lock().unwrap().data.text, CLEAN);
+}
+
+#[test]
+fn bypass_keeps_a_restore_action_when_opening_the_action_list() {
+    let mut f = review(1312., 519., 1.);
+    f.surface = Offscreen::new_transparent(1000., 506., 1.)
+        .unwrap()
+        .with_buffers(3);
+    f.frame();
+    f.click("跳过处理");
+    assert!(f.exposed("恢复后可调整步骤"));
+    f.click("动作");
+    f.frame();
+    assert!(f.exposed("恢复后可继续添加动作"));
+    assert_eq!(f.state().output_text(), Some(ORIGINAL));
+    f.click("恢复处理");
+    f.wait(|s| s.output_text() == Some(CLEAN));
+    assert_eq!(f.state().stats(), (5, 0, 0));
+    assert_eq!(f.state().sent_count, 0);
 }
 
 #[test]

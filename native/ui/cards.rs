@@ -1710,6 +1710,10 @@ impl Panel {
                         .w_fill()
                         .font_medium()
                         .text_size(14);
+                    ui.text(read::history_effect(s, target.is_some()))
+                        .w_fill()
+                        .text_color(MUTED)
+                        .text_size(13);
                     ui.text(format!("历史处理 · {names}"))
                         .w_fill()
                         .text_color(TEAL)
