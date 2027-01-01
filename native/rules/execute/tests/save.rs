@@ -287,9 +287,7 @@ fn pictures_can_be_grouped_without_text_actions_and_decode_failure_revokes_the_g
         None,
         rule("copy", Hook::Copy, vec![action(Action::Lower, Route::Both)]),
     );
-    let mut plain = saving("plain", "", true);
-    plain.stop = true;
-    publish(&mut b, None, plain);
+    publish(&mut b, None, saving("plain", "", true));
     let id = publish(&mut b, None, saving("group", "Images", true));
     let mut other = saving("text", "not text", false);
     other.conditions.tests.push(Test {
@@ -316,4 +314,41 @@ fn pictures_can_be_grouped_without_text_actions_and_decode_failure_revokes_the_g
     let invalid = env.run(Hook::Copy, &event, None, || true).unwrap();
     assert!(invalid.error.is_some());
     no_output(&invalid);
+}
+
+#[test]
+fn a_skipped_picture_format_honors_stop_but_never_stops_mandatory_exclusions() {
+    for stop in [false, true] {
+        let mut book = Book::default();
+        let mut plain = saving("plain", "", true);
+        plain.stop = stop;
+        publish(&mut book, None, plain);
+        let group = publish(&mut book, None, saving("group", "Pictures", false));
+        let mut guard = rule("guard", Hook::Block, vec![]);
+        guard.conditions.tests.push(test(Field::Source, "Private"));
+        publish(&mut book, None, guard);
+        let mut env = environment(book, Catalog::default());
+        env.policy.images = true;
+        let mut event = input("");
+        event.data = Arc::new(crate::picture::fixture());
+        event.source = Origin::Verified("Allowed".into());
+
+        let out = env.run(Hook::Copy, &event, None, || true).unwrap();
+        assert!(Arc::ptr_eq(out.history.as_ref().unwrap(), &event.data));
+        assert!(out.applied.is_empty() && !out.save.plain_text && out.system.is_none());
+        assert_eq!(out.save.group, if stop { "" } else { "Pictures" });
+        assert_eq!(out.matched_pins.contains(&group), !stop);
+        let trace = env
+            .run(Hook::Copy, &event, Some(group.id), || true)
+            .unwrap();
+        assert_eq!(trace.positive, !stop);
+        assert_eq!(trace.trace.iter().any(|line| line.contains("未到达")), stop);
+
+        for source in [Origin::Verified("Private".into()), Origin::Unknown] {
+            event.source = source;
+            let denied = env.run(Hook::Copy, &event, None, || true).unwrap();
+            assert!(denied.blocked);
+            no_output(&denied);
+        }
+    }
 }

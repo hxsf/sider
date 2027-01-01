@@ -55,6 +55,9 @@ impl Environment {
                     result.fail(error);
                     return Some(());
                 }
+                // A true condition stops later save rules even if this
+                // format needs no change. Mandatory guards run below.
+                stopped = spec.stop;
                 let group = !spec.save.group.is_empty();
                 let plain = spec.save.plain_text && candidate.image.is_none();
                 if !group && !plain {
@@ -109,7 +112,6 @@ impl Environment {
                         }
                     }
                 }
-                stopped = spec.stop;
             }
         }
         self.exclusions(input, &candidate, proposal, result, trial, live)
