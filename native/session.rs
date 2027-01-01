@@ -1932,10 +1932,12 @@ impl<H: Host> Session<H> {
         match result {
             Ok(Observation::EmptyBaseline) => {
                 // An empty start is ready to monitor, never ready to submit.
+                self.retire_capture_notice();
                 self.baseline = Baseline::Empty;
                 self.capture_issue = None
             }
             Ok(Observation::Baseline(_)) => {
+                self.retire_capture_notice();
                 self.baseline = Baseline::Versioned;
                 self.capture_issue = None
             }
@@ -1943,8 +1945,11 @@ impl<H: Host> Session<H> {
                 self.capture_issue = None;
                 self.observed_copy(g, snap);
             }
+            // Our own publication may be reported on either side of Wrote.
+            // It ends the old capture, but owns no separate user notice.
             Ok(Observation::Skipped(_, Fault::Expired) | Observation::Unchanged) => (),
             Ok(Observation::Skipped(_, e)) | Err(e) => {
+                self.retire_capture_notice();
                 self.capture_issue = Some(e);
                 self.last_block = Some(e)
             }

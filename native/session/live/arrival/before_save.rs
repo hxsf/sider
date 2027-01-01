@@ -87,6 +87,194 @@ fn save_without_copy_rules_commits_the_group_and_the_final_representation_togeth
 }
 
 #[test]
+fn feedback_declined_format_cannot_announce_a_previous_save() {
+    let mut s = started(true);
+    enable(&mut s, classification(), "first");
+    publish(&s, rich("first"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    let saved = s.capture_notice().unwrap();
+    assert!(saved.0.contains("已按保存前规则归组"));
+    s.observe(Ok(Observation::Unchanged));
+    assert_eq!(s.capture_notice(), Some(saved));
+    // A genuine rejection at the input limit, before the rules are even run.
+    publish(
+        &s,
+        Payload {
+            html: Some("x".repeat(FORMAT_LIMIT + 1)),
+            ..Payload::plain("second")
+        },
+    );
+    until(&mut s, |s| s.capture_issue == Some(Fault::TooLarge));
+    assert_eq!(s.capture_notice(), Some((Fault::TooLarge.message(), true)));
+    assert!(s.rule_note().is_none());
+    for fault in [Fault::Sensitive, Fault::Unsupported] {
+        let count = s.count();
+        publish(&s, rich("another"));
+        until(&mut s, |s| s.count() == count + 1 && !s.is_saving());
+        assert_eq!(s.capture_notice(), Some(saved));
+        s.observe(Ok(Observation::Skipped(81, fault)));
+        assert_eq!(s.capture_notice(), Some((fault.message(), true)));
+        assert!(s.rule_note().is_none());
+    }
+    assert_eq!((s.save_count(), s.stats()), (3, (4, 0, 0)));
+}
+
+fn queued_rewrite(s: &mut Session<Device>) -> u64 {
+    // Model the interval between handing a Windows write to the worker
+    // and receiving its reply. No OS board or platform capability is used.
+    let id = s.serial();
+    s.automation.allow_writeback = true;
+    s.live.ongoing = Some(InFlight {
+        id,
+        grant: Arc::new(AtomicBool::new(true)),
+        notice: Some(s.epoch().lease()),
+    });
+    id
+}
+
+#[test]
+fn feedback_older_image_refused_by_the_writer_cannot_override_newer_text() {
+    let mut s = started(true);
+    enable(&mut s, classification(), "first");
+    let decoder = picture::hold_decoder();
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.live.observations.contains_key(&41));
+    publish(&s, rich("most recent"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    let recent = s.capture_notice().unwrap();
+    assert!(recent.0.contains("已按保存前规则归组"));
+    drop(decoder);
+    // Force expiration after the earlier decoder completes but before
+    // the real storage owner admits the result. No system clock changes.
+    let mut done = s
+        .workers
+        .messages
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let Message::Processed(result) = &mut done else {
+        panic!("expected image")
+    };
+    let Purpose::Capture { stamp, .. } = &mut result.purpose else {
+        unreachable!()
+    };
+    assert_eq!(stamp.id, 41);
+    stamp.created_ms = now_ms().saturating_sub(RETENTION_MS);
+    s.receive(done);
+    assert!(s.is_saving());
+    until(&mut s, |s| !s.is_saving());
+    assert_eq!(s.latest, Some((3, 42)));
+    assert!(s.message.is_none() && s.capture_issue.is_none());
+    assert_eq!(s.capture_notice(), Some(recent));
+    assert_eq!((s.save_count(), s.stats()), (1, (2, 0, 0)));
+}
+
+#[test]
+fn feedback_current_writer_refusal_is_visible_until_the_next_capture() {
+    let mut s = started(true);
+    let mut stamp = s.reserve_entry().unwrap();
+    stamp.created_ms = now_ms().saturating_sub(RETENTION_MS);
+    s.local.capture = Some(1);
+    s.live.note = Some("已按复制规则处理");
+    s.persist_capture(
+        stamp,
+        1,
+        Snapshot {
+            data: Payload::plain("expired"),
+            origin: Origin::Unknown,
+            protected: false,
+            complete: false,
+        },
+        vec![],
+        Default::default(),
+    );
+    until(&mut s, |s| !s.is_saving());
+    assert_eq!(s.save_count(), 0);
+    assert_eq!(s.capture_issue, Some(Fault::Expired));
+    assert!(s.capture_notice().is_some_and(|(_, warning)| warning));
+    assert!(s.local.capture.is_none() && s.live.pending.is_none());
+    publish(&s, Payload::plain("new"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    assert!(s.message.is_none() && s.capture_notice().is_none());
+    assert_eq!(s.history.get(42).unwrap().excerpt(), "new");
+}
+
+#[test]
+fn feedback_late_write_must_settle_the_slot_without_replacing_a_newer_decision() {
+    let mut s = started(true);
+    enable(&mut s, classification(), "recent");
+    let id = queued_rewrite(&mut s);
+    publish(&s, rich("recent"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    let recent = s.capture_notice().unwrap();
+    assert!(recent.0.contains("已按保存前规则归组"));
+    s.receive(Message::Wrote(id, Verified::Unknown));
+    assert!(!s.rewrite_in_flight() && !s.automation.allow_writeback);
+    assert_eq!(s.capture_notice(), Some(recent));
+    for status in [
+        Verified::Failed(Fault::Unsupported),
+        Verified::Partial,
+        Verified::Replaced,
+    ] {
+        let id = queued_rewrite(&mut s);
+        s.observe(Ok(Observation::Skipped(9, Fault::Sensitive)));
+        s.receive(Message::Wrote(id, status));
+        assert!(!s.rewrite_in_flight());
+        assert_eq!(s.capture_notice(), Some((Fault::Sensitive.message(), true)));
+        assert_eq!(s.automation.allow_writeback, status != Verified::Partial);
+    }
+    assert_eq!(s.stats(), (1, 0, 0));
+}
+
+#[test]
+fn feedback_self_notification_preserves_the_receipt_but_not_across_a_reader_pause() {
+    let mut s = started(true);
+    for early in [true, false] {
+        let id = queued_rewrite(&mut s);
+        let own = Ok(Observation::Skipped(1, Fault::Expired));
+        if early {
+            s.observe(own);
+        }
+        s.receive(Message::Wrote(id, Verified::Written(1)));
+        if !early {
+            s.observe(Ok(Observation::Skipped(1, Fault::Expired)));
+        }
+        assert_eq!(s.rule_note(), Some("历史和剪贴板已分别处理"));
+    }
+    let id = queued_rewrite(&mut s);
+    let pause = s
+        .watch_lease
+        .as_ref()
+        .unwrap()
+        .revoke_current(Fault::ReadDenied)
+        .unwrap();
+    s.receive(Message::ReadDenied(pause));
+    s.receive(Message::Wrote(id, Verified::Unknown));
+    assert!(!s.rewrite_in_flight() && !s.automation.allow_writeback);
+    assert_eq!(s.recording, Recording::Paused);
+    assert_eq!(
+        s.capture_notice(),
+        Some((Fault::ReadDenied.message(), true))
+    );
+    assert_eq!(s.stats(), (0, 0, 0));
+}
+
+#[test]
+fn feedback_current_unknown_is_shown_but_revoked_success_is_not() {
+    let mut s = started(true);
+    let id = queued_rewrite(&mut s);
+    s.receive(Message::Wrote(id, Verified::Unknown));
+    assert!(!s.automation.allow_writeback && !s.rewrite_in_flight());
+    assert_eq!(s.rule_note(), Some("未能核对写入结果，本次回写已停用"));
+    let id = queued_rewrite(&mut s);
+    s.live.note = None;
+    // Reader revokes a lease before the coordinator sees its control.
+    s.epoch().revoke();
+    s.receive(Message::Wrote(id, Verified::Written(1)));
+    assert!(!s.rewrite_in_flight() && s.capture_notice().is_none());
+    assert_eq!(s.stats(), (0, 0, 0));
+}
+
+#[test]
 fn explicit_save_skips_copy_and_pausing_keeps_the_mandatory_guard() {
     let mut s = started(true);
     enable(&mut s, classification(), "mixed");

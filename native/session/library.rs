@@ -33,6 +33,9 @@ pub(super) struct Local {
     // frozen run. An eviction must never recruit a newer, identical copy.
     repeats: HashMap<u64, Vec<u64>>,
     pub(super) capture: Option<u64>,
+    // A refusal carries only its command number, not its generation.
+    // Bounded by the storage port's outstanding capture slots.
+    capture_replies: HashMap<u64, u64>,
     next_expiry: Option<Instant>,
 }
 
@@ -162,10 +165,12 @@ impl<H: Host> Session<H> {
     /// A rejected capture must supersede the previous generation's rule
     /// note. A Busy submission has its own message and is not handled here.
     pub fn capture_notice(&self) -> Option<(&'static str, bool)> {
-        if self.capture_issue == Some(Fault::Busy) {
+        if let Some(fault @ (Fault::ReadDenied | Fault::ReadStalled)) = self.capture_issue {
+            Some((fault.message(), true))
+        } else if self.capture_issue == Some(Fault::Busy) {
             Some(("处理繁忙，这一条未保存", true))
         } else if let Some(note) = self.rule_note() {
-            Some((note, false))
+            Some((note, self.capture_issue.is_some()))
         } else {
             self.capture_issue.map(|fault| (fault.message(), true))
         }
@@ -372,6 +377,9 @@ impl<H: Host> Session<H> {
         };
         match lib.submit(cmd) {
             Ok(number) => {
+                if let Some(generation) = capture {
+                    self.local.capture_replies.insert(number, generation);
+                }
                 if barrier {
                     self.local.floor = number;
                     // Reads below this barrier will not reach the coordinator.
@@ -390,6 +398,7 @@ impl<H: Host> Session<H> {
             Err(Error::Refused(Fault::Busy)) if capture.is_some() => {
                 if capture == self.local.capture {
                     self.clear_capture_marker();
+                    self.retire_capture_notice();
                     self.capture_issue = Some(Fault::Busy);
                     self.wake();
                 }
@@ -518,6 +527,7 @@ impl<H: Host> Session<H> {
         }
     }
     pub(super) fn receive_storage(&mut self, reply: Reply) {
+        let capture = self.local.capture_replies.remove(&reply.number);
         // Even a reply superseded by a control barrier settles the gate.
         let rule_ack = self.local.rule_change == Some(reply.number);
         let resume_rules = rule_ack && std::mem::take(&mut self.local.activating);
@@ -544,6 +554,12 @@ impl<H: Host> Session<H> {
                         Error::Cancelled => "这份副本已过期，未保存",
                         other => other.message(),
                     });
+                    self.wake();
+                }
+            }
+            Err(Error::Refused(f)) if capture.is_some() => {
+                if capture == self.local.capture && self.monitored_lease().is_ok() {
+                    self.capture_refused(f);
                     self.wake();
                 }
             }

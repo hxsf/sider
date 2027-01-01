@@ -18,8 +18,15 @@ pub(super) struct Live {
     next_observation: u64,
     observations: std::collections::HashMap<u64, usize>,
     user_generation: Option<u64>,
-    ongoing: Option<(u64, Arc<AtomicBool>)>,
+    ongoing: Option<InFlight>,
     note: Option<&'static str>,
+}
+struct InFlight {
+    id: u64,
+    grant: Arc<AtomicBool>,
+    // A newer observation can retire the notice even after the writer
+    // crossed its irreversible boundary. Still collect its final status.
+    notice: Option<Lease>,
 }
 struct Rewrite {
     generation: u64,
@@ -36,13 +43,25 @@ impl<H: Host> Session<H> {
         self.live.note
     }
     pub(super) fn handles_rewrite(&self, id: u64) -> bool {
-        self.live.ongoing.as_ref().is_some_and(|o| o.0 == id)
+        self.live.ongoing.as_ref().is_some_and(|o| o.id == id)
     }
     pub(super) fn cancel_rewrite(&mut self) {
         self.live.pending = None;
-        if let Some((_, grant)) = &self.live.ongoing {
-            grant.store(false, Ordering::Release);
+        if let Some(write) = &self.live.ongoing {
+            write.grant.store(false, Ordering::Release);
         }
+    }
+    pub(super) fn retire_capture_notice(&mut self) {
+        self.live.note = None;
+        if let Some(write) = &mut self.live.ongoing {
+            write.notice = None;
+        }
+    }
+    pub(super) fn capture_refused(&mut self, fault: Fault) {
+        self.clear_capture_marker();
+        self.retire_capture_notice();
+        self.capture_issue = Some(fault);
+        self.live.note = Some(crate::storage::Error::Refused(fault).message());
     }
     pub(super) fn take_over_board(&mut self, generation: Option<u64>) {
         self.cancel_rewrite();
@@ -56,7 +75,7 @@ impl<H: Host> Session<H> {
         self.cancel_rewrite();
         self.live.checking = None;
         self.live.observations.clear();
-        self.live.note = None;
+        self.retire_capture_notice();
     }
     pub(super) fn checking_manual(&self) -> bool {
         self.live
@@ -91,7 +110,7 @@ impl<H: Host> Session<H> {
 
     pub(super) fn observed_copy(&mut self, generation: u64, snap: Snapshot) {
         self.local.capture = Some(generation);
-        self.live.note = None;
+        self.retire_capture_notice();
         let stamp = match self.reserve_entry() {
             Ok(s) => s,
             Err(f) => {
@@ -459,7 +478,8 @@ impl<H: Host> Session<H> {
             return;
         }
         let id = self.serial();
-        let Ok(mut ticket) = Ticket::new(id, Intent::Rewrite, None, g, candidate.lease) else {
+        let Ok(mut ticket) = Ticket::new(id, Intent::Rewrite, None, g, candidate.lease.clone())
+        else {
             return;
         };
         ticket.deadline = ticket.deadline.min(candidate.deadline);
@@ -472,14 +492,31 @@ impl<H: Host> Session<H> {
             .write(&ticket, Some(candidate.data), active)
             .is_ok()
         {
-            self.live.ongoing = Some((id, grant));
+            self.live.ongoing = Some(InFlight {
+                id,
+                grant,
+                notice: Some(candidate.lease),
+            });
         } else {
             self.live.note = Some("历史已保存，系统忙，未回写");
         }
     }
     pub(super) fn rewrite_finished(&mut self, status: Verified) {
-        self.live.ongoing = None;
-        if self.quit || self.locked || self.recording == Recording::Stopped {
+        let Some(write) = self.live.ongoing.take() else {
+            return;
+        };
+        if matches!(
+            status,
+            Verified::Unknown | Verified::Partial | Verified::Untouched(_)
+        ) {
+            self.automation.allow_writeback = false;
+        }
+        if self.quit
+            || self.locked
+            || self.recording != Recording::On
+            || self.capture_issue.is_some()
+            || !write.notice.is_some_and(|lease| lease.valid())
+        {
             return;
         }
         self.live.note = Some(match status {
@@ -490,10 +527,7 @@ impl<H: Host> Session<H> {
             }
             Verified::Failed(_) => "已保留历史，未改动剪贴板",
             Verified::Replaced | Verified::Written(_) => "系统剪贴板已变化，未重试",
-            _ => {
-                self.automation.allow_writeback = false;
-                "未能核对写入结果，本次回写已停用"
-            }
+            _ => "未能核对写入结果，本次回写已停用",
         });
     }
 }
