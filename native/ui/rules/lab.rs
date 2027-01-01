@@ -162,15 +162,24 @@ impl Lab {
         self.show_report = false;
     }
 
-    fn action(&self) -> (&'static str, &'static str) {
+    fn paused(&self, s: &State) -> bool {
+        s.rules().paused && matches!(self.hook, Hook::Copy | Hook::Save | Hook::Paste)
+    }
+
+    fn action(&self, s: &State) -> (&'static str, &'static str) {
+        let paused = self.paused(s);
         match self.change {
             Change::Publish(_) if self.hook == Hook::Flow => {
                 ("发布流程", "已发布流程，原有引用保持不变")
             }
+            Change::Publish(_) if paused => ("发布并保持暂停", "已发布，恢复普通规则后生效"),
             Change::Publish(_) => ("发布并启用", "已发布并启用"),
+            Change::Merge { .. } if paused => ("发布合并版本", "已合并，恢复普通规则后生效"),
             Change::Merge { .. } => ("发布合并版本", "已原位发布新版，独立草稿未启用"),
             Change::Activate(_) if self.disabled => ("确认切换", "已切换版本，仍保持停用"),
+            Change::Activate(_) if paused => ("确认切换", "已切换版本，恢复普通规则后生效"),
             Change::Activate(_) => ("确认切换", "已切换版本，其他规则的引用保持不变"),
+            _ if paused => ("启用并保持暂停", "恢复普通规则后生效"),
             _ => ("确认启用", "已启用规则"),
         }
     }
@@ -181,6 +190,8 @@ impl Lab {
         } else if self.current {
             if self.disabled {
                 "只读试算，仍保持停用"
+            } else if self.paused(s) {
+                "普通规则已暂停，按恢复后的顺序试算"
             } else {
                 "只读试算，当前版本保持不变"
             }
@@ -626,7 +637,7 @@ impl Lab {
             self.invalidate(s);
             self.error = Some("请直接输入样本，此处不读取系统剪贴板");
         }
-        let (action, success) = self.action();
+        let (action, success) = self.action(s);
         let alternate = self.comparing && self.expanded.is_some_and(|i| i != 0);
         let ready = self
             .report(s)

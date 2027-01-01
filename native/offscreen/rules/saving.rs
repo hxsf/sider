@@ -83,6 +83,35 @@ fn group_and_format_follow_this_sample_only_at_all_widths() {
 }
 
 #[test]
+fn publishing_while_paused_keeps_the_actual_pause_visible_including_current_version_trials() {
+    let mut f = manager(768., 324., true);
+    draft(&mut f, rule());
+    applied(&mut f, "暂停普通规则");
+    f.click("联测发布 · 整理摘录");
+    simulation(&mut f);
+    assert!(f.exposed("保留暂停状态"));
+    assert!(!f.exposed("发布并启用"));
+    applied(&mut f, "发布并保持暂停");
+    assert!(f.state().rules().paused && f.state().rules().entries[0].enabled);
+    assert!(f.exposed("已发布，恢复普通规则后生效"));
+    f.click("查看版本 · 整理摘录");
+    f.click("联测当前版");
+    simulation(&mut f);
+    assert!(f.exposed("普通规则已暂停，按恢复后的顺序试算"));
+    assert!(!f.exposed("确认切换"));
+    f.key(InputKey::Escape);
+    applied(&mut f, "停用 · 整理摘录");
+    f.click("联测启用 · 整理摘录");
+    simulation(&mut f);
+    applied(&mut f, "启用并保持暂停");
+    assert!(f.state().rules().paused && f.exposed("恢复普通规则后生效"));
+    untouched(&f);
+    f.toggle();
+    f.publish("暂停期间的富文本");
+    assert!(f.state().groups().is_empty());
+}
+
+#[test]
 fn changing_a_group_warns_before_recreating_it_and_leaves_rule_versions_untouched() {
     let mut f = preview(768., 324.);
     applied(&mut f, "发布并启用");

@@ -375,7 +375,7 @@ impl Lab {
             }
             if commit {
                 if merge {
-                    return Event::Change(self.change.clone(), Some(request), self.action().1);
+                    return Event::Change(self.change.clone(), Some(request), self.action(s).1);
                 }
                 self.enter_merge(s, request);
                 if desktop && self.merging() {
