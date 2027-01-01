@@ -323,6 +323,49 @@ fn t04_t14_t15_clearing_during_admission_blocks_the_old_image_and_does_not_reuse
 }
 
 #[test]
+fn t04_t14_t15_clear_before_first_image_dequeue_reuses_only_the_revoked_slot() {
+    let mut s = started(true);
+    // The first request is queued, but the new thread has not yet run.
+    // Unlike holding the decoder, this also fixes the first dequeue order.
+    let start = s.workers.defer_image_worker();
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.live.observations.contains_key(&41));
+    assert!(s.workers.budget.levels().2 > 0);
+    s.open(Invocation::default());
+    s.clear_unstarred();
+    until(&mut s, |s| s.primed() && !s.is_saving());
+    assert!(s.live.observations.is_empty());
+    assert_eq!(s.workers.budget.levels(), (0, 0, 0));
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.live.next_observation == 42);
+    assert_eq!(s.capture_issue, None);
+    assert!(s.live.observations.contains_key(&42));
+
+    // Rebuilding the baseline alone does not revoke this second admission.
+    // No replacement, extra waiter or delayed retry is allowed for 43.
+    let charge = s.workers.budget.levels();
+    s.resume_monitor();
+    until(&mut s, |s| s.primed());
+    assert_eq!(s.workers.budget.levels(), charge);
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.live.next_observation == 43);
+    assert_eq!(s.capture_issue, Some(Fault::Busy));
+    assert_eq!(s.live.observations.len(), 1);
+    assert!(s.live.observations.contains_key(&42));
+    let worker = thread::spawn(start);
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    assert_eq!(s.capture_issue, Some(Fault::Busy));
+    assert_eq!(s.workers.budget.levels(), (0, 0, 0));
+    s.refresh();
+    assert_eq!(s.matching(), [42]);
+    assert_eq!(s.last_saved_event(), Some(42));
+    assert_eq!(s.save_count(), 1);
+    assert_eq!(s.stats(), (3, 0, 0));
+    drop(s);
+    worker.join().unwrap();
+}
+
+#[test]
 fn t14_t15_an_already_committed_event_is_counted_but_never_redisplayed_after_clear() {
     let mut s = started(true);
     let (receipts, deliver) = s.local.worker.as_mut().unwrap().intercept_replies();

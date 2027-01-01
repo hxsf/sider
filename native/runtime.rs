@@ -372,7 +372,7 @@ pub struct Workers {
     board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
     rules: SyncSender<Evaluation>,
-    image_admission: Option<SyncSender<Evaluation>>,
+    image_admission: Option<ImageAdmission>,
     results: Results,
     watch: Arc<Mutex<Config>>,
     search: Arc<Mutex<Option<Compute>>>,
@@ -428,16 +428,79 @@ fn evaluation_lane(
 ) -> std::io::Result<SyncSender<Evaluation>> {
     let (sender, incoming) = mpsc::sync_channel::<Evaluation>(capacity);
     thread::Builder::new().name(name.into()).spawn(move || {
-        for (item, charge) in incoming {
-            if let Some(done) = item.process() {
-                output.post_reserved(Message::Processed(Box::new(done)), Some(charge));
-            }
+        for job in incoming {
+            evaluate(job, &output);
         }
     })?;
     Ok(sender)
 }
 
+fn evaluate((item, charge): Evaluation, output: &Results) {
+    if let Some(done) = item.process() {
+        output.post_reserved(Message::Processed(Box::new(done)), Some(charge));
+    }
+}
+
+// One pending image, independently revocable even if the decoder thread
+// has not started yet. The channel carries only a notification, not a body.
+struct ImageAdmission {
+    pending: Arc<Mutex<Option<Evaluation>>>,
+    ready: SyncSender<()>,
+}
+
+impl ImageAdmission {
+    fn prepare(output: Results) -> (Self, impl FnOnce() + Send + 'static) {
+        let (ready, incoming) = mpsc::sync_channel(budget::CHECK);
+        let pending = Arc::new(Mutex::new(None));
+        let slot = pending.clone();
+        let start = move || {
+            for () in incoming {
+                // Release the slot before decoding or posting a receipt. An
+                // already dequeued image retains its charge and lease checks.
+                let next = slot.lock().unwrap().take();
+                if let Some(job) = next {
+                    evaluate(job, &output);
+                }
+            }
+        };
+        (Self { pending, ready }, start)
+    }
+
+    fn discard_revoked(&self) {
+        let retired = self
+            .pending
+            .lock()
+            .unwrap()
+            .take_if(|(job, _)| !job.lease.valid());
+        // Returning the byte charge can wake the UI. Do it outside the lock.
+        drop(retired);
+    }
+
+    fn submit(&self, job: Evaluation) -> Result<(), Fault> {
+        let mut slot = self.pending.lock().unwrap();
+        if slot.is_some() {
+            return Err(Fault::Busy);
+        }
+        // A cancelled slot may already have a notification pending. Its
+        // consumer must acquire the same lock before taking this new job.
+        match self.ready.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => {
+                *slot = Some(job);
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(())) => Err(Fault::Unavailable),
+        }
+    }
+}
+
 impl Workers {
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn defer_image_worker(&mut self) -> impl FnOnce() + Send + 'static {
+        let (lane, start) = ImageAdmission::prepare(self.results.clone());
+        assert!(self.image_admission.replace(lane).is_none());
+        start
+    }
+
     pub fn spawn(
         board: Arc<dyn Clipboard>,
         events: Events,
@@ -697,6 +760,9 @@ impl Workers {
         }
     }
     fn set_watch(&self, active: Option<Watch>) {
+        if let Some(lane) = &self.image_admission {
+            lane.discard_revoked();
+        }
         // Before waking the reader, give the platform one nonblocking chance
         // to establish an empty start. Never hold the config lock across it.
         let initial = active.as_ref().map_or_else(Monitor::default, |watch| {
@@ -764,20 +830,20 @@ impl Workers {
             _ => Task::Foreground,
         };
         let charge = self.budget.claim(class, bytes).ok_or(Fault::Busy)?;
-        let lane = if job.input.data.image.is_some() {
+        if job.input.data.image.is_some() {
             // Only one admission decode and one waiter. Picture::render also
             // serializes these with preview decodes; text has its own queue.
             if self.image_admission.is_none() {
-                self.image_admission = Some(
-                    evaluation_lane("clip-image-check", budget::CHECK, self.results.clone())
-                        .map_err(|_| Fault::Unavailable)?,
-                );
+                let (lane, start) = ImageAdmission::prepare(self.results.clone());
+                thread::Builder::new()
+                    .name("clip-image-check".into())
+                    .spawn(start)
+                    .map_err(|_| Fault::Unavailable)?;
+                self.image_admission = Some(lane);
             }
-            self.image_admission.as_ref().unwrap()
-        } else {
-            &self.rules
-        };
-        lane.try_send((job, charge)).map_err(|_| Fault::Busy)
+            return self.image_admission.as_ref().unwrap().submit((job, charge));
+        }
+        self.rules.try_send((job, charge)).map_err(|_| Fault::Busy)
     }
     pub(crate) fn simulate(&self, query: crate::rules::Simulation) {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
