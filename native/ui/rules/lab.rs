@@ -3,7 +3,7 @@
 use super::*;
 use crate::ui::cards::prefix;
 use crate::ui::rule_editor::apps;
-use cliploom::rules::{Execution, Missing, Report, Sample, conditions::Field};
+use cliploom::rules::{Execution, Missing, Report, Sample, SaveOptions, conditions::Field};
 use zeroize::Zeroize;
 
 mod cases;
@@ -12,6 +12,28 @@ mod merge;
 
 pub(super) const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";
 const RICH: (&str, &str) = ("阅读指南", "<p>阅读<strong>指南</strong></p>");
+
+fn save_caption(options: &SaveOptions) -> String {
+    match (options.group.is_empty(), options.plain_text) {
+        (true, true) => "历史仅保留纯文本".to_owned(),
+        (true, false) => String::new(),
+        (false, true) => format!("历史分组「{}」 · 仅保留纯文本", options.group),
+        (false, false) => format!("历史分组「{}」", options.group),
+    }
+}
+
+fn destination(ui: &mut Ui<'_>, save: &SaveOptions) {
+    if !save.is_empty() {
+        let note = save_caption(save);
+        ui.text(&note)
+            .w_fill()
+            .font_medium()
+            .text_size(13)
+            .text_color(TEAL)
+            .truncate()
+            .tooltip(&note);
+    }
+}
 
 pub(super) struct Lab {
     change: Change,
@@ -98,12 +120,19 @@ impl Lab {
         let Some(spec) = spec else {
             return;
         };
-        if matches!(spec.hook, Hook::Copy | Hook::Flow)
+        let rich_save = spec.hook == Hook::Save
             && spec
-                .steps
+                .conditions
+                .tests
                 .iter()
-                .filter(|step| step.enabled)
-                .any(|step| rule_editor::inspect::requires_html(s, step.op))
+                .any(|t| t.field == Field::Kind && t.value == "html" && !t.not);
+        if rich_save
+            || matches!(spec.hook, Hook::Copy | Hook::Flow)
+                && spec
+                    .steps
+                    .iter()
+                    .filter(|step| step.enabled)
+                    .any(|step| rule_editor::inspect::requires_html(s, step.op))
         {
             self.sample.text = RICH.0.into();
             self.sample.html = Some(RICH.1.into());
@@ -167,6 +196,8 @@ impl Lab {
             "暂停普通规则时保护仍生效"
         } else if s.rules().paused {
             "按恢复后的顺序联测，保留暂停状态"
+        } else if self.hook == Hook::Save {
+            "只预览入库结果，分组不改变收藏和保留期限"
         } else if self.hook == Hook::Copy && !s.writeback_enabled() {
             "未开启回写，剪贴板输出仅供模拟"
         } else {
@@ -565,6 +596,10 @@ impl Lab {
                                         )
                                         .w_fill()
                                         .text_color(WARN);
+                                    } else if self.hook == Hook::Save {
+                                        ui.text("先执行复制规则，再用待存副本核对分组和保留格式。")
+                                            .w_fill()
+                                            .text_color(TEAL);
                                     }
                                     ui.text("联测不会读取系统剪贴板、保存样本或发送粘贴按键。")
                                         .w_fill()
@@ -954,6 +989,14 @@ fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool, book
     .line_height(18)
     .w_fill()
     .text_color(if r.positive { TEAL } else { WARN });
+    if r.history.is_some()
+        && !r
+            .source_check
+            .as_ref()
+            .is_some_and(|check| check.hide_outputs)
+    {
+        destination(ui, &r.save);
+    }
     if outputs {
         if r.source_check.as_ref().is_some_and(|c| c.hide_outputs) {
             hint(ui, "有禁止保存的情况，已隐藏输出正文");

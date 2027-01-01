@@ -687,7 +687,13 @@ fn original_excerpt(
 fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<Pin> {
     let mut inspect = None;
     ui.scroll().fill().gap(11).py(4).children(|ui| {
-        ui.text("复制时已整理").font_bold().text_size(18);
+        ui.text(if retained_plain_text(s, row) {
+            "保存时已移除 HTML"
+        } else {
+            "复制时已整理"
+        })
+        .font_bold()
+        .text_size(18);
         ui.text("只保留整理结果，无法恢复处理前的内容。")
             .w_fill()
             .text_size(14)
@@ -727,7 +733,14 @@ fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<P
                     }
                 })
                 .collect::<Vec<_>>();
-            if !actions.is_empty() {
+            let save = spec.hook == cliploom::rules::Hook::Save;
+            if save {
+                ui.text("该版本仅保留历史纯文本，原格式无法从这条记录恢复。")
+                    .w_fill()
+                    .text_size(14)
+                    .line_height(21)
+                    .text_color(MUTED);
+            } else if !actions.is_empty() {
                 ui.text(format!("该版本的历史配置　{}", actions.join(" → ")))
                     .w_fill()
                     .text_size(14)
@@ -736,7 +749,11 @@ fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<P
             }
             ui.key(("inspect-history", pin), |ui| {
                 if ui
-                    .button("查看复制规则")
+                    .button(if save {
+                        "查看保存规则"
+                    } else {
+                        "查看复制规则"
+                    })
                     .outline()
                     .disabled(ime || s.busy() || s.updating_rules() || s.library_blocked())
                     .clicked()

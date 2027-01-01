@@ -148,6 +148,8 @@ impl Lab {
                     if self.hook == Hook::Block {
                         ui.text("无法判定时仍会阻止保存。发布需要明确命中的样本。")
                             .text_color(WARN);
+                    } else if self.hook == Hook::Save {
+                        hint(ui, "先执行复制规则，再用待存副本核对分组和保留格式。");
                     }
                 }
             });
@@ -180,7 +182,9 @@ impl Lab {
                 };
                 ui.text(status).text_size(13).text_color(color);
                 if self.comparing {
-                    let advisory = if self.hook == Hook::Copy && report.source_check.is_some() {
+                    let advisory = if self.hook == Hook::Save {
+                        "按待存副本匹配。对照样本不会写入历史。"
+                    } else if self.hook == Hook::Copy && report.source_check.is_some() {
                         "仅主样本用于发布。实际来源可能未核实，请查看轨迹。"
                     } else if self.hook == Hook::Copy {
                         "仅主样本用于发布。对照不读写系统。"
@@ -347,6 +351,9 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool,
                         });
                 }
             });
+    }
+    if !hidden(r) && r.history.is_some() {
+        destination(ui, &r.save);
     }
     if comparing {
         return;

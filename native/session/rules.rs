@@ -195,8 +195,29 @@ impl<H: Host> Session<H> {
     fn candidate_from(&self, base: &Book, change: Change) -> Result<Arc<Book>, &'static str> {
         let mut next = base.clone();
         next.apply(base.revision, change)?;
+        if !self.is_saved()
+            && next.entries.iter().any(|r| {
+                r.draft
+                    .iter()
+                    .chain(&r.versions)
+                    .any(|spec| spec.hook == Hook::Save)
+            })
+        {
+            return Err("保存前整理仅可用于本机历史");
+        }
         plan::validate(&next, &self.templates)?;
         Ok(Arc::new(next))
+    }
+    /// Existing memberships are separate from a versioned rule's destination.
+    /// Even when rules are paused, a later resumption can recreate that name.
+    pub fn group_has_rule(&self, group: &str) -> bool {
+        !group.is_empty()
+            && self.is_saved()
+            && self.rules().entries.iter().any(|r| {
+                r.enabled
+                    && r.published()
+                        .is_some_and(|spec| spec.hook == Hook::Save && spec.save.group == group)
+            })
     }
     fn commit_rule_book(
         &mut self,

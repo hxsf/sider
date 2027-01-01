@@ -41,7 +41,7 @@ impl Lab {
     }
 
     pub(super) fn matrix(&mut self, ui: &mut Ui<'_>, r: &Report, wide: bool, busy: bool) {
-        let copy = self.hook == Hook::Copy;
+        let copy = matches!(self.hook, Hook::Copy | Hook::Save | Hook::Block);
         let expanded = self.expanded;
         if wide {
             ui.row()
@@ -180,6 +180,11 @@ impl Lab {
                                 }
                             ),
                         );
+                        if !r.source_check.as_ref().is_some_and(|c| c.hide_outputs)
+                            && row.history.is_some()
+                        {
+                            destination(ui, &row.save);
+                        }
                         details(ui, row);
                     });
             }

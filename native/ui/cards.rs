@@ -1702,10 +1702,14 @@ impl Panel {
                         })
                         .collect::<Vec<_>>()
                         .join(" → ");
-                    ui.text("复制时已整理 · 仅保留历史副本，无法恢复处理前的内容")
-                        .w_fill()
-                        .font_medium()
-                        .text_size(14);
+                    ui.text(if retained_plain_text(s, &row) {
+                        "保存时已移除 HTML · 只保留纯文本，无法恢复原格式"
+                    } else {
+                        "复制时已整理 · 仅保留历史副本，无法恢复处理前的内容"
+                    })
+                    .w_fill()
+                    .font_medium()
+                    .text_size(14);
                     ui.text(read::history_effect(s, target.is_some()))
                         .w_fill()
                         .text_color(MUTED)
@@ -2153,6 +2157,16 @@ pub(super) fn entry_summary(row: &Entry) -> String {
 }
 pub(super) fn source(row: &Entry) -> String {
     short_name(row.origin.application_name(), 24, "未知")
+}
+
+/// Only a pinned beforeSave rule that really removed HTML is attached to a
+/// history event. A grouping-only match doesn't describe a format change.
+pub(super) fn retained_plain_text(s: &State, row: &Entry) -> bool {
+    row.applied.iter().any(|pin| {
+        s.rules()
+            .pinned(*pin)
+            .is_some_and(|spec| spec.hook == cliploom::rules::Hook::Save && spec.save.plain_text)
+    })
 }
 
 pub(super) fn application_label(original: &str) -> String {

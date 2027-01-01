@@ -340,6 +340,9 @@ impl Sheet {
                     }
                     group_field(ui, &mut self.name, busy);
                     paragraph(ui, "重命名和解散分组都不会改变记录的星标。");
+                    if self.group.as_deref().is_some_and(|name| s.group_has_rule(name)) {
+                        paragraph(ui, "保存规则仍使用原组名。重命名后，新记录命中时会重新建立原组。");
+                    }
                     enabled &=
                         valid_name(&self.name) && self.group.as_deref() != Some(self.name.trim());
                     label = "重命名";
@@ -358,6 +361,9 @@ impl Sheet {
                         ui,
                         &format!("只解散分组，保留组内 {count} 条记录和原有星标。"),
                     );
+                    if self.group.as_deref().is_some_and(|name| s.group_has_rule(name)) {
+                        paragraph(ui, "该组有保存规则。新记录命中时会重新建组，若不需要，请先停用或修改规则。");
+                    }
                     label = "确认解散";
                 }
             });

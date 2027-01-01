@@ -3,6 +3,7 @@
 mod lab;
 mod publication;
 mod published;
+mod saving;
 use super::*;
 use cliploom::{
     rules::{

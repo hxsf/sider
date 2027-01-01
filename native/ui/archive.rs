@@ -1397,7 +1397,12 @@ fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
             })
             .collect::<Vec<_>>()
             .join(" → ");
-        ui.text(format!("复制时整理 · {names}"))
+        let stage = if cards::retained_plain_text(s, row) {
+            "保存时已移除 HTML"
+        } else {
+            "复制时整理"
+        };
+        ui.text(format!("{stage} · {names}"))
             .text_color(MUTED)
             .w_fill()
             .text_size(13);
