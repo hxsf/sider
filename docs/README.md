@@ -1,8 +1,10 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B33 日用试用版](m1/README.md) · 0.5.0-alpha.23**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
+**[B36 日用试用版](m1/README.md) · 0.5.0-alpha.26**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
 
-**[B33 交付与实测](acceptance/b33/README.md)**　可按内容[自动归组或只留文字](m1/rules.md#保存前整理)，也可以[调整手动步骤](m1/actions.md#调整手动步骤)。[原生窗口与响应](acceptance/b32/README.md) · [架构逐项核对](acceptance/b32/architecture.md) · [M0 进度](m0/progress.md) · [M1 进度](m1/progress.md)。M0、M1 尚未全部签收。
+**[B36 交付与实测](acceptance/b36/README.md)**　[三种输出](m1/actions.md#选择本次输出) · [为什么命中这条规则](m1/rules.md#查看本次命中的粘贴规则) · [保存前自动归组](m1/rules.md#保存前整理) · [手动调序](m1/actions.md#调整手动步骤)
+
+[M0 进度](m0/progress.md) · [M1 进度](m1/progress.md) · [架构复核](acceptance/b32/architecture.md) · [三轮响应时间](acceptance/b32/performance.md)。尚未全部签收。
 
 | 想做什么 | 从这里开始 |
 |---|---|

@@ -2,20 +2,22 @@
 
 Cliploom 是用 Rust 和 CPUI 开发的原生剪贴板历史面板。可以找回文字和截图、保留文字格式、清理网址，也能把常用步骤做成模板和规则。默认由你核对后复制，到目标窗口按系统粘贴键。
 
-**[B33 交付与实测](docs/acceptance/b33/README.md)**　可按内容[自动归组或只留文字](docs/m1/rules.md#保存前整理)，也可以[调整手动步骤](docs/m1/actions.md#调整手动步骤)。[原生窗口与响应](docs/acceptance/b32/README.md) · [架构逐项核对](docs/acceptance/b32/architecture.md) · [M0 进度](docs/m0/progress.md) · [M1 进度](docs/m1/progress.md)。M0、M1 尚未全部签收。
+**[B36 交付与实测](docs/acceptance/b36/README.md)**　[三种输出](docs/m1/actions.md#选择本次输出) · [为什么命中这条规则](docs/m1/rules.md#查看本次命中的粘贴规则) · [保存前自动归组](docs/m1/rules.md#保存前整理) · [手动调序](docs/m1/actions.md#调整手动步骤)
 
-**B33 日用试用版 · 0.5.0-alpha.23**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
+[M0 进度](docs/m0/progress.md) · [M1 进度](docs/m1/progress.md) · [架构复核](docs/acceptance/b32/architecture.md) · [三轮响应时间](docs/acceptance/b32/performance.md)。尚未全部签收。
+
+**B36 日用试用版 · 0.5.0-alpha.26**　Apple Silicon Mac 和 Windows ARM64 可以搜索文字、按编号选卡，或连续取用资料库里的多条记录。首次打开默认不记录，图片记录需单独开启。
 
 [B27 图标与配色](docs/m1/icons.md) · [来源与搜索](docs/m1/sources.md) · [B25 实拍与核对](docs/m1/shelf.md) · [原稿对照](docs/m1/design.md) · [日用指南](docs/m1/README.md) · [资料库](docs/m1/archive.md) · [图片与富文本](docs/m1/media.md) · [动作](docs/m1/actions.md) · [模板](docs/m1/templates.md) · [规则与流程](docs/m1/rules.md) · [合并规则](docs/m1/merge.md) · [B22 实测和文件核对](docs/m1/input.md) · [M1 进度](docs/m1/progress.md)
 
-![B33 用本机应用图标和主色显示卡片。合成示例中已允许发送，实际默认仅复制。](docs/acceptance/b33/images/system-icons.png)
+![B36 用本机应用图标和主色显示卡片。合成示例中已允许发送，实际默认仅复制。](docs/acceptance/b36/images/system-icons.png)
 
 ## 选择平台
 
 | 平台 | 试用包 | 默认呼出面板 | 在目标窗口粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B33.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B33.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B36.zip`，打开 Cliploom.app | **Option + V（⌥V）** | **Command + V** |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B36.zip`，运行 Cliploom.exe | **Alt + V** | **Ctrl + V** |
 
 **升级后以设置页的键位为准。** 已保存的旧组合会保留。首次设置可点「设置面板快捷键」。日后打开「偏好设置」，在「呼出底部面板」一行点「重新录制」。按下组合，全部松开后按 Enter 或点「保存快捷键」。面板键在这台设备上保留，即使没有开启历史。详见[录制与停用快捷键](docs/m1/README.md#录制与停用快捷键)。
 

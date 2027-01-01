@@ -1,0 +1,2 @@
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=4 ui_passes=51 hidden_passes=0 resets=9 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0

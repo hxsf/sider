@@ -1,6 +1,6 @@
 # Cliploom M1 · 日用指南
 
-**B33 · 0.5.0-alpha.23 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b33/README.md)
+**B36 · 0.5.0-alpha.26 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b36/README.md)
 
 **升级前**　B29 起首次打开旧资料库就会迁移。B30 首次保存规则变更会写入新版规则格式。保存「保存前整理」草稿后，B32 及更早版本无法识别新规则。请继续使用当前版或更新版本。[历史升级](media.md#打开旧资料库) · [规则升级](rules.md#从旧版升级)
 
@@ -8,14 +8,14 @@
 
 [B27 图标与配色](icons.md) · [来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B33 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b33/images/system-icons.png)
+![B36 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b36/images/system-icons.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B33.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B33.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B36.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B36.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -92,6 +92,10 @@ Windows 系统使用深色应用时，无粘贴目标的宽面板也会跟随。
 Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一次复制也提供文字或 HTML 时优先走文字路径。图片最多 1,600 万像素，临时模式单张不超过 8 MiB，本机历史单张不超过 12 MiB。**B29 首次打开旧库就会升级，纯文字库也一样。升级后不能用 B28 或更早版本打开。** 详见[打开旧资料库](media.md#打开旧资料库)。
 
 ### 保留文字格式
+
+在「动作」里手动处理带 HTML 的文字时，可以在原始格式、原来的纯文本和当前处理结果之间切换。点「保留格式」后只提供复制，先前的粘贴目标会释放。切回「处理结果」会按原来的步骤重算。**要真正写进剪贴板，还需点相应的复制按钮。** 详见[选择本次输出](actions.md#选择本次输出)。
+
+![紧凑面板切到纯文本，保留手动步骤，未改写原记录](../acceptance/b34/images/outputs-compact-plain.png)
 
 在未添加动作的文字预览中，若有「保留格式」，选中后核对 HTML 源码和纯文本备选，再点「复制富文本」。接收应用可以选择其中一种。若仅需文字，点「复制纯文本」或「复制」。
 
@@ -228,6 +232,8 @@ B28 会直接使用已有设置匹配之后的复制，**不需要为了升级�
 
 ## 重启和恢复
 
+上次未正常退出时，打开应用先核对「记录已暂停」等提示和已保存内容。确认可以继续后再点「继续记录」。若需要重新设置遮盖词，先按[恢复说明](#恢复遮盖与保留历史)处理。系统剪贴板为空也不会替你恢复记录。
+
 历史保存在当前系统用户的 Cliploom 数据目录，使用 SQLCipher。Mac 由系统钥匙串保管密钥，Windows 用当前用户的 DPAPI 保护密钥。同一份应用正常退出后可恢复记录、暂停或全部停止状态。遮盖词本身不会持久保存，使用过遮盖时需重新设置或明确停用后再继续。发送按键和直接增强不会随本机历史自动开启。
 
 若提示上次未正常退出，请核对记录状态再主动继续。若提示本机历史尚未解锁，请保留原库和系统密钥，检查系统解锁状态后再点「重试本机历史」。
@@ -239,6 +245,8 @@ B28 会直接使用已有设置匹配之后的复制，**不需要为了升级�
 **Windows ARM64**　Tiny11 客机用 B18 新建本机历史，重开后核对遮盖并保留了两条记录和一条收藏。B16 的媒体恢复和 B17 沿用旧库的结果按各自构建记录，详见下方实测页。
 
 ## 本版范围
+
+[B36 图片采集与双端检查](../acceptance/b36/README.md) · [B35 首开与恢复](../acceptance/b35/README.md) · [B34 三种输出、原位合并和中断恢复](../acceptance/b34/README.md)
 
 [B33 保存和调序](../acceptance/b33/README.md) · [B32 原生复核和三轮负载](../acceptance/b32/README.md) · [B31 跨来源与手动粘贴](../acceptance/b31/README.md) · [B30 自动粘贴接收端](../acceptance/b30/README.md)
 
