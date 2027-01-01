@@ -572,13 +572,26 @@ impl Panel {
                 "去除首尾空白后粘贴纯文本。原样格式无法核实时停止。"
             },
             |ui| {
-                self.binding_control(
-                    ui,
-                    s,
-                    Binding::Direct,
-                    capable && active && s.send_enabled && s.can_send(),
-                    false,
-                )
+                if cfg!(target_os = "macos") && capable && active && s.send_enabled && !s.can_send()
+                {
+                    if ui
+                        .button("打开系统设置")
+                        .small()
+                        .outline()
+                        .disabled(s.busy())
+                        .clicked()
+                    {
+                        s.open_send_settings();
+                    }
+                } else {
+                    self.binding_control(
+                        ui,
+                        s,
+                        Binding::Direct,
+                        capable && active && s.send_enabled && s.can_send(),
+                        false,
+                    )
+                }
             },
         );
     }

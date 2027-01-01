@@ -1009,6 +1009,24 @@ impl<H: Host> Session<H> {
             Recording::On => self.set_recording(Recording::Paused),
         }
     }
+    pub fn open_send_settings(&mut self) {
+        if self.screen == Screen::Settings
+            && self.visible
+            && !self.busy()
+            && self.send_enabled
+            && self.can_configure_direct()
+            && !self.can_send()
+            && !self.workers.events.pending_panel_close()
+        {
+            let opened = self.host.as_ref().is_some_and(Host::open_send_settings);
+            self.message = Some(if opened {
+                "完成后请从目标窗口重新呼出"
+            } else {
+                "请从系统设置核对 Cliploom 的辅助功能权限"
+            });
+            self.wake();
+        }
+    }
     pub fn set_send(&mut self, enabled: bool) {
         if self.quit || self.locked || self.recording == Recording::Stopped {
             return;
@@ -1026,7 +1044,13 @@ impl<H: Host> Session<H> {
             }
         }
         self.resume_monitor();
-        self.message = Some(if self.send_enabled {
+        self.message = Some(if self.send_enabled && !self.can_send() {
+            if cfg!(target_os = "macos") {
+                "系统尚未允许发送按键，当前仅能复制"
+            } else {
+                "暂时无法发送按键，当前仅能复制"
+            }
+        } else if self.send_enabled {
             "请在目标窗口用快捷键重新呼出"
         } else {
             "仅复制模式 · 不会发送按键"

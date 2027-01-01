@@ -2117,7 +2117,7 @@ fn classify(text: &str) -> (Kind, I, &'static str, Color) {
     }
 }
 pub(super) fn display_name(name: &str, max: usize) -> String {
-    short_name(name, max, "未知应用")
+    short_name(name, max, "未知")
 }
 
 fn short_name(name: &str, max: usize, fallback: &str) -> String {
@@ -2716,7 +2716,7 @@ mod tests {
     #[test]
     fn app_label_cannot_hide_or_reverse_its_action() {
         assert_eq!(display_name("A\nB\u{202e}cd", 5), "ABcd");
-        assert_eq!(display_name(" \n\r", 4), "未知应用");
+        assert_eq!(display_name(" \n\r", 4), "未知");
         assert_eq!(display_name("甲乙丙", 2), "甲乙…");
     }
     #[test]

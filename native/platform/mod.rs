@@ -254,6 +254,10 @@ pub trait Host: Sized + 'static {
     fn send_available(&self) -> bool;
     /// Only after a deliberate user action; no implicit permission prompts.
     fn request_send_access(&mut self) {}
+    /// Open only on the user's explicit settings-page action.
+    fn open_send_settings(&self) -> bool {
+        false
+    }
     fn released(&self) -> bool;
     /// A real card shortcut also needs a release check for its exact main-row
     /// key. Other hosts never advertise this path.

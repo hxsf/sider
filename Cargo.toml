@@ -1,6 +1,6 @@
 [package]
 name = "cliploom"
-version = "0.5.0-alpha.19"
+version = "0.5.0-alpha.20"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -47,7 +47,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "AuthSession", "SecBase", "SecItem", "SecKeychain"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFDictionary", "CFData", "CFString", "CFNumber"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
-    "std", "NSArray", "NSData", "NSString", "NSNotification", "NSDistributedNotificationCenter",
+    "std", "NSArray", "NSData", "NSString", "NSURL", "NSNotification", "NSDistributedNotificationCenter",
     "NSObject", "NSRunLoop", "NSThread", "NSDate", "NSDictionary", "NSKeyValueObserving"
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [

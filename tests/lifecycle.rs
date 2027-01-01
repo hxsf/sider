@@ -44,6 +44,7 @@ struct State {
     hold_body: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     hold_receipt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     authorized: AtomicBool,
+    settings_opened: AtomicUsize,
     deny_send_once: AtomicBool,
     revoke_at_send_check: Mutex<Option<Epoch>>,
     direct_bound: AtomicBool,
@@ -206,6 +207,10 @@ impl Host for Device {
             epoch.revoke();
         }
         !self.0.deny_send_once.swap(false, SeqCst) && self.0.authorized.load(SeqCst)
+    }
+    fn open_send_settings(&self) -> bool {
+        self.0.settings_opened.fetch_add(1, SeqCst);
+        true
     }
     fn set_send_enabled(&mut self, enabled: bool) {
         self.0.allow_target_inspection.store(enabled, SeqCst);
@@ -1799,4 +1804,31 @@ fn slow_provider_cannot_spend_the_remaining_paste_ticket_on_a_new_direct_read() 
         let permit: Permit = Arc::new(|| true);
         cliploom::engine::direct(&d, 2, &Policy::default(), &permit).is_err()
     });
+}
+
+#[test]
+fn send_settings_require_an_explicit_visible_action_and_never_resume_recording() {
+    let mut r = Rig::ready();
+    let opened = || r.host.0.settings_opened.load(SeqCst);
+    r.app.open_send_settings();
+    r.app.set_recording(Recording::Paused);
+    r.app.show_settings();
+    r.app.open_send_settings();
+    assert_eq!(opened(), 0);
+    r.host.0.authorized.store(false, SeqCst);
+    r.app.pump();
+    let calls = r.host.0.reads.load(SeqCst);
+    assert_eq!(opened(), 0);
+    r.app.open_send_settings();
+    assert_eq!(opened(), 1);
+    assert!(r.app.direct_key.is_none());
+    assert_eq!(r.app.recording, Recording::Paused);
+    r.app.set_send(false);
+    r.app.open_send_settings();
+    r.app.dismiss();
+    r.app.open_send_settings();
+    assert_eq!(opened(), 1);
+    assert_eq!(r.host.0.reads.load(SeqCst), calls);
+    assert_eq!(r.host.0.writes.load(SeqCst), 0);
+    assert_eq!(r.host.0.sends.load(SeqCst), 0);
 }

@@ -345,6 +345,20 @@ impl Host for Desktop {
     fn send_available(&self) -> bool {
         self.state.send_enabled.get() && self.state.suspended.get() == 0 && focus::trusted()
     }
+    fn open_send_settings(&self) -> bool {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSURL, ns_string};
+        if !self.state.send_enabled.get()
+            || self.state.suspended.get() != 0
+            || self.state.stopped.get()
+        {
+            return false;
+        }
+        NSURL::URLWithString(ns_string!(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ))
+        .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+    }
     fn request_send_access(&mut self) {
         self.state.forget();
         if self.state.send_enabled.get() && self.state.suspended.get() == 0 {

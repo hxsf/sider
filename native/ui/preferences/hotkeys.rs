@@ -142,12 +142,10 @@ impl Panel {
                     "勾选「允许发送按键」后即可录制"
                 } else if !s.can_send() {
                     "请在系统能力中查看发送状态"
+                } else if s.recording == Recording::Paused {
+                    "暂停时每次先询问，继续记录时解绑此键"
                 } else {
-                    if s.recording == Recording::Paused {
-                        "暂停时每次先询问，继续记录时解绑此键"
-                    } else {
-                        "仅处理当前剪贴板，不取上一条历史"
-                    }
+                    "仅处理当前剪贴板，不取上一条历史"
                 };
                 for (which, name, help) in [
                     (
@@ -202,6 +200,24 @@ impl Panel {
                             style.control_height = 42.;
                             style.font_size = 15.;
                             ui.with_theme(style, |ui| {
+                                if cfg!(target_os = "macos")
+                                    && !panel
+                                    && capable
+                                    && active
+                                    && s.send_enabled
+                                    && !available
+                                {
+                                    if ui
+                                        .button("打开系统设置")
+                                        .w(if w < 960. { 123 } else { 143 })
+                                        .outline()
+                                        .disabled(s.busy())
+                                        .clicked()
+                                    {
+                                        s.open_send_settings();
+                                    }
+                                    return;
+                                }
                                 if ui
                                     .button(if key.is_none() {
                                         "录制快捷键"
