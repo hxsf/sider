@@ -1,8 +1,11 @@
 //! Reproducible review frames. Uses only the fixture's synthetic board and
 //! CPUI's in-memory PNG encoder, with no access to the desktop clipboard.
-use super::{Fixture, InputKey, NativeEvent, Recording, Role, Screen, Session};
+use super::{
+    Action, Binding, Fixture, InputKey, Key, NativeEvent, Recording, Role, Screen, Session,
+};
 use cliploom::rules::{Spec, book::Change};
 use cpui::{Bitmap, ClipboardImage};
+use std::fmt::Write;
 use std::path::Path;
 
 pub(super) fn save(f: &mut Fixture, dir: &Path, name: &str) {
@@ -114,7 +117,6 @@ fn setup_and_example_keep_both_history_choices_and_demo_isolation() {
 }
 
 fn lock_temporary_rules(f: &mut Fixture) {
-    f.click("开启本次记录");
     f.wait(Session::primed);
     f.publish("temporary event");
     let s = f.shell.session.as_mut().unwrap();
@@ -137,70 +139,204 @@ fn lock_temporary_rules(f: &mut Fixture) {
     assert!(f.state().temporary_rules_ended() && f.state().rules().entries.is_empty());
 }
 
+// Stable names for review scripts. Exercise both sides of the changes in
+// root padding, privacy note, shortcut layout, label width and desktop page.
+const SETUP_SIZES: &[(&str, f32, f32)] = &[
+    ("-min", 360., 300.),
+    ("-tiny", 360., 330.),
+    ("-pre-edge", 360., 351.),
+    ("-edge", 360., 352.),
+    ("-pre-portrait", 360., 369.),
+    ("-portrait", 360., 370.),
+    ("-tight", 360., 389.),
+    ("-normal", 360., 390.),
+    ("-pre-buttons", 484., 300.),
+    ("-buttons", 485., 300.),
+    ("-pre-split", 639., 300.),
+    ("-split", 640., 300.),
+    ("-split-pad", 640., 352.),
+    ("-pre-caps", 640., 419.),
+    ("-caps", 640., 420.),
+    ("-pre-type", 749., 300.),
+    ("-type", 750., 300.),
+    ("-short", 768., 324.),
+    ("-tablet", 768., 528.),
+    ("-pre-inset", 849., 352.),
+    ("-inset", 850., 352.),
+    ("-pre-wide", 899., 490.),
+    ("-wide-short", 900., 300.),
+    ("-pre-small", 900., 489.),
+    ("-small", 900., 490.),
+    ("-reference", 1030., 576.),
+    ("", 1044., 610.),
+];
+
+#[derive(Default)]
+struct SetupReport {
+    csv: String,
+    issues: Vec<String>,
+}
+
+impl SetupReport {
+    // Only synthetic frame IDs, control IDs and coordinates are exported.
+    // Report every failure together so a single run can compare platforms.
+    fn check(&mut self, f: &Fixture, name: &str, ended: bool) {
+        let frame = f.surface.snapshot();
+        let (w, h) = (frame.width as f64, frame.height as f64);
+        let tree = f.ctx.accessibility();
+        let mut record = |id: &str, role: Role, expected: &str, left: f64, top: f64| {
+            let button = role == Role::Button;
+            let bounds = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == role
+                        && if button {
+                            n.label() == Some(expected) && !n.is_disabled()
+                        } else {
+                            n.value()
+                                .or_else(|| n.label())
+                                .is_some_and(|value| value.contains(expected))
+                        }
+                })
+                .and_then(|(_, n)| n.bounds());
+            let Some(b) = bounds else {
+                writeln!(self.csv, "{name},{w},{h},{id},,,,,missing").unwrap();
+                self.issues.push(format!("{name} ({w}×{h}) missing {id}"));
+                return (left, top);
+            };
+            let pass = b.x0 >= left
+                && b.x1 <= w
+                && b.y0 >= top
+                && if button {
+                    b.height() >= 32. && b.width() >= 32. && b.y1 <= h - 6.
+                } else {
+                    b.height() >= 12. && b.y1 < h
+                };
+            writeln!(
+                self.csv,
+                "{name},{w},{h},{id},{},{},{},{},{}",
+                b.x0,
+                b.y0,
+                b.x1,
+                b.y1,
+                if pass { "ok" } else { "fail" }
+            )
+            .unwrap();
+            if !pass {
+                self.issues
+                    .push(format!("{name} ({w}×{h}) {id} {b:?} after {left},{top}"));
+            }
+            (b.x1, b.y1)
+        };
+        let full = w >= 900. && h >= 490.;
+        let (_, mut bottom) = record(
+            "title",
+            Role::Label,
+            if ended {
+                "记录已关闭"
+            } else {
+                "从下一次复制开始记录"
+            },
+            0.,
+            0.,
+        );
+        for (id, text) in [
+            (
+                "reason",
+                if ended {
+                    "已清除临时规则"
+                } else {
+                    "开启前"
+                },
+            ),
+            ("session", "锁屏或退出清空"),
+            ("local", "64 MiB"),
+            ("resume", "继续记录或保持暂停"),
+            ("privacy", "已排除"),
+            ("paste", "原生粘贴键"),
+        ] {
+            if full && id == "resume" {
+                continue;
+            }
+            bottom = record(id, Role::Label, text, 0., bottom).1;
+        }
+        if full {
+            bottom = record("resume", Role::Label, "继续记录或保持暂停", 0., bottom).1;
+        }
+        let (_, key_end) = record(
+            "record",
+            Role::Button,
+            "录制面板快捷键",
+            0.,
+            if w < 640. { bottom } else { 0. },
+        );
+        let mut left = 0.;
+        for (id, button) in [
+            ("later", "暂不开启"),
+            ("example", "试用示例"),
+            ("memory", "开启本次记录"),
+            ("library", "在本机保留历史"),
+        ] {
+            left = record(id, Role::Button, button, left, bottom.max(key_end)).0;
+        }
+    }
+
+    fn verify(self) {
+        assert!(self.issues.is_empty(), "{}", self.issues.join("\n"));
+    }
+
+    fn shortcuts(&mut self, root: Option<&Path>) {
+        for (name, w, h, key) in [
+            ("u10-unbound", 360., 300., None),
+            (
+                "u10-chord",
+                360.,
+                300.,
+                Some(Key::CTRL | Key::ALT | Key::SHIFT),
+            ),
+            ("u10-chord-caps", 640., 420., Some(Key::CTRL | Key::SHIFT)),
+            (
+                "u10-chord-wide",
+                900.,
+                352.,
+                Some(Key::CTRL | Key::ALT | Key::SHIFT),
+            ),
+        ] {
+            let mut f = Fixture::new_library(w, h);
+            let key = key.map(|mods| Key::new(mods, ' ').unwrap());
+            f.shell
+                .session
+                .as_mut()
+                .unwrap()
+                .set_binding(Binding::Panel, key)
+                .unwrap();
+            f.wait(|s| !s.is_saving());
+            assert_eq!(f.state().panel_key, key);
+            self.check(&f, name, false);
+            if let Some(root) = root {
+                save(&mut f, root, name);
+            } else {
+                f.click("录制面板快捷键");
+                assert_eq!(f.state().recording_key(), Some(Binding::Panel));
+                f.key(InputKey::Escape);
+                assert_eq!(f.state().panel_key, key);
+            }
+            assert_eq!(f.state().stats(), (0, 0, 0));
+        }
+    }
+}
+
 #[test]
 fn setup_explains_retention_and_why_temporary_recording_stopped() {
-    for (w, h) in [
-        (360., 300.),
-        (360., 352.),
-        (360., 370.),
-        (640., 300.),
-        (640., 352.),
-        (750., 300.),
-        (768., 324.),
-        (768., 528.),
-        (900., 300.),
-        (900., 490.),
-        (1044., 610.),
-    ] {
+    let mut report = SetupReport::default();
+    for &(tag, w, h) in SETUP_SIZES {
         let mut f = Fixture::new_library(w, h);
         assert!(!f.exposed("已清除临时规则"));
-        for ended in [false, true] {
-            let mut labels = vec![];
-            if ended {
-                lock_temporary_rules(&mut f);
-                labels.extend(["记录已关闭", "已清除临时规则"]);
-            }
-            labels.extend(["锁屏或退出清空", "继续记录或保持暂停"]);
-            // Check actual lines of text, not a button tooltip or description.
-            let tree = f.ctx.accessibility();
-            let mut bottom = 0.;
-            for text in labels {
-                let (_, label) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, n)| {
-                        n.role() == Role::Label
-                            && n.value()
-                                .or_else(|| n.label())
-                                .is_some_and(|value| value.contains(text))
-                    })
-                    .unwrap_or_else(|| panic!("missing {text} on {w}×{h}"));
-                let b = label.bounds().unwrap();
-                assert!(
-                    b.x0 >= 0. && b.x1 <= w as f64 && b.y0 >= bottom && b.y1 < h as f64,
-                    "{text} on {w}×{h}: {b:?} after {bottom}"
-                );
-                bottom = b.y1;
-            }
-            for name in ["试用示例", "开启本次记录", "在本机保留历史"] {
-                let (_, button) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, n)| {
-                        n.role() == Role::Button && n.label() == Some(name) && !n.is_disabled()
-                    })
-                    .unwrap();
-                let b = button.bounds().unwrap();
-                assert!(
-                    b.x0 >= 0.
-                        && b.x1 <= w as f64
-                        && b.y0 >= bottom
-                        && b.y1 <= h as f64 - 6.
-                        && b.height() >= 32.,
-                    "{name} on {w}×{h}: {b:?}"
-                );
-            }
-        }
+        report.check(&f, &format!("u10{tag}"), false);
+        f.click("开启本次记录");
+        lock_temporary_rules(&mut f);
+        report.check(&f, &format!("u10-ended{tag}"), true);
         let before = f.state().stats();
         f.click("开启本次记录");
         f.wait(Session::primed);
@@ -208,6 +344,8 @@ fn setup_explains_retention_and_why_temporary_recording_stopped() {
         assert_eq!(f.state().count(), 0);
         assert_eq!(f.state().stats(), before);
     }
+    report.shortcuts(None);
+    report.verify();
 }
 
 #[test]
@@ -216,24 +354,31 @@ fn export_setup() {
     let name = std::env::var_os("CLIPLOOM_SETUP_REVIEW").unwrap();
     let root = Path::new(&name);
     std::fs::create_dir(root).unwrap();
-    for (tag, w, h) in [
-        ("", 1044., 610.),
-        ("-reference", 1030., 576.),
-        ("-small", 900., 490.),
-        ("-tablet", 768., 528.),
-        ("-tiny", 360., 330.),
-        ("-min", 360., 300.),
-        ("-edge", 360., 352.),
-        ("-portrait", 360., 370.),
-        ("-split", 640., 300.),
-        ("-short", 768., 324.),
-    ] {
+    let mut report = SetupReport {
+        csv: "frame,width,height,control,x0,y0,x1,y1,status\n".into(),
+        ..Default::default()
+    };
+    for &(tag, w, h) in SETUP_SIZES {
         let mut f = Fixture::new_library(w, h);
-        save(&mut f, root, &format!("u10{tag}"));
-        f.click("试用示例");
-        save(&mut f, root, &format!("u14{tag}"));
-        f.click("返回设置");
+        let name = format!("u10{tag}");
+        save(&mut f, root, &name);
+        report.check(&f, &name, false);
+        // Export via accessible activation even if the bounds check has
+        // found a clipped pointer target. The normal test clicks by location.
+        for button in ["试用示例", "返回设置", "开启本次记录"] {
+            assert!(f.action(f.button(button), Action::Click));
+            f.frame();
+            if button == "试用示例" {
+                assert_eq!(f.state().screen, Screen::Demo);
+                save(&mut f, root, &format!("u14{tag}"));
+            }
+        }
         lock_temporary_rules(&mut f);
-        save(&mut f, root, &format!("u10-ended{tag}"));
+        let name = format!("u10-ended{tag}");
+        save(&mut f, root, &name);
+        report.check(&f, &name, true);
     }
+    report.shortcuts(Some(root));
+    std::fs::write(root.join("setup-bounds.csv"), &report.csv).unwrap();
+    report.verify();
 }

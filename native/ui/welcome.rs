@@ -152,7 +152,10 @@ impl Panel {
                         .gap(if tight { 0 } else { 3 })
                         .children(|ui| {
                             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                ui.text("独立呼出面板").font_semibold().text_size(13);
+                                ui.text("独立呼出面板")
+                                    .font_semibold()
+                                    .text_size(13)
+                                    .line_height(17);
                                 self.binding_control(ui, s, Binding::Panel, s.has_platform(), true);
                             });
                             shortcut_hint(ui, s, true);
@@ -176,7 +179,12 @@ impl Panel {
                                 ui.text("呼出快捷面板").text_size(19).font_bold();
                                 ui.spacer();
                                 ui.row().w_fill().center().children(|ui| {
-                                    preferences::binding_caps(ui, s.panel_key, true)
+                                    // Ctrl / Alt / Shift are wider than the macOS symbols.
+                                    let large = cfg!(target_os = "macos")
+                                        || w >= 850.
+                                        || s.panel_key
+                                            .is_none_or(|k| k.modifiers().count_ones() == 1);
+                                    preferences::binding_caps(ui, s.panel_key, large);
                                 });
                                 ui.spacer();
                                 self.binding_control(ui, s, Binding::Panel, s.has_platform(), true);
@@ -188,7 +196,7 @@ impl Panel {
                                 ui.image(logo()).size(28, 28);
                                 ui.text("独立呼出面板").text_size(17).font_bold();
                             });
-                            if w >= 900. {
+                            if w >= 900. && chord(s.panel_key).chars().count() <= 12 {
                                 ui.row().w_fill().gap(12).items_center().children(|ui| {
                                     ui.text("设置面板快捷键").font_medium().text_color(MUTED);
                                     self.binding_control(
@@ -550,7 +558,9 @@ fn example_url(ui: &mut Ui<'_>, before: bool, narrow: bool, short: bool) {
 fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool, tight: bool) {
     let compact = w < 750.;
     let tall = w >= 640. && ui.window_size().1 >= 420.;
-    ui.column()
+    // Keep the shortcut and decisions reachable if an unusually long
+    // diagnostic or scaled font needs more room than the work area.
+    ui.scroll()
         .fill()
         .gap(if tall {
             15
@@ -569,6 +579,13 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool, tight: bool) {
                     20
                 } else {
                     24
+                })
+                .line_height(if tight {
+                    21
+                } else if compact || short {
+                    25
+                } else {
+                    30
                 })
                 .font_bold();
             ui.text(if s.library_blocked() {
@@ -630,13 +647,20 @@ fn introduction(ui: &mut Ui<'_>, s: &State, w: f32, short: bool, tight: bool) {
 fn policy_row(ui: &mut Ui<'_>, label: &str, value: &str, compact: bool) {
     line(ui);
     let size = if compact { 13 } else { 14 };
-    ui.row().fill().items_center().gap(8).children(|ui| {
-        ui.text(label)
-            .w(if compact { 76 } else { 108 })
-            .text_size(size)
-            .text_color(MUTED);
-        ui.text(value).w_fill().text_size(size).font_medium();
-    });
+    // Five platform-dependent ascent/descent boxes can otherwise push
+    // the controls below a 300-point window. Budget one line per row.
+    ui.row()
+        .fill()
+        .items_center()
+        .gap(8)
+        .line_height(if compact { 16 } else { 18 })
+        .children(|ui| {
+            ui.text(label)
+                .w(if compact { 76 } else { 108 })
+                .text_size(size)
+                .text_color(MUTED);
+            ui.text(value).w_fill().text_size(size).font_medium();
+        });
 }
 
 fn shortcut_hint(ui: &mut Ui<'_>, s: &State, narrow: bool) {
