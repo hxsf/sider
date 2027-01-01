@@ -6,11 +6,7 @@ use cliploom::{
     transform::Action as Transform,
 };
 
-const MARKDOWN: Step = Step {
-    op: Op::Template(Pin { id: 0, revision: 1 }),
-    enabled: true,
-    route: cliploom::rules::Route::History,
-};
+const MARKDOWN: Step = Step::new(Op::Template(Pin { id: 0, revision: 1 }));
 
 fn pair() -> (Spec, Spec) {
     let parent = Spec {
@@ -160,7 +156,7 @@ fn merging_can_return_to_the_independent_editor_or_save_only_the_original_slot()
         let rules = f.state().rules();
         let a = &rules.entries[0];
         let mut expected = a.published().unwrap().clone();
-        expected.steps.push(MARKDOWN);
+        expected.steps.push(Step { id: 2, ..MARKDOWN });
         assert!(a.draft.as_ref() == Some(&expected) && a.enabled && a.active == Some(1));
         assert!(
             a.versions == original.entries[0].versions && rules.entries[1] == original.entries[1]
@@ -176,14 +172,22 @@ fn wide_trial_only_publishes_the_reviewed_version_after_an_explicit_second_decis
     let original = f.state().rules().clone();
     run(&mut f, "运行联测");
     assert!(f.exposed("追加到「清理链接」新草稿并试算"));
+    assert!(f.exposed("顺序联测") && f.exposed("独立模板草稿"));
     start_merge(&mut f, true);
     cannot_publish(&f);
+    assert!(f.exposed("拟发布 v2") && f.exposed("不展示中间内容"));
     fill(&mut f, "联测标题");
     assert!(f.exposed("2 步均已执行") && f.exposed("沿用 v1") && f.exposed("发布并启用 v2"));
     assert!(f.exposed("[联测标题](https://example.com/guide?id=42#install)"));
+    assert!(f.exposed("输出为 https://example.com/guide?id=42#install"));
+    assert!(f.exposed("本次模拟标题为「联测标题」"));
+    f.click("执行轨迹");
+    assert!(f.exposed("步骤 #2 · 动作 v1") && f.exposed("纯文本 → 纯文本"));
+    f.click("返回结果");
     let stale = f.button("发布合并版本");
     f.click("清空补填");
     assert!(f.state().simulation().is_none() && !f.action(stale, Action::Click));
+    assert!(!f.exposed("联测标题") && !f.exposed("输出为 https://"));
     run(&mut f, "原位联测");
     fill(&mut f, "重新填写");
     assert!(!f.exposed("联测标题") && f.state().rules() == &original);
@@ -359,7 +363,7 @@ fn only_a_fresh_in_place_trial_can_publish_a_single_append() {
         assert!(a.enabled && a.active == Some(2) && a.versions.len() == 2);
         let mut expected = original.entries[0].published().unwrap().clone();
         assert!(a.versions[0] == expected);
-        expected.steps.push(MARKDOWN);
+        expected.steps.push(Step { id: 2, ..MARKDOWN });
         assert!(a.published() == Some(&expected));
         reveal_tail(&mut f);
         f.click("联测发布 · 生成 Markdown");
@@ -448,7 +452,10 @@ fn export_merge_ui() {
     ] {
         let capture =
             |f: &mut Fixture, page: &str| super::review::save(f, &dir, &format!("{name}-{page}"));
-        let mut f = open(w, h, pair());
+        let (mut a, mut b) = pair();
+        a.name = "净化链接".into();
+        b.name = "Markdown 链接".into();
+        let mut f = open(w, h, (a, b));
         run(&mut f, "运行联测");
         capture(&mut f, "stop");
         start_merge(&mut f, w >= 1100.);
@@ -457,11 +464,13 @@ fn export_merge_ui() {
             run(&mut f, "原位联测");
         }
         capture(&mut f, "fill");
-        fill(&mut f, "使用指南");
+        fill(&mut f, "模拟标题");
         if w < 1100. {
             f.click("输出对照");
         }
         capture(&mut f, "result");
+        f.click("执行轨迹");
+        capture(&mut f, "trace");
         untouched(&f);
     }
     let (mut f, _) = stopped_old_template();

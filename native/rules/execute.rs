@@ -1,7 +1,8 @@
 //! A deterministic evaluation of an immutable rule book. Simulation and
 //! actual events call this same function. It cannot perform IO.
 use super::{
-    Hook, Missing, Op, Pin, Report, Route, Sample, Step, book::Book, conditions::Truth, plan,
+    Execution, Hook, Invocation, Lane, Missing, Op, Pin, Report, Sample, Shape, TrialStep,
+    book::Book, conditions::Truth, plan,
 };
 use crate::{
     model::Policy,
@@ -10,6 +11,7 @@ use crate::{
     transform::{self, Action, Instruction},
 };
 use std::sync::Arc;
+use zeroize::Zeroize;
 
 mod cases;
 mod source_check;
@@ -28,7 +30,21 @@ pub(crate) struct Input {
     pub data: Arc<Payload>,
     pub source: Origin,
     pub target: Option<String>,
-    pub answers: Vec<Vec<Option<String>>>,
+    pub answers: Vec<Answer>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Answer {
+    pub invocation: Option<Invocation>,
+    pub values: Vec<Option<String>>,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        for value in self.values.iter_mut().flatten() {
+            value.zeroize();
+        }
+    }
 }
 
 pub(crate) struct Outcome {
@@ -44,6 +60,8 @@ pub(crate) struct Outcome {
     pub transient: bool,
     pub blocked: bool,
     positive: bool,
+    steps: Vec<TrialStep>,
+    first_output: Option<String>,
     stopped_by: Option<Pin>,
 }
 impl Outcome {
@@ -61,6 +79,8 @@ impl Outcome {
             transient: false,
             blocked: false,
             positive: false,
+            steps: vec![],
+            first_output: None,
             stopped_by: None,
         }
     }
@@ -69,6 +89,7 @@ impl Outcome {
         self.history = None;
         self.system = None;
         self.output = None;
+        self.first_output = None;
         self.positive = false;
         self.stopped_by = None;
         self.error = Some(e.into());
@@ -91,6 +112,9 @@ impl Outcome {
         Report {
             request,
             positive: self.positive,
+            certified: None,
+            steps: self.steps,
+            first_output: self.first_output,
             stopped_by: self.stopped_by,
             summary,
             trace: self.trace,
@@ -112,22 +136,27 @@ struct Run<'a> {
 impl Run<'_> {
     fn apply(
         &mut self,
-        step: &Step,
+        call: &Invocation,
         initial: &Arc<Payload>,
+        trial: Option<&mut Trial>,
     ) -> Result<(Arc<Payload>, bool), String> {
-        let (action, template) = match step.op {
+        let (action, template) = match call.step.op {
             Op::Transform(a) => (a, None),
             Op::Workflow(_) => return Err("流程未能展开".into()),
             Op::Template(pin) => {
                 let def = plan::definition(pin, &self.env.templates).ok_or("引用的模板不可用")?;
                 let definition = pattern::parse(&def.body)?;
-                let slot = self.slot;
+                let synthetic = trial.is_some();
+                let slot = trial.map_or(self.slot, |t| {
+                    t.slot(call, self.slot, self.input.answers.len())
+                });
                 self.slot += 1;
                 let values = self
                     .input
                     .answers
                     .get(slot)
-                    .cloned()
+                    .filter(|answer| answer.invocation.as_ref().map_or(synthetic, |p| p == call))
+                    .map(|answer| answer.values.clone())
                     .unwrap_or_else(|| vec![None; definition.fields().len()]);
                 if definition.fields().len() != values.len()
                     || definition.fields().iter().zip(&values).any(|(f, v)| {
@@ -140,6 +169,7 @@ impl Run<'_> {
                     self.result.missing = Some(Missing {
                         slot,
                         pin,
+                        invocation: call.clone(),
                         name: def.name.clone(),
                         fields: definition.fields().to_vec(),
                     });
@@ -300,6 +330,7 @@ impl Environment {
         let mut stopped = None;
         let mut budget = 32 * 1024 * 1024usize;
         let simulation = proposal.is_some();
+        let primary = trial.as_ref().is_some_and(|t| t.primary);
         let copy = matches!(hook, Hook::Copy | Hook::Block);
         if simulation && self.book.paused {
             job.result
@@ -376,17 +407,13 @@ impl Environment {
                 if match_state != Truth::Yes {
                     continue;
                 }
-                if hook == Hook::Paste
-                    && let Some(t) = &mut trial
-                {
-                    job.slot = t.first_slot(record.id, job.slot, input.answers.len());
-                }
-                job.result.matched.push(spec.name.clone());
-                job.result.matched_pins.push(Pin {
+                let root = Pin {
                     id: record.id,
                     revision: record.active?,
-                });
-                let steps = match plan::expand(spec, &self.book, &self.templates) {
+                };
+                job.result.matched.push(spec.name.clone());
+                job.result.matched_pins.push(root);
+                let steps = match plan::resolve(spec, &self.book, &self.templates) {
                     Ok(items) => items,
                     Err(e) => {
                         job.result.fail(e);
@@ -395,7 +422,12 @@ impl Environment {
                 };
                 let mut completed = !steps.is_empty();
                 let mut edited_history = false;
-                for step in steps {
+                let show_first = primary
+                    && hook == Hook::Paste
+                    && proposal == Some(record.id)
+                    && steps.len() > 1;
+                for (index, planned) in steps.into_iter().enumerate() {
+                    let step = planned.step;
                     if !live() {
                         return None;
                     }
@@ -404,15 +436,14 @@ impl Environment {
                         Op::Template(pin) => format!("模板 v{}", pin.revision),
                         Op::Workflow(_) => "流程".into(),
                     };
-                    for track in [Route::History, Route::System] {
-                        let current = match (copy, track) {
-                            (true, Route::History) if step.route != Route::System => &mut history,
-                            (true, Route::System) if step.route != Route::History => {
+                    for &track in step.lanes(spec.hook) {
+                        let current = match track {
+                            Lane::History => &mut history,
+                            Lane::System => {
                                 wants_system = true;
                                 &mut system
                             }
-                            (false, Route::System) => &mut system,
-                            _ => continue,
+                            Lane::Output => &mut system,
                         };
                         if !live() {
                             return None;
@@ -422,9 +453,37 @@ impl Environment {
                             return Some(job.result);
                         };
                         budget = left;
-                        let route = if copy { track.label() } else { "处理结果" };
-                        match job.apply(&step, current) {
+                        let route = track.label();
+                        let invocation = planned.invocation(root, track);
+                        let result = job.apply(&invocation, current, trial.as_deref_mut());
+                        if primary {
+                            let status = match &result {
+                                Ok((value, true)) => Execution::Done {
+                                    output: Shape::of(value),
+                                    changed: value != current,
+                                },
+                                Ok((_, false)) => Execution::Skipped,
+                                Err(_) if job.result.missing.is_some() => Execution::Missing,
+                                Err(_) => Execution::Failed,
+                            };
+                            job.result.steps.push(TrialStep {
+                                trace_index: job.result.trace.len(),
+                                invocation,
+                                input: Shape::of(current),
+                                status,
+                            });
+                        }
+                        match result {
                             Ok((value, done)) => {
+                                if show_first && index == 0 && done && !job.result.transient {
+                                    let end =
+                                        value.text.floor_char_boundary(240.min(value.text.len()));
+                                    let mut excerpt = value.text[..end].to_owned();
+                                    if end < value.text.len() {
+                                        excerpt.push('…');
+                                    }
+                                    job.result.first_output = Some(excerpt);
+                                }
                                 if let Some(t) = &mut trial {
                                     if done {
                                         t.completed += 1;
@@ -435,9 +494,7 @@ impl Environment {
                                         }
                                     }
                                     if proposal == Some(record.id)
-                                        && (!copy
-                                            || track != Route::System
-                                            || step.route != Route::Both)
+                                        && step.lanes(spec.hook).first() == Some(&track)
                                     {
                                         t.actions.push(title.clone());
                                     }
@@ -448,11 +505,21 @@ impl Environment {
                                         if done { "已执行" } else { "已跳过" }
                                     ));
                                 }
-                                edited_history |= done && copy && track == Route::History;
+                                edited_history |= done && track == Lane::History;
                                 *current = value;
                                 completed &= done;
                             }
                             Err(e) => {
+                                if primary {
+                                    let status = if job.result.missing.is_some() {
+                                        "待补填"
+                                    } else {
+                                        "失败"
+                                    };
+                                    job.result
+                                        .trace
+                                        .push(format!("{route} · {title} · {status}"));
+                                }
                                 job.result.fail(format!("{heading} · {title} · {e}"));
                                 return Some(job.result);
                             }
@@ -544,16 +611,47 @@ impl Environment {
             source,
             target,
             answers: if matches!(spec.hook, Hook::Paste | Hook::Flow) {
-                sample.answers.clone()
+                sample
+                    .answers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, values)| Answer {
+                        invocation: sample.answer_paths.get(i).cloned().flatten(),
+                        values: values.clone(),
+                    })
+                    .collect()
             } else {
                 vec![]
             },
         };
-        let mut trial = Trial::default();
+        let mut trial = Trial::primary();
         let run = |input: &Input, trial: &mut Trial| {
             self.evaluate(spec.hook, input, Some(selected.id), Some(trial), &live)
         };
         let mut result = run(&input, &mut trial)?;
+        // Reconcile the selected immutable plan with the actual completed
+        // calls before deriving any other sample. A skipped route cannot
+        // stand in for its sibling or another invocation of a pinned flow.
+        if result.positive && spec.hook != Hook::Block {
+            let verified = plan::resolve(spec, &self.book, &self.templates).is_ok_and(|steps| {
+                let expected = steps.iter().flat_map(|p| {
+                    p.step
+                        .lanes(spec.hook)
+                        .iter()
+                        .map(move |&lane| p.invocation(selected, lane))
+                });
+                let observed = result
+                    .steps
+                    .iter()
+                    .filter(|s| s.invocation.root == selected)
+                    .filter(|s| matches!(s.status, Execution::Done { .. }))
+                    .map(|s| s.invocation.clone());
+                !steps.is_empty() && expected.eq(observed)
+            });
+            if !verified {
+                result.fail("步骤执行记录不完整，请重新联测");
+            }
+        }
         let comparison = if !admits(&Origin::Unknown) {
             // A strict-mode counterfactual stops before the first condition.
             // Never run it with a body or grant it publication evidence.
@@ -590,7 +688,11 @@ impl Environment {
             result.system = None;
             result.output = None;
         }
+        if !result.positive || result.output.is_none() {
+            result.first_output = None;
+        }
         let mut report = result.report(request);
+        report.certified = report.positive.then_some(selected);
         report.source_check = comparison;
         report.cases = cases;
         Some(report)

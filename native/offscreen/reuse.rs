@@ -124,8 +124,14 @@ fn successful_copy_reuses_only_manual_steps_and_the_exact_unfilled_template() {
             ],
         },
         steps: vec![
-            Step::new(Op::Template(Pin { id: 0, revision: 1 })),
-            Step::new(Op::Transform(Transform::Upper)),
+            Step {
+                id: 1,
+                ..Step::new(Op::Template(Pin { id: 0, revision: 1 }))
+            },
+            Step {
+                id: 2,
+                ..Step::new(Op::Transform(Transform::Upper))
+            },
         ],
         stop: false,
     };
@@ -204,7 +210,10 @@ fn copy_only_reuse_requires_a_target_choice_and_never_rehydrates_the_url() {
     assert_eq!(draft.conditions.tests[1].value, "指定接收程序");
     assert_eq!(
         draft.steps,
-        [Step::new(Op::Transform(Transform::CleanLink))]
+        [Step {
+            id: 1,
+            ..Step::new(Op::Transform(Transform::CleanLink))
+        }]
     );
     assert_eq!(f.state().stats(), (1, 1, 0));
     assert_eq!(f.state().sent_count, 0);

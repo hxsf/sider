@@ -2,11 +2,13 @@
 //! clipboard events, live targets, or per-invocation template answers.
 pub mod book;
 pub mod conditions;
+mod evidence;
 pub(crate) mod execute;
 pub(crate) mod live;
 pub mod plan;
 use crate::transform::Action;
 use conditions::{Conditions, Field, MatchMode, Test};
+pub use evidence::{Call, Execution, Invocation, Lane, Shape, TrialStep};
 pub use live::Processed;
 use serde::{Deserialize, Serialize};
 
@@ -55,18 +57,48 @@ pub enum Op {
     Workflow(Pin),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredStep", into = "StoredStep")]
 pub struct Step {
+    /// Scoped to its owning rule or flow. Zero is a new, unnumbered edit
+    /// and may never appear in a stored or executable definition.
+    pub id: u64,
+    /// Implementation semantics, independent of the template/flow pin.
+    pub action_version: u16,
     pub enabled: bool,
     pub op: Op,
     pub route: Route,
 }
 impl Step {
-    pub fn new(op: Op) -> Self {
+    pub const VERSION: u16 = 1;
+    pub const fn new(op: Op) -> Self {
         Self {
+            id: 0,
+            action_version: Self::VERSION,
             enabled: true,
             op,
             route: Route::History,
+        }
+    }
+}
+// Format 2 is deliberately shorter than an old object including its keys.
+// The fixed tuple rejects missing and extra fields.
+#[derive(Serialize, Deserialize)]
+struct StoredStep(u64, u16, bool, Op, Route);
+
+impl From<Step> for StoredStep {
+    fn from(s: Step) -> Self {
+        Self(s.id, s.action_version, s.enabled, s.op, s.route)
+    }
+}
+
+impl From<StoredStep> for Step {
+    fn from(StoredStep(id, action_version, enabled, op, route): StoredStep) -> Self {
+        Self {
+            id,
+            action_version,
+            enabled,
+            op,
+            route,
         }
     }
 }
@@ -106,6 +138,9 @@ pub struct Sample {
     pub source: String,
     pub target: String,
     pub answers: Vec<Vec<Option<String>>>,
+    /// Interactive answers carry their originating paths. A caller supplying
+    /// a complete synthetic sample may specify its own values in call order.
+    pub answer_paths: Vec<Option<Invocation>>,
 }
 
 #[derive(Clone)]
@@ -114,6 +149,7 @@ pub struct Missing {
     pub name: String,
     pub fields: Vec<crate::template::pattern::Field>,
     pub pin: Pin,
+    pub invocation: Invocation,
 }
 
 /// An advisory comparison only. Neither samples nor transformed values belong
@@ -153,6 +189,12 @@ pub struct TrialRow {
 pub struct Report {
     pub request: u64,
     pub positive: bool,
+    pub(crate) certified: Option<Pin>,
+    /// Actual attempts in the primary run only. No body or field value.
+    pub steps: Vec<TrialStep>,
+    /// Short, policy-approved first result from the selected paste rule,
+    /// only for a complete multi-step preview. Never an executable value.
+    pub first_output: Option<String>,
     /// Observed on the reviewed paste path only. A stop is not a positive
     /// example for the skipped draft or permission to change either rule.
     pub stopped_by: Option<Pin>,

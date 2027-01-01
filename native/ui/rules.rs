@@ -94,6 +94,17 @@ impl Panel {
             .is_some_and(|m| available(s) && m.scope == s.scope && m.local == s.is_saved())
     }
 
+    pub(super) fn pair_heading(&self, s: &State) -> Option<String> {
+        let m = self.rules.as_ref()?;
+        if !self.managing_rules(s) || m.pending.is_some() || m.revision != s.rules().revision {
+            return None;
+        }
+        match &m.page {
+            Page::Simulate(lab) => lab.pair_heading(s),
+            _ => None,
+        }
+    }
+
     pub(super) fn rules_tag(&self) -> u64 {
         match self.rules.as_ref() {
             None => 0,
@@ -125,6 +136,10 @@ impl Panel {
             if m.pending.is_some() {
                 // Leaving after submitting a transaction cannot undo it.
                 self.rules = None;
+            } else if let Page::Edit(editor, _) = &mut m.page
+                && editor.close_inspection(ui)
+            {
+                m.notice = None;
             } else if let Page::Simulate(lab) = &mut m.page
                 && lab.filling()
             {

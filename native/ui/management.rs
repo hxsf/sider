@@ -11,6 +11,7 @@ pub(super) fn shows_rail(w: f32, h: f32) -> bool {
 
 impl Panel {
     pub(super) fn management(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
+        let pair = self.pair_heading(s);
         let (section, title, subtitle) = if self.managing_templates(s) {
             (
                 Section::Templates,
@@ -48,7 +49,10 @@ impl Panel {
                 ),
                 144..=230 => (section, title, "编辑草稿"),
                 134 => (section, title, "确认变更"),
-                _ => (section, "模拟运行", "规则联测"),
+                _ => match pair.as_deref() {
+                    Some(label) => (section, "顺序联测", label),
+                    None => (section, "模拟运行", "规则联测"),
+                },
             }
         };
         ui.row()

@@ -1,7 +1,7 @@
 //! Observe the rules actually reached in a dry run, including exclusions on
 //! the transformed history candidate. Never use the comparison as a proof.
 use super::{Outcome, Truth};
-use crate::rules::{SourceCheck, Spec, conditions::Field};
+use crate::rules::{Invocation, SourceCheck, Spec, conditions::Field};
 
 #[derive(Default)]
 pub(super) struct Trial {
@@ -15,11 +15,19 @@ pub(super) struct Trial {
     pub(super) actions: Vec<String>,
     denied: bool,
     source_only_guard: bool,
-    slots: Vec<(u64, usize)>,
+    slots: Vec<(Invocation, usize)>,
     replay: bool,
+    pub(super) primary: bool,
 }
 
 impl Trial {
+    pub(super) fn primary() -> Self {
+        Self {
+            primary: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn replay(&mut self) -> Self {
         Self {
             replay: true,
@@ -28,17 +36,18 @@ impl Trial {
         }
     }
 
-    // A different earlier match can skip a template or release a stop. Each
-    // pinned rule expands in a fixed order, so its own first slot anchors all
-    // its template answers. Newly reached rules get no other rule's answers.
-    pub(super) fn first_slot(&mut self, id: u64, slot: usize, unanswered: usize) -> usize {
+    // Earlier matches can change between runs. Only the exact invocation,
+    // including every flow call and the output lane, can reuse its answers.
+    pub(super) fn slot(&mut self, path: &Invocation, slot: usize, unanswered: usize) -> usize {
         if self.replay {
             self.slots
                 .iter()
-                .find(|(original, _)| *original == id)
+                .find(|(original, _)| original == path)
                 .map_or(unanswered, |(_, start)| *start)
         } else {
-            self.slots.push((id, slot));
+            if self.primary {
+                self.slots.push((path.clone(), slot));
+            }
             slot
         }
     }

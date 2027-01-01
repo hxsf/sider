@@ -478,10 +478,13 @@ fn operation(ui: &mut Ui<'_>, s: &State, i: usize, step: &Step, hook: Hook, full
                             .text_color(if step.enabled { TEAL } else { MUTED })
                             .font_medium();
                     });
-                    ui.text(details)
-                        .w_fill()
-                        .text_color(MUTED)
-                        .text_size(if full { 14 } else { 13 });
+                    ui.text(format!(
+                        "步骤 #{} · 动作 v{} · {details}",
+                        step.id, step.action_version
+                    ))
+                    .w_fill()
+                    .text_color(MUTED)
+                    .text_size(if full { 14 } else { 13 });
                 });
         });
 }

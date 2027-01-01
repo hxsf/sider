@@ -242,13 +242,16 @@ fn revisions_persist_only_after_review_and_rollback_leaves_a_disabled_rule_off()
     f.click("联测当前版");
     simulation(&mut f);
     assert!(f.exposed("已完成当前版本试算") && !f.exposed("确认切换"));
+    assert!(f.exposed("#1 v2 / 步骤 #1 · 动作 v1"));
     f.key(InputKey::Escape);
     assert_eq!(f.state().rules().revision, current);
     applied(&mut f, "停用 · 网页清理");
     f.click("查看版本 · 网页清理");
     f.click("联测切换到 v1");
     assert!(disabled(&f, "确认切换"));
+    assert!(!f.exposed("#1 v2 / 步骤 #1") && f.state().simulation().is_none());
     simulation(&mut f);
+    assert!(f.exposed("#1 v1 / 步骤 #1 · 动作 v1") && !f.exposed("#1 v2 / 步骤 #1"));
     applied(&mut f, "确认切换");
     let row = &f.state().rules().entries[0];
     assert_eq!(row.active, Some(1));

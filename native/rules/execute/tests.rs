@@ -2,7 +2,7 @@
 //! payloads only. Positive evidence belongs to a single selected version.
 use super::*;
 use crate::rules::{
-    Spec,
+    Route, Spec, Step,
     book::Change,
     conditions::{Conditions, Field, MatchMode, Test},
 };
@@ -217,10 +217,16 @@ fn t27_a_complete_paste_stop_identifies_its_active_version_and_the_merged_trial_
     };
     let need = env.simulate(4, merged, &example, || true).unwrap();
     assert!(need.missing.is_some() && !need.positive && need.output.is_none());
+    assert!(need.first_output.is_none() && need.certified.is_none());
     assert!(need.stopped_by.is_none());
     example.answers.push(vec![Some("临时标题".into())]);
     let reviewed = env.simulate(5, merged, &example, || true).unwrap();
     assert!(reviewed.positive && reviewed.stopped_by.is_none());
+    assert_eq!(reviewed.certified, Some(merged));
+    assert_eq!(
+        reviewed.first_output.as_deref(),
+        Some("https://example.com/a#intro")
+    );
     assert!(reviewed.output.as_deref() == Some("[临时标题](https://example.com/a#intro)"));
     assert_eq!(
         reviewed
@@ -588,6 +594,34 @@ fn pause_preserves_exclusions_and_uncertainty_is_neither_consent_nor_a_positive_
 }
 
 #[test]
+fn an_alternate_that_reaches_a_rule_cannot_create_a_primary_step_or_publication_proof() {
+    let mut b = Book::default();
+    let mut spec = rule(
+        "target",
+        Hook::Paste,
+        vec![action(Action::Upper, Route::History)],
+    );
+    spec.conditions.tests.push(test(
+        Field::Target,
+        if cfg!(windows) {
+            "WeChat.exe"
+        } else {
+            "微信"
+        },
+    ));
+    let selected = publish(&mut b, None, spec);
+    let env = environment(b, Catalog::default());
+    let mut main = sample("mixed");
+    main.target = "Editor".into();
+    let report = env.simulate(1, selected, &main, || true).unwrap();
+    assert!(report.steps.is_empty() && !report.positive && report.certified.is_none());
+    assert_eq!(report.cases[0].completed, 0);
+    assert_eq!(report.cases[1].completed, 1);
+    assert_eq!(report.output.as_deref(), Some("mixed"));
+    assert_eq!(report.cases[1].output.as_ref().unwrap().excerpt, "MIXED");
+}
+
+#[test]
 fn a_protective_signature_skip_does_not_count_as_a_successful_execution() {
     let mut b = Book::default();
     let pin = publish(
@@ -603,9 +637,20 @@ fn a_protective_signature_skip_does_not_count_as_a_successful_execution() {
     let signed = "https://example.com/a?utm_source=mail&X-Amz-Signature=example#intro";
     let report = env.simulate(1, pin, &sample(signed), || true).unwrap();
     assert!(!report.positive && report.history.as_deref() == Some(signed));
+    assert!(report.certified.is_none() && report.steps.len() == 2);
+    assert!(report.steps.iter().all(|e| e.status == Execution::Skipped));
     assert!(report.system.is_none() && report.trace.iter().any(|t| t.contains("已跳过")));
     let regular = sample("https://example.com/a?utm_source=mail#intro");
     let valid = env.simulate(2, pin, &regular, || true).unwrap();
+    assert_eq!(valid.certified, Some(pin));
+    assert_eq!(valid.steps.len(), 2);
+    assert_eq!(valid.steps[0].invocation.lane, Lane::History);
+    assert_eq!(valid.steps[1].invocation.lane, Lane::System);
+    assert!(valid.steps.iter().all(|e| e.status
+        == Execution::Done {
+            output: Shape::Text,
+            changed: true
+        }));
     assert!(valid.positive && valid.history.as_deref() == Some("https://example.com/a#intro"));
     assert!(valid.history == valid.system);
 }
@@ -636,6 +681,7 @@ fn a_late_failure_revokes_an_earlier_positive_and_discards_both_outputs() {
         .unwrap();
     assert!(!report.positive && report.history.is_none() && report.system.is_none());
     assert!(report.trace.iter().any(|t| t.contains("已执行")));
+    assert!(report.certified.is_none() && report.steps.last().unwrap().status == Execution::Failed);
 }
 
 #[test]
@@ -677,23 +723,139 @@ fn each_invocation_of_one_template_has_its_own_answers_and_missing_slot() {
     assert_eq!(missing.slot, 0);
     assert_eq!(missing.pin, template);
     assert_eq!(missing.fields.len(), 1);
+    assert_eq!(missing.invocation.root, pin);
+    assert_eq!(missing.invocation.step.id, 1);
+    assert_eq!(
+        missing.invocation.calls,
+        [crate::rules::Call {
+            step: 1,
+            action_version: 1,
+            flow
+        }]
+    );
+    assert_eq!(first.steps[0].status, Execution::Missing);
+    example.answer_paths.push(Some(missing.invocation.clone()));
     example.answers.push(vec![Some("{{日期}}".into())]);
     let second = env.simulate(2, pin, &example, || true).unwrap();
     assert!(!second.positive && second.output.is_none());
-    assert_eq!(second.missing.unwrap().slot, 1);
+    let next = second.missing.unwrap();
+    assert_eq!(next.slot, 1);
+    assert_eq!(next.invocation.calls[0].step, 2);
+    assert_eq!(next.invocation.step, missing.invocation.step);
+    example.answer_paths.push(Some(next.invocation.clone()));
     example.answers.push(vec![Some("　 ".into())]);
     let blank = env.simulate(3, pin, &example, || true).unwrap();
     assert!(!blank.positive && blank.output.is_none());
     assert_eq!(blank.missing.unwrap().slot, 1);
     example.answers[1] = vec![Some("B".into())];
+    let mut wrong = example.clone();
+    wrong.answer_paths.swap(0, 1);
+    let misplaced = env.simulate(4, pin, &wrong, || true).unwrap();
+    assert!(misplaced.certified.is_none() && misplaced.output.is_none());
+    assert_eq!(misplaced.missing.unwrap().invocation, missing.invocation);
     let full = env.simulate(4, pin, &example, || true).unwrap();
     assert!(
         full.positive && full.output.as_deref() == Some("B / B · {{日期}} / {{日期}} · initial")
     );
+    assert!(full.first_output.is_none());
+    assert_eq!(full.steps.len(), 2);
+    assert_eq!(full.steps[0].invocation, missing.invocation);
+    assert_eq!(full.steps[1].invocation, next.invocation);
     let mut event = input("initial");
-    event.answers = example.answers;
+    event.answers = example
+        .answers
+        .into_iter()
+        .zip(&full.steps)
+        .map(|(values, step)| Answer {
+            values,
+            invocation: Some(step.invocation.clone()),
+        })
+        .collect();
     let actual = env.run(Hook::Paste, &event, None, || true).unwrap();
     assert!(actual.transient && actual.output.unwrap().text == full.output.unwrap());
+    event.answers.swap(0, 1);
+    let bad = env.run(Hook::Paste, &event, None, || true).unwrap();
+    assert!(bad.output.is_none() && bad.missing.unwrap().invocation == missing.invocation);
+}
+
+#[test]
+fn a_nested_flow_keeps_its_callers_and_dual_lanes_but_ignores_disabled_steps_and_alternates() {
+    let mut b = Book::default();
+    let flow = publish(
+        &mut b,
+        None,
+        rule(
+            "leaf",
+            Hook::Flow,
+            vec![
+                Step {
+                    enabled: false,
+                    ..action(Action::Upper, Route::Both)
+                },
+                action(Action::Markdown, Route::System),
+                action(Action::Trim, Route::History),
+            ],
+        ),
+    );
+    let outer = publish(
+        &mut b,
+        None,
+        rule("outer", Hook::Flow, vec![Step::new(Op::Workflow(flow))]),
+    );
+    let caller = publish(
+        &mut b,
+        None,
+        rule(
+            "caller",
+            Hook::Copy,
+            vec![Step {
+                route: Route::Both,
+                ..Step::new(Op::Workflow(outer))
+            }],
+        ),
+    );
+    let env = environment(b, Catalog::default());
+    let mut doc = sample("Sample");
+    doc.html = Some("<p>Sample</p>".into());
+    let report = env.simulate(1, caller, &doc, || true).unwrap();
+    assert_eq!(report.certified, Some(caller));
+    assert_eq!(report.cases.len(), 3);
+    assert_eq!(report.steps.len(), 4);
+    for (i, observation) in report.steps.iter().enumerate() {
+        let path = &observation.invocation;
+        assert_eq!(path.root, caller);
+        assert_eq!(
+            path.calls.iter().map(|c| c.flow).collect::<Vec<_>>(),
+            [outer, flow]
+        );
+        assert!(
+            path.calls
+                .iter()
+                .all(|c| c.step == 1 && c.action_version == 1)
+        );
+        assert_eq!(path.step.id, if i < 2 { 2 } else { 3 });
+        assert_eq!(
+            path.lane,
+            if i % 2 == 0 {
+                Lane::History
+            } else {
+                Lane::System
+            }
+        );
+        assert_eq!(
+            observation.input,
+            if i < 2 { Shape::Html } else { Shape::Text }
+        );
+        assert!(matches!(
+            observation.status,
+            Execution::Done {
+                output: Shape::Text,
+                ..
+            }
+        ));
+        assert!(report.trace[observation.trace_index].contains("已执行"));
+    }
+    assert!(report.first_output.is_none());
 }
 
 #[test]

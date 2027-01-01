@@ -1,6 +1,6 @@
 //! Ordered definitions only. The publisher is responsible for validating the
 //! proposed execution plan and its evidence before admitting a change.
-use super::{Hook, Op, Pin, Spec, plan};
+use super::{Hook, Op, Pin, Spec, Step, plan};
 use crate::storage::Error;
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,9 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 const STALE: &str = "规则已变化，请重新核对";
 const INVALID: &str = "无法核对规则目录和版本";
 const LARGE: &str = "规则、草稿与旧版本合计超过 2 MiB";
+const INVALID_STEP: &str = "无法核对步骤编号或动作版本";
+
+mod legacy;
 
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,21 +23,66 @@ pub struct Book {
     pub paused: bool,
     pub entries: Vec<Record>,
     // Never derive a new ID from the remaining rows, even after deleting all.
+    #[serde(rename = "s")]
     serial: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    #[serde(rename = "i")]
     pub id: u64,
+    #[serde(rename = "d", deserialize_with = "Deserialize::deserialize")]
     pub draft: Option<Spec>,
     /// Append-only. Revision numbers start at one and never shift.
+    #[serde(rename = "v")]
     pub versions: Vec<Spec>,
+    #[serde(rename = "a", deserialize_with = "Deserialize::deserialize")]
     pub active: Option<u64>,
+    #[serde(rename = "e")]
     pub enabled: bool,
+    #[serde(rename = "s")]
+    step_serial: u64,
 }
 
 impl Record {
+    pub fn step_serial(&self) -> u64 {
+        self.step_serial
+    }
+
+    /// Number new steps only. Copying creates a new identity, moving,
+    /// disabling or editing an existing step carries its identity along.
+    fn numbered(&self, spec: &mut Spec) -> Result<u64, &'static str> {
+        let mut serial = spec
+            .steps
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .unwrap_or(0)
+            .max(self.step_serial);
+        for step in &mut spec.steps {
+            if step.id == 0 {
+                serial = serial.checked_add(1).ok_or(INVALID_STEP)?;
+                step.id = serial;
+            } else if step.id <= self.step_serial
+                && !self
+                    .draft
+                    .iter()
+                    .chain(&self.versions)
+                    .any(|spec| spec.steps.iter().any(|old| old.id == step.id))
+            {
+                return Err(INVALID_STEP);
+            }
+        }
+        Ok(serial)
+    }
+
+    fn set_draft(&mut self, mut spec: Spec) -> Result<(), &'static str> {
+        self.step_serial = self.numbered(&mut spec)?;
+        self.draft = Some(spec);
+        Ok(())
+    }
+
     fn version(&self, revision: u64) -> Option<&Spec> {
         self.versions
             .get(usize::try_from(revision.checked_sub(1)?).ok()?)
@@ -159,7 +207,14 @@ impl Book {
         if original.conditions.tests.is_empty() || original.conditions != tail.conditions {
             return Err("两条规则需要相同的明确条件和匹配方式");
         }
-        plan::merge(self, original, tail)
+        let mut merged = plan::merge(self, original, tail)?;
+        // The appended steps still belong to B in its independent draft.
+        // They receive new identities in A even when their numbers coincide.
+        for step in &mut merged.steps[original.steps.len()..] {
+            step.id = 0;
+        }
+        a.numbered(&mut merged)?;
+        Ok(merged)
     }
 
     /// Publish a new value only after checking the whole candidate, including
@@ -171,16 +226,19 @@ impl Book {
         let mut next = self.clone();
         next.revision = expected.checked_add(1).ok_or("规则变更次数已达上限")?;
         match change {
-            Change::Draft { id: Some(id), spec } => next.edit(id)?.draft = Some(spec),
+            Change::Draft { id: Some(id), spec } => next.edit(id)?.set_draft(spec)?,
             Change::Draft { id: None, spec } => {
                 next.serial = next.serial.checked_add(1).ok_or("规则编号已用尽")?;
-                next.entries.push(Record {
+                let mut record = Record {
                     id: next.serial,
-                    draft: Some(spec),
+                    draft: None,
                     versions: Vec::new(),
                     active: None,
                     enabled: false,
-                });
+                    step_serial: 0,
+                };
+                record.set_draft(spec)?;
+                next.entries.push(record);
             }
             Change::Publish(id) => {
                 let r = next.edit(id)?;
@@ -189,8 +247,9 @@ impl Book {
                 r.enabled = true;
             }
             Change::Merge { parent, draft } => {
-                let replacement = self.merge_candidate(parent, draft)?;
+                let mut replacement = self.merge_candidate(parent, draft)?;
                 let r = next.edit(parent.id)?;
+                r.step_serial = r.numbered(&mut replacement)?;
                 r.versions.push(replacement);
                 r.active = Some(r.versions.len() as u64);
             }
@@ -233,7 +292,7 @@ impl Book {
         Ok(())
     }
 
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
         if self.entries.len() > MAX_ENTRIES {
             return Err("规则和工作流合计最多 64 条");
         }
@@ -254,6 +313,18 @@ impl Book {
                 }
             } else if r.published().is_none() {
                 return Err(INVALID);
+            }
+            for spec in r.draft.iter().chain(&r.versions) {
+                let mut numbers = BTreeSet::new();
+                for step in &spec.steps {
+                    if step.id == 0
+                        || step.id > r.step_serial
+                        || !numbers.insert(step.id)
+                        || step.action_version != Step::VERSION
+                    {
+                        return Err(INVALID_STEP);
+                    }
+                }
             }
         }
         Ok(())
@@ -285,6 +356,10 @@ impl io::Write for Bounded {
 /// Existing stores have user_version 1 and no rule table. Only an absent
 /// table represents a fresh book. Never silently discard an unreadable row.
 pub(crate) fn load(db: &Connection) -> Result<Book, Error> {
+    Ok(read(db)?.1)
+}
+
+fn read(db: &Connection) -> Result<(i64, Book), Error> {
     let objects = db.query_row(
         "SELECT count(*), count(*) FILTER (WHERE type='table') FROM main.sqlite_schema
          WHERE name='rule_book' COLLATE NOCASE",
@@ -292,7 +367,7 @@ pub(crate) fn load(db: &Connection) -> Result<Book, Error> {
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;
     match objects {
-        (0, 0) => return Ok(Book::default()),
+        (0, 0) => return Ok((0, Book::default())),
         (1, 1) => (),
         _ => return Err(Error::Invalid),
     }
@@ -302,19 +377,21 @@ pub(crate) fn load(db: &Connection) -> Result<Book, Error> {
     if row.get::<_, i64>(0).map_err(|_| Error::Invalid)? != 1 {
         return Err(Error::Invalid);
     }
-    if row.get::<_, i64>(1).map_err(|_| Error::Invalid)? != 1 {
-        return Err(Error::Version);
-    }
+    let format = row.get::<_, i64>(1).map_err(|_| Error::Invalid)?;
     let data = row.get_ref(2)?.as_blob().map_err(|_| Error::Invalid)?;
     if data.len() > MAX_BYTES {
         return Err(Error::Invalid);
     }
-    let book: Book = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    let book: Book = match format {
+        1 => legacy::decode(data)?,
+        2 => serde_json::from_slice(data).map_err(|_| Error::Invalid)?,
+        _ => return Err(Error::Version),
+    };
     if book.revision == 0 || rows.next()?.is_some() {
         return Err(Error::Invalid);
     }
     book.validate().map_err(|_| Error::Invalid)?;
-    Ok(book)
+    Ok((format, book))
 }
 
 /// The storage owner commits the enclosing transaction and publishes the
@@ -323,21 +400,22 @@ pub(crate) fn save(tx: &Transaction<'_>, before: &Book, after: &Book) -> Result<
     if before == after {
         return Ok(());
     }
-    if after.revision <= before.revision || after.serial < before.serial || &load(tx)? != before {
+    let (format, stored) = read(tx)?;
+    if after.revision <= before.revision || after.serial < before.serial || &stored != before {
         return Err(Error::Invalid);
     }
     for r in &after.entries {
         if r.id <= before.serial
-            && before
-                .record(r.id)
-                .is_none_or(|old| !r.versions.starts_with(&old.versions))
+            && before.record(r.id).is_none_or(|old| {
+                r.step_serial < old.step_serial || !r.versions.starts_with(&old.versions)
+            })
         {
             return Err(Error::Invalid);
         }
     }
     let bytes = after.encode().map_err(|_| Error::Invalid)?;
     tx.execute_batch("SAVEPOINT cliploom_book_edit")?;
-    let result = write(tx, before.revision == 0, &bytes);
+    let result = write(tx, format, &bytes);
     if result.is_err() {
         tx.execute_batch("ROLLBACK TO cliploom_book_edit")?;
     }
@@ -345,8 +423,8 @@ pub(crate) fn save(tx: &Transaction<'_>, before: &Book, after: &Book) -> Result<
     result
 }
 
-fn write(tx: &Transaction<'_>, first: bool, data: &[u8]) -> Result<(), Error> {
-    let sql = if first {
+fn write(tx: &Transaction<'_>, format: i64, data: &[u8]) -> Result<(), Error> {
+    let changed = if format == 0 {
         tx.execute_batch(
             "CREATE TABLE main.rule_book (
                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -354,11 +432,20 @@ fn write(tx: &Transaction<'_>, first: bool, data: &[u8]) -> Result<(), Error> {
                body BLOB NOT NULL CHECK(typeof(body)='blob' AND length(body) BETWEEN 1 AND 2097152)
              );",
         )?;
-        "INSERT INTO main.rule_book(singleton,format,body) VALUES(1,1,?1)"
+        tx.execute(
+            "INSERT INTO main.rule_book(singleton,format,body) VALUES(1,2,?1)",
+            [data],
+        )?
     } else {
-        "UPDATE main.rule_book SET body=?1 WHERE singleton=1 AND format=1"
+        tx.execute(
+            "UPDATE main.rule_book SET format=2,body=?1 WHERE singleton=1 AND format=?2",
+            (data, format),
+        )?
     };
-    if tx.execute(sql, [data])? != 1 {
+    if changed != 1 || !tx.query_row(
+        "SELECT count(*)=1 AND count(*) FILTER (WHERE singleton=1 AND format=2 AND body=?1)=1 FROM main.rule_book",
+        [data], |row| row.get::<_,bool>(0)
+    )? {
         return Err(Error::Invalid);
     }
     Ok(())
@@ -367,3 +454,7 @@ fn write(tx: &Transaction<'_>, first: bool, data: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 #[path = "book/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "book/migration.rs"]
+mod migration;

@@ -8,9 +8,8 @@ fn spec(name: &str, hook: Hook, op: Op) -> Spec {
         hook,
         conditions: Default::default(),
         steps: vec![Step {
-            enabled: true,
-            op,
             route: Route::Both,
+            ..Step::new(op)
         }],
         stop: false,
     }
@@ -134,7 +133,10 @@ fn merge_keeps_the_order_pins_old_version_and_unpublished_draft_across_storage()
     assert_eq!(proposed.steps[0], before.pinned(parent).unwrap().steps[0]);
     assert_eq!(
         proposed.steps[1],
-        before.entries[2].draft.as_ref().unwrap().steps[0]
+        Step {
+            id: 2,
+            ..before.entries[2].draft.as_ref().unwrap().steps[0]
+        }
     );
     assert!(book.entries[0] == before.entries[0] && book.entries[2] == before.entries[2]);
     commit(&mut db, &before, &book);
@@ -246,6 +248,11 @@ fn a_merge_proposal_is_not_proof_that_a_custom_template_version_exists() {
 
 #[test]
 fn restoring_an_old_version_keeps_the_draft_and_retires_old_confirmations() {
+    let numbered = |name: &str, id| {
+        let mut s = sample(name);
+        s.steps[0].id = id;
+        s
+    };
     let mut book = Book::default();
     let id = add(&mut book, sample("初版"));
     let first = Pin { id, revision: 1 };
@@ -263,10 +270,10 @@ fn restoring_an_old_version_keeps_the_draft_and_retires_old_confirmations() {
             spec: sample("改版"),
         },
     );
-    assert!(book.record(id).unwrap().published() == Some(&sample("初版")));
+    assert!(book.record(id).unwrap().published() == Some(&numbered("初版", 1)));
     apply(&mut book, Change::Publish(id));
     assert!(book.record(id).unwrap().draft.is_none());
-    assert!(book.pinned(first) == Some(&sample("初版")));
+    assert!(book.pinned(first) == Some(&numbered("初版", 1)));
     apply(
         &mut book,
         Change::Draft {
@@ -279,9 +286,9 @@ fn restoring_an_old_version_keeps_the_draft_and_retires_old_confirmations() {
     apply(&mut book, Change::Activate(first));
     let r = book.record(id).unwrap();
     assert!(book.paused && !r.enabled);
-    assert!(r.published() == Some(&sample("初版")));
-    assert!(r.draft == Some(sample("未发布")));
-    assert!(book.pinned(Pin { id, revision: 2 }) == Some(&sample("改版")));
+    assert!(r.published() == Some(&numbered("初版", 1)));
+    assert!(r.draft == Some(numbered("未发布", 3)));
+    assert!(book.pinned(Pin { id, revision: 2 }) == Some(&numbered("改版", 2)));
     for revision in [0, 3, u64::MAX] {
         let pin = Pin { id, revision };
         assert!(book.pinned(pin).is_none());
@@ -309,10 +316,10 @@ fn drafts_disabled_steps_and_inactive_versions_still_pin_dependencies() {
     reference.steps.push(Step {
         enabled: false,
         route: Route::Both,
-        op: Op::Template(Pin {
+        ..Step::new(Op::Template(Pin {
             id: 24,
             revision: 3,
-        }),
+        }))
     });
     let caller = add(&mut book, reference);
     assert!(book.uses_template(0) && book.uses_template(24));
@@ -478,7 +485,7 @@ fn incompatible_or_damaged_books_are_never_interpreted_as_an_empty_library() {
     let id = add(&mut before, sample("定义"));
     apply(&mut before, Change::Publish(id));
     commit(&mut db, &Book::default(), &before);
-    db.execute("UPDATE rule_book SET format=2", []).unwrap();
+    db.execute("UPDATE rule_book SET format=3", []).unwrap();
     assert!(matches!(load(&db), Err(Error::Version)));
     db.execute("UPDATE rule_book SET format=1, body=x'FF'", [])
         .unwrap();
@@ -486,7 +493,7 @@ fn incompatible_or_damaged_books_are_never_interpreted_as_an_empty_library() {
     let mut corrupt = before.clone();
     corrupt.entries[0].active = Some(9);
     db.execute(
-        "UPDATE rule_book SET body=?1",
+        "UPDATE rule_book SET format=2, body=?1",
         [serde_json::to_vec(&corrupt).unwrap()],
     )
     .unwrap();

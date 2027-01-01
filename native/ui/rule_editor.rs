@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 
 pub(super) mod apps;
 mod desktop;
+pub(super) mod inspect;
 mod sample;
 
 const SOURCE_CHOICE: &str = "来源待选择。请填写来源应用，或移除此条件以不限来源。";
@@ -62,6 +63,8 @@ enum Reveal {
 pub(super) struct Editor {
     id: Option<u64>,
     spec: Spec,
+    step_serial: u64,
+    inspecting: bool,
     undo: VecDeque<Spec>,
     typing: Option<usize>,
     tag: u64,
@@ -74,6 +77,8 @@ impl Editor {
         let mut editor = Self {
             id,
             spec,
+            step_serial: 0,
+            inspecting: false,
             undo: VecDeque::new(),
             typing: None,
             tag: 0,
@@ -95,6 +100,25 @@ impl Editor {
         self.tag
     }
 
+    // Keep fresh numbers across moves and undo, even for two visually
+    // identical steps. The book revalidates ownership on the actual save.
+    fn number_edits(&mut self, s: &State) {
+        if let Some(record) = self.id.and_then(|id| s.rules().record(id)) {
+            self.step_serial = self.step_serial.max(record.step_serial());
+        }
+        for step in &self.spec.steps {
+            self.step_serial = self.step_serial.max(step.id);
+        }
+        for step in &mut self.spec.steps {
+            if step.id == 0
+                && let Some(next) = self.step_serial.checked_add(1)
+            {
+                step.id = next;
+                self.step_serial = next;
+            }
+        }
+    }
+
     // Removing a row can give another text field the same numeric position.
     // Retire CPUI's focus and text history before building the new structure.
     fn reset_fields(&mut self, ui: &mut Ui<'_>, reveal: Option<Reveal>) {
@@ -109,6 +133,11 @@ impl Editor {
         if ime {
             ui.take_key(Key::Enter);
             ui.take_key(Key::Space);
+        }
+        self.number_edits(s);
+        if self.inspecting {
+            self.inspect(ui, s, ime);
+            return EditEvent::Stay;
         }
         let before = self.spec.clone();
         let typing = self.typing.take();
@@ -183,6 +212,7 @@ impl Editor {
                 }
             });
         }
+        self.number_edits(s);
         let changed = self.spec != before;
         if changed {
             // A run of typing in a single field is one form-level undo step.
@@ -200,6 +230,9 @@ impl Editor {
         }
         if ui.take_isolated_paste() {
             self.error = Some("请直接输入，此处不读取系统剪贴板");
+        }
+        if self.inspecting {
+            return EditEvent::Stay;
         }
         if wide {
             match decision {
@@ -265,6 +298,7 @@ impl Editor {
                     })
                     .h(30)
                     .drag_window();
+                self.inspect_button(ui, w < 850., ime);
                 let b = ui
                     .button("撤销修改")
                     .small()
@@ -693,7 +727,7 @@ impl Edit {
                 steps.len() - 1
             }
             Self::Copy(i) => {
-                steps.insert(i + 1, steps[i]);
+                steps.insert(i + 1, Step { id: 0, ..steps[i] });
                 i + 1
             }
             Self::Remove(i) => {

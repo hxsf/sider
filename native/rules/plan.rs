@@ -2,7 +2,7 @@
 //! A workflow call binds a specific published version and its caller's route.
 //! No runtime evidence, template answers or platform handles live here.
 use super::{
-    Hook, Op, Pin, Route, Spec, Step,
+    Call, Hook, Invocation, Lane, Op, Pin, Route, Spec, Step,
     book::Book,
     conditions::{Field, MatchMode},
 };
@@ -40,6 +40,7 @@ fn find_definition(pin: Pin, templates: Option<&Catalog>) -> Option<Arc<Definiti
 /// Check every restorable version, including inactive ones. A paused book
 /// must be safe to resume, so pause never exempts a plan from validation.
 pub fn validate(book: &Book, templates: &Catalog) -> Result<(), &'static str> {
+    book.validate()?;
     let mut planner = Planner::new(book, Some(templates));
     let mut cost = Cost::default();
     for record in &book.entries {
@@ -66,6 +67,34 @@ pub fn validate(book: &Book, templates: &Catalog) -> Result<(), &'static str> {
 }
 
 pub fn expand(spec: &Spec, book: &Book, templates: &Catalog) -> Result<Vec<Step>, &'static str> {
+    Ok(resolve(spec, book, templates)?
+        .into_iter()
+        .map(|p| p.step)
+        .collect())
+}
+
+#[derive(Clone)]
+pub struct Planned {
+    pub step: Step,
+    pub calls: Vec<Call>,
+}
+
+impl Planned {
+    pub(super) fn invocation(&self, root: Pin, lane: Lane) -> Invocation {
+        Invocation {
+            root,
+            calls: self.calls.clone(),
+            step: self.step,
+            lane,
+        }
+    }
+}
+
+pub fn resolve(
+    spec: &Spec,
+    book: &Book,
+    templates: &Catalog,
+) -> Result<Vec<Planned>, &'static str> {
     Ok(Planner::new(book, Some(templates))
         .expand(spec, false)?
         .steps)
@@ -81,7 +110,7 @@ pub(super) fn merge(book: &Book, original: &Spec, tail: &Spec) -> Result<Spec, &
         && a[a.len() - b.len()..]
             .iter()
             .zip(&b)
-            .all(|(x, y)| x.op == y.op)
+            .all(|(x, y)| x.step.op == y.step.op && x.step.action_version == y.step.action_version)
     {
         return Err("前面的规则末尾已有这些步骤，无需重复合并");
     }
@@ -99,7 +128,7 @@ struct Cost {
 }
 
 impl Cost {
-    fn add(&mut self, spec: &Spec, steps: &[Step]) -> Result<(), &'static str> {
+    fn add(&mut self, spec: &Spec, steps: &[Planned]) -> Result<(), &'static str> {
         self.tests += spec.conditions.tests.len();
         self.regexes += spec
             .conditions
@@ -109,7 +138,7 @@ impl Cost {
             .count();
         self.actions += steps
             .iter()
-            .map(|step| lanes(spec.hook, step.route).count_ones() as usize)
+            .map(|p| p.step.lanes(spec.hook).len())
             .sum::<usize>();
         if self.tests > 128 || self.regexes > 8 {
             return Err("启用的规则合计最多 128 个条件，其中正则最多 8 个");
@@ -165,7 +194,7 @@ fn check_spec(spec: &Spec, draft: bool) -> Result<(), &'static str> {
 
 #[derive(Clone, Default)]
 struct Expanded {
-    steps: Vec<Step>,
+    steps: Vec<Planned>,
     // Relative depth must also be checked on a cache hit reached through a
     // deeper branch. A shared subgraph is not by itself a reference cycle.
     depth: usize,
@@ -230,6 +259,9 @@ impl<'a> Planner<'a> {
         check_spec(spec, draft)?;
         let mut out = Expanded::default();
         for &step in &spec.steps {
+            if step.action_version != Step::VERSION {
+                return Err("当前版本不支持这一步的动作版本");
+            }
             // Disabled steps retain their pins. Check that the dependencies
             // exist and are acyclic, but don't give them an execution lane.
             match step.op {
@@ -253,9 +285,17 @@ impl<'a> Planner<'a> {
                         if out.steps.len() + nested.steps.len() > MAX_STEPS {
                             return Err(TOO_LONG);
                         }
-                        out.steps.extend(nested.steps.into_iter().map(|leaf| Step {
-                            route: step.route,
-                            ..leaf
+                        out.steps.extend(nested.steps.into_iter().map(|mut leaf| {
+                            leaf.step.route = step.route;
+                            leaf.calls.insert(
+                                0,
+                                Call {
+                                    step: step.id,
+                                    action_version: step.action_version,
+                                    flow: pin,
+                                },
+                            );
+                            leaf
                         }));
                     }
                     continue;
@@ -265,7 +305,10 @@ impl<'a> Planner<'a> {
                 if out.steps.len() == MAX_STEPS {
                     return Err(TOO_LONG);
                 }
-                out.steps.push(step);
+                out.steps.push(Planned {
+                    step,
+                    calls: vec![],
+                });
             }
         }
         if !draft && spec.hook != Hook::Block {
@@ -273,7 +316,7 @@ impl<'a> Planner<'a> {
                 return Err("请至少启用一个动作");
             }
             let mut plain = 0;
-            for step in &out.steps {
+            for Planned { step, .. } in &out.steps {
                 let lanes = lanes(spec.hook, step.route);
                 if step.op == Op::Transform(Action::Markdown) && plain & lanes != 0 {
                     return Err("HTML 转 Markdown 需要原始 HTML，请移到所在通道的第一步");
@@ -436,7 +479,8 @@ mod tests {
         let expected = [Route::System, Route::Both]
             .into_iter()
             .flat_map(|route| {
-                [Action::Lower, Action::Upper].map(|op| Step {
+                [(1, Action::Lower), (2, Action::Upper)].map(|(id, op)| Step {
+                    id,
                     route,
                     ..action(op)
                 })

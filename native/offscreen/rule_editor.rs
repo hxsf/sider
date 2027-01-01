@@ -73,7 +73,49 @@ fn short_narrow_panel_scrolls_to_the_ordered_steps_without_covering_save() {
     f.click("动作 1 · 复制");
     let spec = save(&mut f);
     assert_eq!(spec.steps.len(), 2);
-    assert_eq!(spec.steps[0], spec.steps[1]);
+    assert_eq!(spec.steps[0].id, 1);
+    assert_eq!(
+        spec.steps[1],
+        Step {
+            id: 2,
+            ..spec.steps[0]
+        }
+    );
+}
+
+#[test]
+fn duplicate_move_and_undo_keep_numbers_and_deleting_a_saved_step_does_not_recycle_it() {
+    let mut f = new(768., 324.);
+    f.click("动作 1 · 复制");
+    f.click("动作 1 · 下移");
+    f.click("撤销修改");
+    toggle(&mut f, "动作 1 · 启用");
+    let stale = f.button("保存草稿");
+    f.click("查看步骤");
+    assert!(!f.action(stale, Action::Click));
+    assert!(f.exposed("步骤 #1 · 动作 v1 · 已停用") && f.exposed("步骤 #2 · 动作 v1"));
+    f.key(InputKey::Escape);
+    assert!(f.state().rules().entries.is_empty());
+    f.click("动作 2 · 上移");
+    let first = save(&mut f);
+    assert_eq!(
+        first
+            .steps
+            .iter()
+            .map(|s| (s.id, s.enabled))
+            .collect::<Vec<_>>(),
+        [(2, true), (1, false)]
+    );
+    f.click("编辑草稿 · 整理网页链接");
+    f.click("动作 1 · 移除");
+    assert_eq!(save(&mut f).steps, [first.steps[1]]);
+    f.click("编辑草稿 · 整理网页链接");
+    f.click("动作 1 · 复制");
+    toggle(&mut f, "动作 2 · 启用");
+    let second = save(&mut f);
+    assert_eq!(second.steps[0], first.steps[1]);
+    assert_eq!(second.steps[1].id, 3);
+    assert_eq!(second.steps[1].action_version, 1);
 }
 
 #[test]
@@ -309,6 +351,9 @@ fn published_flows_keep_their_kind_and_references_survive_a_new_publication() {
     f.click("取消");
     f.click("编辑草稿 · 依赖流程");
     assert!(f.exposed("v1 已固定") && f.exposed("可升级至 v2"));
+    f.click("查看步骤");
+    assert!(f.exposed("修剪首尾") && !f.exposed("转为大写") && f.exposed("流程 #1 v1"));
+    f.click("返回编辑");
     type_in(&mut f, "规则名称", "仍用首版");
     f.click("保存草稿");
     let book = f.state().rules();
@@ -534,6 +579,10 @@ fn wide_flow_reorders_the_fixed_example_without_saving_it() {
     let draft = save(&mut f);
     assert_eq!(draft.hook, Hook::Flow);
     assert_eq!(draft.steps[2].op, Op::Transform(Transform::Deduplicate));
+    assert_eq!(
+        draft.steps.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [2, 1, 3]
+    );
     assert!(
         !serde_json::to_string(&draft)
             .unwrap()
@@ -546,6 +595,10 @@ fn wide_copy_uses_its_pinned_flow_and_keeps_the_clipboard_lane_independent() {
     let mut f = copy_draft();
     assert!(f.exposed("历史副本") && f.exposed("系统剪贴板 · 不回写"));
     assert!(f.exposed("会议要点\n更新安装指南\n整理会议记录\n更新安装指南"));
+    f.click("查看步骤");
+    assert!(f.exposed("步骤 #1 v1 → 流程 #1 v1 / 步骤 #3 · 动作 v1"));
+    assert!(f.exposed("去除重复行") && f.exposed("仅历史"));
+    f.click("返回编辑");
     choose(&mut f, "动作 1 · 去向", InputKey::Down);
     assert!(f.exposed("剪贴板候选 · 仅模拟"));
     f.click("取消");
@@ -574,6 +627,8 @@ fn export_editor_artbook() {
     super::review::save(&mut flow, &dir, "u13");
     let mut copy = copy_draft();
     super::review::save(&mut copy, &dir, "u17");
+    copy.click("查看步骤");
+    super::review::save(&mut copy, &dir, "u17-steps");
 }
 
 #[test]

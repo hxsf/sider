@@ -46,6 +46,7 @@ impl Editor {
                     chip(ui, "未启用", WARN, Color::hex(0xffeee6));
                 }
                 ui.spacer();
+                self.inspect_button(ui, false, ime);
                 undo = ui
                     .button("撤销修改")
                     .small()

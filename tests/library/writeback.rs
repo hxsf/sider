@@ -31,9 +31,8 @@ fn configure(mut r: Rig) -> Rig {
             (Action::Lower, Route::System),
         ]
         .map(|(a, route)| Step {
-            enabled: true,
-            op: Op::Transform(a),
             route,
+            ..Step::new(Op::Transform(a))
         })
         .to_vec(),
         stop: false,

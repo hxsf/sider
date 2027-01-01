@@ -98,7 +98,9 @@ impl Lab {
         let pair = self.pairing.as_ref().unwrap();
         let editing = pair.editing;
         let trace = pair.trace && report.is_some();
-        let title = if merge {
+        let title = if merge && pair.clean_markdown {
+            "清理后套用 Markdown 链接".into()
+        } else if merge {
             format!("{}   →   {}", pair.name, pair.tail)
         } else if pair.manual.is_some() {
             "模板未执行".into()
@@ -228,7 +230,11 @@ impl Lab {
                         ui,
                         1,
                         &format!("{}   v{}", pair.name, parent.revision),
-                        "已完整执行。命中后停止，独立草稿未到达。",
+                        if pair.clean_markdown {
+                            "匹配原始链接，移除跟踪参数。命中后停止，独立草稿未到达。"
+                        } else {
+                            "已完整执行。命中后停止，独立草稿未到达。"
+                        },
                         "已执行",
                         false,
                         dense,
@@ -272,7 +278,22 @@ impl Lab {
             ui.key(("pair", self.field_tag, self.filling()), |ui| {
                 ui.scroll().fill().py(if dense { 5 } else { 12 }).gap(if dense { 9 } else { 14 }).children(|ui| {
                     let inherited = format!("沿用 v{}", parent.revision);
+                    let visible = report.filter(|r| r.positive && r.output.is_some()
+                        && !r.source_check.as_ref().is_some_and(|c| c.hide_outputs));
+                    let first = visible.and_then(|r| r.first_output.as_deref()).map(|value| format!("输出为 {value}"));
+                    // Only the exact built-in has this output syntax. Use
+                    // the approved result, never the entered answer.
+                    let heading = visible.filter(|_| pair.clean_markdown)
+                        .and_then(|r| r.output.as_deref()?.strip_prefix('[')?.split_once("]("))
+                        .filter(|(title,_)| title.len() <= 96)
+                        .map(|(title,_)| format!("本次模拟标题为「{title}」。实际使用时需重新填写。"));
                     for (i, (title, detail, added)) in pair.steps.iter().enumerate() {
+                        let detail = match i {
+                            0 if report.is_some() && first.is_none() => "联测未完整通过或结果受保护，不展示中间内容。",
+                            0 => first.as_deref().unwrap_or(detail),
+                            1 => heading.as_deref().unwrap_or(detail),
+                            _ => detail,
+                        };
                         stage(ui, i + 1, title, detail, if *added { "新增步骤" } else { &inherited }, false, dense);
                     }
                     if let Some(need) = &self.missing {

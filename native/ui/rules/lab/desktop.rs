@@ -443,10 +443,10 @@ fn trace(ui: &mut Ui<'_>, r: &Report) {
                 .w_fill();
             ui.text("运行结果").text_color(MUTED).text_size(13).w(185);
         });
-    let mut rows = r.trace.iter().enumerate().peekable();
-    while let Some((i, row)) = rows.next() {
+    for (i, row) in r.trace.iter().enumerate() {
         let (item, outcome) = row.rsplit_once(" · ").unwrap_or((row, ""));
-        let applied = matches!(outcome, "已执行" | "已跳过");
+        let details = step_detail(r, i);
+        let applied = details.is_some();
         let (lane, title) = if applied {
             item.split_once(" · ").unwrap_or(("动作", item))
         } else if item.ends_with(" · 禁止保存") {
@@ -458,30 +458,10 @@ fn trace(ui: &mut Ui<'_>, r: &Report) {
         };
         let tone = match outcome {
             "命中" | "命中（仅目标命中）" | "已执行" => TEAL,
-            "已跳过" | "未到达" | "无法判定" => WARN,
+            "已跳过" | "未到达" | "无法判定" | "待补填" | "失败" => WARN,
             _ => INK,
         };
-        // Coalesce only adjacent, successful operations on the same output.
-        // Keep each skipped, failed or unknown operation in its own row.
-        let mut names = vec![title];
-        if outcome == "已执行" && matches!(lane, "仅历史" | "仅剪贴板" | "处理结果") {
-            while names.len() < 4
-                && let Some((_, next)) = rows.peek()
-                && let Some((track, op)) = next
-                    .strip_suffix(" · 已执行")
-                    .and_then(|v| v.split_once(" · "))
-                && track == lane
-            {
-                names.push(op);
-                rows.next();
-            }
-        }
-        let order = if names.len() == 1 {
-            format!("{:02}", i + 1)
-        } else {
-            format!("{:02}–{:02}", i + 1, i + names.len())
-        };
-        let caption = names.join("    →    ");
+        let order = format!("{:02}", i + 1);
         ui.row()
             .w_fill()
             .min_h(30)
@@ -495,12 +475,21 @@ fn trace(ui: &mut Ui<'_>, r: &Report) {
                     .w(130)
                     .font_medium()
                     .text_size(13);
-                ui.text(&caption)
-                    .w_fill()
-                    .text_size(14)
-                    .font_medium()
-                    .truncate()
-                    .tooltip(&caption);
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(title)
+                        .w_fill()
+                        .text_size(14)
+                        .font_medium()
+                        .truncate()
+                        .tooltip(title);
+                    if let Some(details) = details {
+                        ui.text(details)
+                            .w_fill()
+                            .text_size(13)
+                            .line_height(18)
+                            .text_color(MUTED);
+                    }
+                });
                 ui.text(outcome).w(185).text_color(tone).text_size(14);
             });
     }

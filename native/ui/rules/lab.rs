@@ -3,7 +3,7 @@
 use super::*;
 use crate::ui::cards::prefix;
 use crate::ui::rule_editor::apps;
-use cliploom::rules::{Missing, Report, Sample, conditions::Field};
+use cliploom::rules::{Execution, Missing, Report, Sample, conditions::Field};
 use zeroize::Zeroize;
 
 mod cases;
@@ -94,6 +94,7 @@ impl Lab {
             answer.zeroize();
         }
         self.sample.answers.clear();
+        self.sample.answer_paths.clear();
     }
     pub(super) fn reset_fields(&mut self) {
         self.clear_answers();
@@ -170,6 +171,17 @@ impl Lab {
                 self.error = Some("模板调用次数或字段数超出上限");
                 return;
             }
+            if self
+                .sample
+                .answer_paths
+                .get(need.slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|path| *path != need.invocation)
+            {
+                self.clear_answers();
+            }
+            self.sample.answer_paths.resize(need.slot + 1, None);
+            self.sample.answer_paths[need.slot] = Some(need.invocation.clone());
             self.sample.answers.resize_with(need.slot + 1, Vec::new);
             self.sample.answers[need.slot].resize(need.fields.len(), None);
             self.field_tag = if self.field_tag == 137 { 138 } else { 137 };
@@ -692,7 +704,18 @@ fn fields(ui: &mut Ui<'_>, need: &Missing, answers: &mut [Option<String>], busy:
     ui.text(format!("补填 {} · v{}", need.name, need.pin.revision))
         .font_semibold()
         .w_fill();
-    hint(ui, format!("第 {} 次模板调用", need.slot + 1));
+    let call = &need.invocation;
+    let label = format!(
+        "第 {} 次模板调用 · {}",
+        need.slot + 1,
+        rule_editor::inspect::path(Some(call.root), &call.calls, &call.step)
+    );
+    ui.text(&label)
+        .w_fill()
+        .truncate()
+        .tooltip(&label)
+        .text_size(13)
+        .text_color(MUTED);
     for (i, (field, value)) in need.fields.iter().zip(answers).enumerate() {
         ui.key(i, |ui| {
             ui.row()
@@ -749,6 +772,36 @@ fn fields(ui: &mut Ui<'_>, need: &Missing, answers: &mut [Option<String>], busy:
         });
     }
     changed
+}
+
+fn step_detail(report: &Report, index: usize) -> Option<String> {
+    let i = report
+        .steps
+        .binary_search_by_key(&index, |s| s.trace_index)
+        .ok()?;
+    let event = &report.steps[i];
+    let call = &event.invocation;
+    let path = rule_editor::inspect::path(Some(call.root), &call.calls, &call.step);
+    let input = event.input.label();
+    Some(match event.status {
+        Execution::Done { output, changed } => format!(
+            "{path}   ·   {input} → {}   ·   {}",
+            output.label(),
+            if report.source_check.as_ref().is_some_and(|c| c.hide_outputs) {
+                "结果已隐藏"
+            } else if report.output.is_none() && report.history.is_none() && report.system.is_none()
+            {
+                "本次未输出"
+            } else if changed {
+                "有变化"
+            } else {
+                "无变化"
+            }
+        ),
+        Execution::Skipped => format!("{path}   ·   {input} · 保护跳过"),
+        Execution::Missing => format!("{path}   ·   {input} · 待补填"),
+        Execution::Failed => format!("{path}   ·   {input} · 处理失败"),
+    })
 }
 
 fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool, book: &Book) {
@@ -819,13 +872,20 @@ fn render_report(ui: &mut Ui<'_>, r: &Report, outputs: bool, current: bool, book
             hint(ui, "没有剪贴板改动");
         }
     } else {
-        for row in &r.trace {
+        for (index, row) in r.trace.iter().enumerate() {
             let skipped =
                 row.contains("未到达") || row.contains("无法判定") || row.contains("已跳过");
             ui.text(row)
                 .text_size(13)
                 .w_fill()
                 .text_color(if skipped { WARN } else { INK });
+            if let Some(detail) = step_detail(r, index) {
+                ui.text(detail)
+                    .text_size(13)
+                    .text_color(MUTED)
+                    .line_height(18)
+                    .w_fill();
+            }
         }
     }
 }

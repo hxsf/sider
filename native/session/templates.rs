@@ -125,8 +125,13 @@ impl<H: Host> Session<H> {
                 .auto
                 .as_mut()
                 .ok_or("原目标已变化，请重新呼出")?;
-            auto.input.answers.resize_with(missing.slot + 1, Vec::new);
-            auto.input.answers[missing.slot] = values.to_vec();
+            auto.input
+                .answers
+                .resize_with(missing.slot + 1, Default::default);
+            auto.input.answers[missing.slot] = crate::rules::execute::Answer {
+                invocation: Some(missing.invocation.clone()),
+                values: values.to_vec(),
+            };
             self.actions.trying = true;
             self.actions.filling_rule = Some(missing);
             self.rebuild_preview(false);

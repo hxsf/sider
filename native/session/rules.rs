@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     rules::{
-        Hook, Op, Pin, Report, Route, Sample, Simulation, Spec, Step as RuleStep,
+        Hook, Op, Pin, Report, Sample, Simulation, Spec, Step as RuleStep,
         book::{Book, Change},
         conditions::{Conditions, Field, MatchMode, Test},
         execute::Environment,
@@ -35,6 +35,7 @@ struct Merge {
 }
 struct Proof {
     request: u64,
+    selected: Pin,
     base: u64,
     scope: u64,
     independent: Option<u64>,
@@ -368,6 +369,12 @@ impl<H: Host> Session<H> {
             || sample.source.len() > 256
             || sample.target.len() > 256
             || sample.answers.len() > 128
+            || !sample.answer_paths.is_empty() && sample.answer_paths.len() != sample.answers.len()
+            || sample
+                .answer_paths
+                .iter()
+                .flatten()
+                .any(|p| p.calls.len() > 4)
             || sample
                 .answers
                 .iter()
@@ -389,6 +396,7 @@ impl<H: Host> Session<H> {
         env.book = next.clone();
         self.automation.proof = Some(Proof {
             request,
+            selected: Pin { id, revision },
             base: self.rules().revision,
             scope: self.scope,
             independent,
@@ -453,10 +461,15 @@ impl<H: Host> Session<H> {
     }
     pub fn publish_rule(&mut self, request: u64) -> Result<(), &'static str> {
         self.check_rule_context()?;
-        if self
-            .simulation()
-            .is_none_or(|r| r.request != request || !r.positive)
-        {
+        if self.simulation().is_none_or(|r| {
+            r.request != request
+                || !r.positive
+                || self
+                    .automation
+                    .proof
+                    .as_ref()
+                    .is_none_or(|p| r.certified != Some(p.selected))
+        }) {
             return Err("请先为拟发布的版本完成一次有效联测");
         }
         let proof = self.automation.proof.take().ok_or("请重新联测")?;
@@ -511,9 +524,8 @@ impl<H: Host> Session<H> {
                 None => Op::Transform(step.action),
             };
             steps.push(RuleStep {
-                op,
-                enabled: true,
-                route: Route::History,
+                id: steps.len() as u64 + 1,
+                ..RuleStep::new(op)
             });
         }
         let mut tests = Vec::new();

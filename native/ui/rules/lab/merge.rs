@@ -17,6 +17,7 @@ pub(super) struct Pair {
     tail: String,
     manual: Option<Pin>,
     old_version: Option<String>,
+    clean_markdown: bool,
     warning: Option<&'static str>,
     steps: Vec<(String, &'static str, bool)>,
     editing: bool,
@@ -32,8 +33,10 @@ impl Pair {
         let b = s.rules().record(draft)?.draft.as_ref()?;
         let mut steps = Vec::new();
         let mut warning = None;
+        let mut first = None;
         for (spec, added) in [(a, false), (b, true)] {
             for step in plan::expand(spec, s.rules(), s.templates()).ok()? {
+                first.get_or_insert(step.op);
                 let (title, detail) = match step.op {
                     Op::Transform(action) => (
                         action.title().to_owned(),
@@ -84,6 +87,9 @@ impl Pair {
             })
         });
         Some(Self {
+            clean_markdown: steps.len() == 2
+                && first == Some(Op::Transform(cliploom::transform::Action::CleanLink))
+                && manual == Some(Pin { id: 0, revision: 1 }),
             name: a.name.clone(),
             tail: b.name.clone(),
             manual,
@@ -97,6 +103,28 @@ impl Pair {
 }
 
 impl Lab {
+    pub(in crate::ui::rules) fn pair_heading(&self, s: &State) -> Option<String> {
+        if self.merging() {
+            Some(format!("{}   /   拟发布 v{}", self.name, self.version))
+        } else {
+            let r = self.report(s)?;
+            s.merge_candidate(r.request)?;
+            let single = if self.received == self.request {
+                self.pairing.as_ref().is_some_and(|p| p.manual.is_some())
+            } else {
+                s.manual_template_candidate(r.request).is_some()
+            };
+            Some(
+                if single {
+                    "增强粘贴前   /   独立模板草稿"
+                } else {
+                    "增强粘贴前   /   独立草稿"
+                }
+                .into(),
+            )
+        }
+    }
+
     pub(super) fn merging(&self) -> bool {
         matches!(self.change, Change::Merge { .. })
     }

@@ -284,7 +284,9 @@ fn reopen_media_profile() {
     assert_eq!(state.rules.entries.len(), 1);
     let rule = &state.rules.entries[0];
     assert!(state.rules.revision == 2 && rule.enabled && rule.active == Some(1));
-    assert!(rule.draft.is_none() && rule.published() == Some(&Spec::default()));
+    let mut expected = Spec::default();
+    expected.steps[0].id = 1;
+    assert!(rule.draft.is_none() && rule.published() == Some(&expected));
     worker.finish().unwrap();
     println!(
         "PASS guest media reopen records=2 png=1 html=1 rules=1 paused=true interrupted=false"
