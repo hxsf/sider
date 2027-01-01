@@ -1249,8 +1249,23 @@ impl<H: Host> Session<H> {
             self.epoch().lease(),
         ));
         if let Err(e) = r {
-            self.message = Some(e.message())
+            self.inspection_hint(e.message())
         }
+    }
+    // A background inspection may invalidate a selection, but its hint
+    // must not replace a submission receipt or the reason capture paused.
+    fn inspection_hint(&mut self, hint: &'static str) {
+        if self.message.is_some() {
+            return;
+        }
+        self.message = Some(self.recovery_note().unwrap_or_else(|| {
+            match (self.recording, self.capture_issue) {
+                (Recording::Paused, Some(f @ (Fault::ReadDenied | Fault::ReadStalled))) => {
+                    f.message()
+                }
+                _ => hint,
+            }
+        }));
     }
     pub fn refresh(&mut self) {
         if !self.visible || self.busy() || self.demo || self.recording == Recording::Off {
@@ -1271,9 +1286,13 @@ impl<H: Host> Session<H> {
             self.host.as_ref().and_then(Host::current_generation)
         };
         self.conflict = None;
-        self.message = None;
         self.freeze(false);
         self.apply_filter();
+        // Reapplying a filter clears notices for the old list. A paused
+        // profile still needs explicit recovery after that refresh.
+        if self.message.is_none() {
+            self.message = self.recovery_note();
+        }
         if self.anchor.is_none() && self.recording != Recording::Stopped {
             self.inspect();
         }
@@ -2025,7 +2044,7 @@ impl<H: Host> Session<H> {
                 }
                 self.empty_destination = true;
                 if !self.ids.is_empty() {
-                    self.message = Some("剪贴板为空，请选一条记录后确认复制");
+                    self.inspection_hint("剪贴板为空，请选一条记录后确认复制");
                 }
             }
             Message::Metadata(seq, result)
@@ -2043,7 +2062,7 @@ impl<H: Host> Session<H> {
                             if self.screen == Screen::Preview {
                                 self.cards();
                             }
-                            self.message = Some("已核对剪贴板 · 请重新选择记录");
+                            self.inspection_hint("已核对剪贴板 · 请重新选择记录");
                         }
                         self.empty_destination = false;
                         self.deferred_destination = None;
@@ -2055,7 +2074,7 @@ impl<H: Host> Session<H> {
                         if self.recording == Recording::On
                             && self.baseline != Baseline::Versioned
                             && self.ids.is_empty() => {}
-                    Err(e) => self.message = Some(e.message()),
+                    Err(e) => self.inspection_hint(e.message()),
                 }
             }
             Message::FieldProof(token, result) if self.field_pending(token) => match result {

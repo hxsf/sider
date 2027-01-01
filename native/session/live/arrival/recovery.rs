@@ -6,7 +6,20 @@ fn open_while_hidden(
     interrupted: bool,
     mask: bool,
 ) -> (Session<Device>, impl Fn()) {
+    discover(state, interrupted, mask, false)
+}
+
+fn discover(
+    state: Recording,
+    interrupted: bool,
+    mask: bool,
+    with_history: bool,
+) -> (Session<Device>, impl Fn()) {
     let mut s = started(true);
+    if with_history {
+        publish(&s, Payload::plain("saved before closing"));
+        until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    }
     s.set_recording(state);
     until(&mut s, |s| !s.is_saving());
     s.dismiss();
@@ -28,6 +41,70 @@ fn open_while_hidden(
         let receipt = replies.recv_timeout(Duration::from_secs(5)).unwrap();
         deliver.send(receipt).unwrap();
     })
+}
+
+#[test]
+fn late_destination_proofs_keep_the_reason_for_pausing_and_retire_the_selection() {
+    for (interrupted, mask, fault, expected) in [
+        (true, false, None, Session::<Device>::INTERRUPTED_PAUSE),
+        (true, true, None, Session::<Device>::INTERRUPTED_MASK),
+        (false, true, None, Session::<Device>::RESET_MASK),
+        (
+            false,
+            false,
+            Some(Fault::ReadDenied),
+            Fault::ReadDenied.message(),
+        ),
+        (
+            false,
+            false,
+            Some(Fault::ReadStalled),
+            Fault::ReadStalled.message(),
+        ),
+    ] {
+        let (mut s, _deliver) = discover(Recording::Paused, interrupted, mask, true);
+        s.capture_issue = fault;
+        for _ in 0..2 {
+            s.open(Invocation::default());
+            assert_eq!(s.count(), 1);
+            assert!(s.selected.entry().is_some());
+            // The fixture has an immediately available generation. Drop it
+            // to model the arrival of the delayed empty-board proof.
+            s.anchor = None;
+            s.receive(Message::EmptyDestination(s.visible_serial));
+            assert!(s.may_fill_empty() && s.selected.ready().is_none());
+            assert_eq!(s.message, Some(expected));
+            s.dismiss();
+
+            s.open(Invocation::default());
+            s.anchor = None;
+            s.receive(Message::Metadata(s.visible_serial, Ok(42)));
+            assert!(s.anchor_ready() && s.selected.entry().is_none());
+            assert_eq!(s.message, Some(expected));
+            s.refresh();
+            if fault.is_none() {
+                assert_eq!(s.message, Some(expected));
+            }
+            s.anchor = None;
+            s.receive(Message::Metadata(s.visible_serial, Err(Fault::Unavailable)));
+            assert_eq!(s.message, Some(expected));
+            assert!(!s.may_fill_empty() && !s.anchor_ready());
+            s.dismiss();
+        }
+        assert_eq!(s.stats(), (1, 0, 0));
+    }
+}
+
+#[test]
+fn empty_destination_does_not_overwrite_a_terminal_receipt() {
+    let (mut s, _deliver) = discover(Recording::Paused, true, false, true);
+    s.last_receipt = Some(Receipt::SendUnknown);
+    s.open(Invocation::default());
+    assert_eq!(s.message, Some(Receipt::SendUnknown.summary()));
+    s.anchor = None;
+    s.receive(Message::EmptyDestination(s.visible_serial));
+    assert!(s.may_fill_empty() && s.selected.entry().is_none());
+    assert_eq!(s.message, Some(Receipt::SendUnknown.summary()));
 }
 
 #[test]
