@@ -485,3 +485,5 @@ fn read_budget_is_separate_from_writes_and_ordered_close() {
     assert_eq!(lib.committed_inserts(), 1);
     assert!(!lib.pending());
 }
+
+mod large;
