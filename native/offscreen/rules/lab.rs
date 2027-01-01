@@ -65,6 +65,7 @@ fn copy() -> Fixture {
 
 fn copy_at(w: f32, h: f32) -> Fixture {
     let spec = Spec {
+        save: Default::default(),
         name: "整理复制的会议要点".into(),
         hook: Hook::Copy,
         conditions: Conditions {
@@ -135,6 +136,7 @@ fn a_protected_comparison_never_exposes_the_output_body_on_either_tab() {
         1244.,
         627.,
         Spec {
+            save: Default::default(),
             name: "禁止保存内部资料".into(),
             hook: Hook::Block,
             conditions: Conditions {

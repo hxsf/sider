@@ -127,7 +127,7 @@ impl Editor {
         let (hook, label, compact) = match self.example.unwrap_or(self.spec.hook) {
             Hook::Flow | Hook::Paste => (Hook::Copy, "回看复制规则示例", "复制示例"),
             Hook::Copy => (Hook::Paste, "粘贴前规则示例", "粘贴示例"),
-            Hook::Block => return,
+            Hook::Block | Hook::Save => return,
         };
         let button = ui
             .button(if short { compact } else { label })

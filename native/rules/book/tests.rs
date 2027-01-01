@@ -4,6 +4,7 @@ use crate::transform::Action;
 
 fn spec(name: &str, hook: Hook, op: Op) -> Spec {
     Spec {
+        save: Default::default(),
         name: name.into(),
         hook,
         conditions: Default::default(),

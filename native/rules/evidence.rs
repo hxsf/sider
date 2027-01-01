@@ -34,7 +34,7 @@ impl Step {
             (Hook::Copy, Route::System) => &[Lane::System],
             (Hook::Copy, Route::Both) => &[Lane::History, Lane::System],
             (Hook::Flow | Hook::Paste, _) => &[Lane::Output],
-            (Hook::Block, _) => &[],
+            (Hook::Block | Hook::Save, _) => &[],
         }
     }
 }

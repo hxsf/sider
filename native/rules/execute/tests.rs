@@ -9,6 +9,7 @@ use crate::rules::{
 
 fn rule(name: &str, hook: Hook, steps: Vec<Step>) -> Spec {
     Spec {
+        save: Default::default(),
         name: name.into(),
         hook,
         conditions: Conditions::default(),
@@ -172,7 +173,7 @@ fn t32_source_policy_precedes_body_processing_actions_guards_and_paste_prompts()
             hook,
             match hook {
                 Hook::Copy => vec![action(Action::Upper, Route::Both)],
-                Hook::Block => vec![],
+                Hook::Block | Hook::Save => vec![],
                 Hook::Paste => vec![Step::new(Op::Template(Pin { id: 0, revision: 1 }))],
                 Hook::Flow => unreachable!(),
             },

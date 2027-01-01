@@ -114,6 +114,7 @@ pub(super) fn index(
             {
                 let spec = if flows {
                     Spec {
+                        save: Default::default(),
                         name: "我的工作流".into(),
                         hook: Hook::Flow,
                         conditions: Default::default(),

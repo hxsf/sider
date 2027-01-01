@@ -662,6 +662,7 @@ fn a_lock_cannot_drop_temporary_exclusions_and_silently_resume_monitoring() {
     r.until(Session::primed);
     r.app.show_settings();
     let spec = Spec {
+        save: Default::default(),
         name: "skip".into(),
         hook: Hook::Block,
         conditions: Conditions {

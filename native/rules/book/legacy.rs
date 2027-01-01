@@ -46,6 +46,7 @@ struct OldStep {
 fn record(old: OldRecord) -> Record {
     let mut step_serial = 0;
     let mut convert = |spec: OldSpec| Spec {
+        save: Default::default(),
         name: spec.name,
         hook: spec.hook,
         conditions: spec.conditions,

@@ -68,6 +68,7 @@ pub(super) fn enable(r: &mut Rig, spec: Spec, text: &str) -> u64 {
 
 fn transform(name: &str, action: Action) -> Spec {
     Spec {
+        save: Default::default(),
         name: name.into(),
         hook: Hook::Copy,
         conditions: Conditions::default(),
@@ -209,6 +210,7 @@ fn pause_preserves_storage_exclusions_for_capture_and_explicit_manual_saves() {
     let mut r = start();
     enable(&mut r, transform("capitalize", Action::Upper), "mixed");
     let guard = Spec {
+        save: Default::default(),
         name: "private".into(),
         hook: Hook::Block,
         conditions: Conditions {

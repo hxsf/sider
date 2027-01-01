@@ -681,6 +681,7 @@ impl Editor {
             Hook::Copy => "草稿需联测发布。仅 Windows 保留本机历史时可另行开启剪贴板回写。",
             Hook::Paste => "仅复制模式不套用粘贴规则。保存草稿后需联测发布。",
             Hook::Flow => "流程只保留动作，调用时固定版本。保存草稿后需联测发布。",
+            Hook::Save => "只处理获准保存的副本，不改写系统剪贴板。",
             Hook::Block => "命中或无法判定时禁止保存。保存草稿后需联测发布。",
         });
         let warn = self.error.is_some() || choice.is_some();

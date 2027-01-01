@@ -347,6 +347,7 @@ mod tests {
 
     fn spec(hook: Hook, steps: Vec<Step>) -> Spec {
         Spec {
+            save: Default::default(),
             name: "示例".into(),
             hook,
             steps,

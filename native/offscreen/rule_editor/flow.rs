@@ -232,6 +232,7 @@ fn locating_an_html_conflict_ignores_disabled_steps_and_respects_each_channel() 
         .change_rule(Change::Draft {
             id: None,
             spec: Spec {
+                save: Default::default(),
                 name: "保留格式".into(),
                 hook: Hook::Copy,
                 conditions: Default::default(),

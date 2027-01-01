@@ -43,6 +43,7 @@ fn setup(active: bool, missing: bool) -> Fixture {
         }
     }
     let spec = Spec {
+        save: Default::default(),
         name: "整理网页链接".into(),
         hook: Hook::Paste,
         conditions,

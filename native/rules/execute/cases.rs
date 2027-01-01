@@ -35,6 +35,7 @@ fn preview(data: &Payload, original: &Payload) -> TrialValue {
 
 fn denied(label: &'static str, reason: &'static str) -> TrialRow {
     TrialRow {
+        save: Default::default(),
         label,
         condition: "隐私拦截",
         reason: reason.into(),
@@ -99,6 +100,11 @@ fn row(label: &'static str, input: &Input, t: &Trial, out: &Outcome, hide: bool)
     let paste = out.output.is_some() && input.target.is_some();
     let rewrite = out.system.is_some() && input.data.html.is_none();
     TrialRow {
+        save: if hide || out.blocked {
+            Default::default()
+        } else {
+            out.save.clone()
+        },
         label,
         condition: t.selected.map_or("未到达", Truth::label),
         reason: describe(t, out),

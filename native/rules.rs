@@ -18,6 +18,7 @@ pub enum Hook {
     Paste,
     Flow,
     Block,
+    Save,
 }
 impl Hook {
     pub fn label(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Hook {
             Self::Paste => "粘贴前处理",
             Self::Flow => "可复用流程",
             Self::Block => "禁止保存",
+            Self::Save => "保存前整理",
         }
     }
 }
@@ -102,6 +104,19 @@ impl From<StoredStep> for Step {
         }
     }
 }
+/// A beforeSave decision is metadata, never a clipboard action. Empty
+/// options are omitted so existing definitions keep their original encoding.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveOptions {
+    pub group: String,
+    pub plain_text: bool,
+}
+impl SaveOptions {
+    pub fn is_empty(&self) -> bool {
+        self.group.is_empty() && !self.plain_text
+    }
+}
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
@@ -110,6 +125,8 @@ pub struct Spec {
     pub conditions: Conditions,
     pub steps: Vec<Step>,
     pub stop: bool,
+    #[serde(default, skip_serializing_if = "SaveOptions::is_empty")]
+    pub save: SaveOptions,
 }
 impl Default for Spec {
     fn default() -> Self {
@@ -126,6 +143,7 @@ impl Default for Spec {
             },
             steps: vec![Step::new(Op::Transform(Action::CleanLink))],
             stop: false,
+            save: SaveOptions::default(),
         }
     }
 }
@@ -172,6 +190,7 @@ pub struct TrialValue {
 
 /// One dry-run row. Only Report carries the primary sample's proof.
 pub struct TrialRow {
+    pub save: SaveOptions,
     pub label: &'static str,
     pub condition: &'static str,
     pub reason: String,
@@ -187,6 +206,7 @@ pub struct TrialRow {
 }
 
 pub struct Report {
+    pub save: SaveOptions,
     pub request: u64,
     pub positive: bool,
     pub(crate) certified: Option<Pin>,

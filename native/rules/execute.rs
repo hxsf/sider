@@ -48,6 +48,7 @@ impl Drop for Answer {
 }
 
 pub(crate) struct Outcome {
+    pub save: super::SaveOptions,
     pub history: Option<Arc<Payload>>,
     pub system: Option<Arc<Payload>>,
     pub output: Option<Arc<Payload>>,
@@ -70,6 +71,7 @@ pub(crate) struct Outcome {
 impl Outcome {
     fn empty() -> Self {
         Self {
+            save: Default::default(),
             history: None,
             system: None,
             output: None,
@@ -91,6 +93,7 @@ impl Outcome {
     }
     fn fail(&mut self, e: impl Into<String>) {
         // No partial output is usable even when an earlier step succeeded.
+        self.save = Default::default();
         self.history = None;
         self.system = None;
         self.output = None;
@@ -117,6 +120,7 @@ impl Outcome {
         };
         let text = |v: Arc<Payload>| v.text.clone();
         Report {
+            save: self.save,
             request,
             positive: self.positive,
             certified: None,

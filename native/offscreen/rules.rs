@@ -457,6 +457,7 @@ fn a_block_stays_active_while_paused_and_disabling_it_needs_confirmation() {
     draft(
         &mut f,
         Spec {
+            save: Default::default(),
             name: "内部资料".into(),
             hook: Hook::Block,
             steps: vec![],
@@ -505,6 +506,7 @@ fn a_published_flow_is_reusable_but_cannot_be_deleted_while_referenced() {
     draft(
         &mut f,
         Spec {
+            save: Default::default(),
             name: "备用格式".into(),
             hook: Hook::Flow,
             conditions: Conditions::default(),

@@ -297,6 +297,7 @@ fn editing_with_a_new_template_version_preserves_the_exact_pinned_definition() {
 fn publish_flow(f: &mut Fixture, id: Option<u64>, action: Transform) -> u64 {
     let s = f.shell.session.as_mut().unwrap();
     let spec = Spec {
+        save: Default::default(),
         name: "共享流程".into(),
         hook: Hook::Flow,
         conditions: Default::default(),
@@ -492,6 +493,7 @@ fn copy_draft() -> Fixture {
     let s = f.shell.session.as_mut().unwrap();
     s.show_settings();
     let spec = Spec {
+        save: Default::default(),
         name: "清理会议要点".into(),
         hook: Hook::Flow,
         conditions: Default::default(),

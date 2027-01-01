@@ -28,6 +28,7 @@ fn cards_from(automatic: bool, origin: Origin, w: f32, h: f32) -> Fixture {
     if automatic {
         app.show_settings();
         let spec = Spec {
+            save: Default::default(),
             name: "自动去掉跟踪参数".into(),
             hook: Hook::Paste,
             conditions: Conditions::default(),
@@ -106,6 +107,7 @@ fn successful_copy_reuses_only_manual_steps_and_the_exact_unfilled_template() {
     assert_eq!(f.board.0.lock().unwrap().data.text, output);
     settings(&mut f);
     let expected = Spec {
+        save: Default::default(),
         name: "我的处理步骤".into(),
         hook: Hook::Paste,
         conditions: Conditions {

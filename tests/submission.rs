@@ -1132,6 +1132,7 @@ fn cancelled_detail_and_nested_template_replies_never_authorize_a_new_paste() {
     let flow = publish_library_rule(
         &mut r,
         Spec {
+            save: Default::default(),
             name: "nested".into(),
             hook: Hook::Flow,
             conditions: Default::default(),
@@ -1143,6 +1144,7 @@ fn cancelled_detail_and_nested_template_replies_never_authorize_a_new_paste() {
     let rule = publish_library_rule(
         &mut r,
         Spec {
+            save: Default::default(),
             name: "twice".into(),
             hook: Hook::Paste,
             conditions: Default::default(),

@@ -637,6 +637,7 @@ impl<H: Host> Session<H> {
             not: false,
         });
         Ok(Spec {
+            save: Default::default(),
             name: "我的处理步骤".into(),
             hook: Hook::Paste,
             steps,

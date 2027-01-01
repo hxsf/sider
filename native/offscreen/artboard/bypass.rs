@@ -54,6 +54,7 @@ fn prior(masked: bool) -> Fixture {
     let flow = install(
         &mut f,
         Spec {
+            save: Default::default(),
             hook: Hook::Flow,
             name: "清理并大写".into(),
             conditions: Default::default(),
