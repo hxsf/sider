@@ -25,18 +25,30 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "mixed.rs"]
+mod mixed;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     Quick,
     Burst,
+    Mixed,
     First,
     Round,
 }
 impl Mode {
+    fn timeout(self, idle: Duration) -> Duration {
+        if self == Self::Mixed {
+            Duration::from_secs(90)
+        } else {
+            idle + Duration::from_secs(180)
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Quick => "quick",
             Self::Burst => "burst",
+            Self::Mixed => "mixed",
             Self::First => "first",
             Self::Round => "round",
         }
@@ -116,6 +128,7 @@ struct Run {
     rows: Vec<Sample>,
     idle: Option<Idle>,
     paused: Option<Instant>,
+    mixed: Option<mixed::Load>,
 }
 
 fn delay(wake: &cpui::Waker, time: Duration) {
@@ -235,7 +248,7 @@ impl Run {
         self.updates += 1;
         idle_guard(s);
         assert!(
-            self.launched.elapsed() < self.idle_time + Duration::from_secs(180),
+            self.launched.elapsed() < self.mode.timeout(self.idle_time),
             "timeout phase={:?} round={} cycles={} records={} frames={} missed={}",
             self.phase,
             self.round,
@@ -262,10 +275,21 @@ impl Run {
                 {
                     let count = s.count();
                     assert_eq!(count, s.stats().0);
-                    if count < COUNT {
-                        self.source.offer(item(count), None);
+                    let mixed = self.mode == Mode::Mixed;
+                    let seed = if mixed { mixed::SEED } else { COUNT };
+                    if count < seed {
+                        let data = if mixed {
+                            mixed::item(count)
+                        } else {
+                            item(count)
+                        };
+                        self.source.offer(data, None);
                         self.offered += 1;
                         self.phase = Phase::Filling;
+                    } else if mixed {
+                        assert!(s.primed() && s.is_saved() && s.images_enabled());
+                        self.mixed = Some(mixed::Load::start(self.wake.clone()));
+                        self.toggle(Phase::Opening);
                     } else {
                         assert!(s.primed() && s.is_saved() && s.images_enabled());
                         assert_eq!(s.history_bytes(), BYTES);
@@ -394,6 +418,19 @@ impl Run {
                     return;
                 }
             }
+            Phase::Opening if self.mode == Mode::Mixed => {
+                let load = self.mixed.as_mut().unwrap();
+                if load.presented(s, ctx, &self.source, stop) {
+                    println!(
+                        "T24_WINDOW native={}x{} same_window=1",
+                        self.shape.0, self.shape.1
+                    );
+                    load.report(self.frames, self.missed);
+                    self.phase = Phase::Finish;
+                    self.source.quit();
+                }
+                return;
+            }
             Phase::Opening | Phase::Restore => {
                 assert!(s.visible && s.screen == Screen::Cards && s.primed() && s.anchor_ready());
                 assert_eq!(s.stats(), (COUNT, 0, 0));
@@ -437,7 +474,7 @@ impl Run {
                     self.phase = Phase::SlowStart;
                     self.source.offer(
                         Payload::plain("synthetic blocked publication"),
-                        Some(self.wake.clone()),
+                        Some((self.wake.clone(), Duration::from_secs(2))),
                     );
                     return;
                 }
@@ -606,7 +643,7 @@ impl App for Probe {
             let wake = c.waker();
             let launched = Instant::now();
             let idle_time = Duration::from_secs(if self.mode == Mode::Round { 600 } else { 2 });
-            delay(&wake, idle_time + Duration::from_secs(180));
+            delay(&wake, self.mode.timeout(idle_time));
             self.shell.session = Some(State::start_library_fixture(wake.clone()).unwrap());
             self.run = Some(Run {
                 round: self.round,
@@ -633,6 +670,7 @@ impl App for Probe {
                 rows: vec![],
                 idle: None,
                 paused: None,
+                mixed: None,
             });
         }
         self.shell.update(c);
@@ -640,7 +678,15 @@ impl App for Probe {
         let s = self.shell.session.as_mut().unwrap();
         run.update(s, c.is_window_visible(Window::MAIN));
         if s.quit {
-            self.complete.set(true);
+            if let Some(load) = &mut run.mixed
+                && load.passed
+                && run.source.unconfirmed()
+            {
+                println!("T24_INCOMPLETE reason=unconfirmed_exit");
+                load.passed = false;
+            }
+            self.complete
+                .set(run.mixed.as_ref().is_none_or(|load| load.passed));
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {

@@ -15,20 +15,25 @@ pub(super) struct Source {
 struct Slot {
     generation: u64,
     data: Payload,
-    slow: Option<cpui::Waker>,
+    slow: Option<(cpui::Waker, Duration)>,
     started: Option<Instant>,
     returned: Option<Instant>,
+    unconfirmed: bool,
 }
 
 impl Source {
     pub(super) fn take() -> Arc<Self> {
         STARTED.take().expect("fixture host was not initialized")
     }
-    pub(super) fn offer(&self, data: Payload, slow: Option<cpui::Waker>) {
+    pub(super) fn offer(&self, data: Payload, slow: Option<(cpui::Waker, Duration)>) {
         {
             let mut slot = self.slot.lock().unwrap();
             slot.generation += 1;
             slot.data = data;
+            if slow.is_some() {
+                slot.started = None;
+                slot.returned = None;
+            }
             slot.slow = slow;
         }
         (self.signal)(NativeEvent::Changed);
@@ -46,6 +51,9 @@ impl Source {
     }
     pub(super) fn quit(&self) {
         (self.signal)(NativeEvent::Quit);
+    }
+    pub(super) fn unconfirmed(&self) -> bool {
+        self.slot.lock().unwrap().unconfirmed
     }
 }
 
@@ -73,11 +81,11 @@ impl Clipboard for Source {
             }
             (s.data.clone(), slow)
         };
-        if let Some(wake) = slow {
+        if let Some((wake, delay)) = slow {
             // Model a slow provider, including delivery of untrusted late
             // bytes. Never hold the slot while the reader is blocked.
             wake.wake();
-            thread::sleep(Duration::from_secs(2));
+            thread::sleep(delay);
             self.slot.lock().unwrap().returned = Some(Instant::now());
             wake.wake();
         }
@@ -103,6 +111,7 @@ impl Host for Desktop {
                 slow: None,
                 started: None,
                 returned: None,
+                unconfirmed: false,
             }),
             signal,
         });
@@ -124,6 +133,11 @@ impl Host for Desktop {
     }
     fn tray_available(&self) -> bool {
         false
+    }
+    fn show_notice(&mut self, notice: Notice) {
+        if matches!(notice, Notice::HistoryUnconfirmed) {
+            self.0.slot.lock().unwrap().unconfirmed = true;
+        }
     }
     fn send_available(&self) -> bool {
         false

@@ -39,6 +39,10 @@ fn main() {
     }
     match args.as_slice() {
         [mode] if mode == "--quick" => driver::run(driver::Mode::Quick, 1),
+        [mode] if mode == "--mixed" && cfg!(debug_assertions) => {
+            panic!("mixed measurement requires release")
+        }
+        [mode] if mode == "--mixed" => driver::run(driver::Mode::Mixed, 1),
         [mode] if mode == "--burst" && !cfg!(debug_assertions) => {
             driver::run(driver::Mode::Burst, 1)
         }
@@ -56,6 +60,8 @@ fn main() {
             };
             driver::run(mode, n.to_str().unwrap().parse().unwrap())
         }
-        _ => println!("SKIP desktop_load (use --quick, --burst, --first or --round 1, 2, 3)"),
+        _ => println!(
+            "SKIP desktop_load (use --quick, --burst, --mixed, --first or --round 1, 2, 3)"
+        ),
     }
 }
