@@ -1,6 +1,6 @@
 # Cliploom M1 · 日用指南
 
-**B37 · 0.5.0-alpha.27 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b37/README.md)
+**B38 · 0.5.0-alpha.28 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b38/README.md)
 
 **升级前**　B29 起首次打开旧资料库就会迁移。B30 首次保存规则变更会写入新版规则格式。保存「保存前整理」草稿后，B32 及更早版本无法识别新规则。请继续使用当前版或更新版本。[历史升级](media.md#打开旧资料库) · [规则升级](rules.md#从旧版升级)
 
@@ -8,14 +8,14 @@
 
 [B27 图标与配色](icons.md) · [来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B37 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b37/images/mac-system-icons.png)
+![B38 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b38/images/system-icons.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B37.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B37.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B38.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B38.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -180,6 +180,8 @@ Mac 可记录 PNG、单图 TIFF，Windows 可记录 PNG、DIBV5、DIB。同一�
 
 ## 搜索、选择和分组
 
+**搜索没有完成时**，可点「重试搜索」，或在搜索框按回车。关键词和原列表范围都保留。要把刚复制的记录也放进来，请点刷新。确实没有匹配时，可缩短或清除关键词。
+
 卡片顶栏会显示来源应用图标，背景使用图标主色。未能取得图标时显示链接、文字或图片等内容类型图标。没有来源名时仍显示「未知」。[查看实拍与取色说明](icons.md)。
 
 在 Mac 快捷面板直接输入拼音即可开始搜索。也可按 **Command + F** 或 Windows 的 **Ctrl + F** 聚焦搜索框。选词后再按一次回车，选中最新的可用结果。搜索仍在进行时不会提前提交。选中后按空格预览。详见[系统拼音与搜索操作](input.md)。
@@ -247,6 +249,8 @@ B28 会直接使用已有设置匹配之后的复制，**不需要为了升级�
 **Windows ARM64**　Tiny11 客机用 B18 新建本机历史，重开后核对遮盖并保留了两条记录和一条收藏。B16 的媒体恢复和 B17 沿用旧库的结果按各自构建记录，详见下方实测页。
 
 ## 本版范围
+
+[B38 连续搜索与代码卡片](../acceptance/b38/README.md)
 
 [B37 资料库、覆盖与快捷键](../acceptance/b37/README.md) · [组合负载](../acceptance/b37/mixed.md)
 

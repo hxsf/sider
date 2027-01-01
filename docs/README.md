@@ -1,8 +1,8 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B37 日用试用版](m1/README.md) · 0.5.0-alpha.27**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
+**[B38 日用试用版](m1/README.md) · 0.5.0-alpha.28**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
 
-**[B37 交付与实测](acceptance/b37/README.md)**　[三种输出](m1/actions.md#选择本次输出) · [为什么命中这条规则](m1/rules.md#查看本次命中的粘贴规则) · [保存前自动归组](m1/rules.md#保存前整理) · [手动调序](m1/actions.md#调整手动步骤)
+**[B38 交付与实测](acceptance/b38/README.md)**　[三种输出](m1/actions.md#选择本次输出) · [为什么命中这条规则](m1/rules.md#查看本次命中的粘贴规则) · [保存前自动归组](m1/rules.md#保存前整理) · [手动调序](m1/actions.md#调整手动步骤)
 
 [M0 进度](m0/progress.md) · [M1 进度](m1/progress.md) · [架构复核](acceptance/b32/architecture.md) · [三轮响应时间](acceptance/b32/performance.md)。尚未全部签收。
 
