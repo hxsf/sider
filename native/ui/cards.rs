@@ -1380,6 +1380,8 @@ impl Panel {
                         "仅复制"
                     } else if history_copy {
                         "复制历史副本"
+                    } else if original && s.is_draft() && !processed {
+                        "复制副本"
                     } else if (original || desktop) && !processed && !plain_only {
                         "复制原文"
                     } else if processed && w >= 410. {

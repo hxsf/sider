@@ -790,3 +790,5 @@ fn export_action_artbook() {
     step(&mut narrow, Step::CleanLink);
     shot(&mut narrow, "narrow");
 }
+
+mod empty;

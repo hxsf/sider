@@ -8,6 +8,7 @@ use zeroize::Zeroize;
 enum Kind {
     Entry,
     Edit,
+    Empty,
     Scratch,
 }
 
@@ -66,7 +67,30 @@ impl Panel {
         if self.compose.is_some() {
             return;
         }
-        match s.begin_edit(edit) {
+        let text = s.begin_edit(edit);
+        self.start_compose(ui, s, if edit { Kind::Edit } else { Kind::Entry }, text);
+    }
+
+    pub(super) fn begin_empty_compose(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        view: cliploom::model::ViewKey,
+    ) {
+        if self.compose.is_none() {
+            let text = s.begin_empty_edit(view);
+            self.start_compose(ui, s, Kind::Empty, text);
+        }
+    }
+
+    fn start_compose(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        kind: Kind,
+        text: Result<String, Fault>,
+    ) {
+        match text {
             Ok(text) => {
                 self.field = None;
                 s.cancel_field_paste();
@@ -75,7 +99,7 @@ impl Panel {
                 ui.clear_focus();
                 self.compose = Some(Compose {
                     scope: s.scope,
-                    kind: if edit { Kind::Edit } else { Kind::Entry },
+                    kind,
                     text,
                     error: None,
                 });
@@ -115,6 +139,8 @@ impl Panel {
             .children(|ui| {
                 ui.text(if draft.kind == Kind::Scratch {
                     "临时编辑"
+                } else if draft.kind == Kind::Empty {
+                    "编辑空白副本"
                 } else if draft.kind == Kind::Edit {
                     "编辑副本"
                 } else {
@@ -146,10 +172,15 @@ impl Panel {
                 }
             });
 
+        let empty_copy = draft.kind == Kind::Empty;
         let input = ui
             .textarea(&mut draft.text)
             .aria_label("副本文本")
-            .placeholder("输入文字，回车换行")
+            .placeholder(if empty_copy {
+                "输入新文字，再预览副本"
+            } else {
+                "输入文字，回车换行"
+            })
             .w_fill()
             .h_fill()
             .autofocus()
@@ -167,13 +198,18 @@ impl Panel {
         }
 
         let too_large = draft.text.len() > EDIT_LIMIT;
+        let blank = empty_copy && draft.text.trim().is_empty();
         let error = if too_large && draft.kind != Kind::Scratch {
             Some("超过 64 KiB，请缩短后再预览")
+        } else if blank && !draft.text.is_empty() {
+            Some("请输入非空白文字，再预览副本")
         } else {
             draft.error
         };
         let note = error.unwrap_or(if draft.kind == Kind::Scratch {
             "只可键入。关闭后清空，不读写剪贴板或历史。"
+        } else if empty_copy {
+            "保留原内容，预览不会复制或保存"
         } else if draft.kind == Kind::Edit {
             "原记录保持不变，预览不会复制或保存"
         } else {
@@ -211,7 +247,7 @@ impl Panel {
                 preview = ui
                     .button("预览副本")
                     .primary()
-                    .disabled(ime || s.busy() || too_large || draft.text.is_empty())
+                    .disabled(ime || s.busy() || too_large || blank || draft.text.is_empty())
                     .clicked();
             });
 

@@ -405,3 +405,6 @@ fn leaving_settings_cannot_apply_a_template_while_its_deletion_is_unsettled() {
     assert_eq!(r.app.output_text(), Some("unchanged"));
     assert_eq!(r.app.stats(), (1, 0, 0));
 }
+
+#[path = "actions/empty.rs"]
+mod empty;

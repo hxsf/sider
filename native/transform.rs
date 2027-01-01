@@ -64,6 +64,9 @@ pub struct Preview {
     pub params: Vec<Param>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    // A successful manual text step can remove all characters. Keep this
+    // distinct from a missing result, failed transform, or empty template.
+    empty_cleanup: bool,
     pub pending: bool,
     pub automatic: bool,
     pub frozen: bool,
@@ -75,6 +78,15 @@ pub struct Preview {
     pub transient: bool,
 }
 impl Preview {
+    pub fn empty_cleanup(&self) -> bool {
+        self.empty_cleanup
+            && !self.pending
+            && !self.bypass
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|data| data.text.is_empty())
+    }
     pub fn processed(&self) -> bool {
         !self.bypass && (!self.steps.is_empty() || !self.matched.is_empty())
     }
@@ -130,6 +142,7 @@ impl Work {
             params: Vec::new(),
             notice: None,
             error: None,
+            empty_cleanup: false,
             pending,
         }
     }
@@ -159,7 +172,7 @@ impl Work {
             }
         }
         let mut skipped = None;
-        for step in &self.plan {
+        for (index, step) in self.plan.iter().enumerate() {
             if !live() {
                 return None;
             }
@@ -178,8 +191,23 @@ impl Work {
                         continue;
                     }
                     if out.text.is_empty() {
-                        last = Arc::new(Payload::plain(out.text));
-                        preview.error = Some("处理结果为空，请撤销这一步再复制".into());
+                        preview.empty_cleanup = index + 1 == self.plan.len()
+                            && matches!(
+                                step.action,
+                                Action::Trim
+                                    | Action::TrimLines
+                                    | Action::RemoveEmpty
+                                    | Action::Deduplicate
+                                    | Action::JoinLines
+                                    | Action::Upper
+                                    | Action::Lower
+                            );
+                        preview.error = Some(if preview.empty_cleanup {
+                            format!("处理结果为空 · {} 行 → 0 行", lines(&last.text))
+                        } else {
+                            "处理结果为空，请撤销这一步再复制".into()
+                        });
+                        last = Arc::new(Payload::plain(""));
                         break;
                     }
                     out.text

@@ -356,8 +356,77 @@ impl Panel {
             "仅输出纯文本 · 历史内容保持不变"
         });
         let presented = (editable && p.ready()).then_some(p.view);
+        if self.empty_footer(ui, s, true, typing) {
+            return;
+        }
         self.preview_footer(ui, s, w, typing, message);
         self.presented_action = presented;
+    }
+
+    /// An empty cleanup never exposes an output action. The confirmation
+    /// replaces that row and starts a separate, initially blank editor.
+    fn empty_footer(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        compact: bool,
+        typing: bool,
+    ) -> bool {
+        let Some(p) = s.preview().filter(|_| s.can_edit_empty()) else {
+            return false;
+        };
+        let view = p.view;
+        let request = p.request;
+        let (w, h) = ui.window_size();
+        let stacked = w < 640.;
+        let note = "保留原内容，只编辑空白副本，不清空剪贴板";
+        let describe = |ui: &mut Ui<'_>| {
+            ui.text(note)
+                .w_fill()
+                .text_size(if compact { 13 } else { 14 })
+                .text_color(MUTED);
+        };
+        self.presented_action = None;
+        if stacked {
+            describe(ui);
+        }
+        let mut start = false;
+        let mut back = false;
+        let blocked = !ui.window_focused() || self.preedit || !ui.input().preedit.is_empty();
+        ui.row()
+            .w_fill()
+            .h(if compact {
+                40
+            } else if h >= 525. {
+                64
+            } else {
+                49
+            })
+            .items_center()
+            .gap(10)
+            .children(|ui| {
+                if stacked {
+                    ui.spacer();
+                } else {
+                    describe(ui);
+                }
+                if compact {
+                    back = ui.button("返回").outline().disabled(blocked).clicked();
+                }
+                start = ui.key(("empty-copy", request, view.session, view.revision), |ui| {
+                    ui.button("确认空结果并编辑")
+                        .aria_description(note)
+                        .primary()
+                        .disabled(blocked)
+                        .clicked()
+                });
+            });
+        if back || !blocked && !typing && !start && ui.key_pressed(Key::Space) {
+            self.escape(ui, s);
+        } else if start && !blocked {
+            self.begin_empty_compose(ui, s, view);
+        }
+        true
     }
 }
 
@@ -414,7 +483,10 @@ fn compact_status(ui: &mut Ui<'_>, p: &Preview) {
 
 fn status(ui: &mut Ui<'_>, p: &Preview) {
     let (text, color) = if let Some(error) = &p.error {
-        (error.as_str(), DANGER)
+        (
+            error.as_str(),
+            if p.empty_cleanup() { WARN } else { DANGER },
+        )
     } else if p.bypass {
         ("已跳过处理，恢复后可继续添加动作", WARN)
     } else if p.pending {

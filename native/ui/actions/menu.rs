@@ -340,13 +340,17 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 .truncate()
                 .tooltip(text);
                 if ui.key(("undo", stamp), |ui| {
-                    ui.button("移除")
-                        .aria_label("撤销一步")
-                        .tooltip("仅移除最后一个手动步骤")
-                        .link()
-                        .small()
-                        .disabled(!actionable)
-                        .clicked()
+                    ui.button(if p.empty_cleanup() {
+                        "撤销一步"
+                    } else {
+                        "移除"
+                    })
+                    .aria_label("撤销一步")
+                    .tooltip("仅移除最后一个手动步骤")
+                    .link()
+                    .small()
+                    .disabled(!actionable)
+                    .clicked()
                 }) {
                     *edit = Some(Edit::Undo);
                 }

@@ -81,9 +81,16 @@ pub(super) fn draw(
                     ui.key(("output", p.request, p.view.revision, p.pending), |ui| {
                         for (text, original) in [(source, true), ("处理结果", false)] {
                             let on = p.bypass == original;
+                            let empty = !original && p.empty_cleanup();
                             let b = ui
-                                .button(format!("使用{text}"))
-                                .aria_description(if on {
+                                .button(if empty {
+                                    "空结果预览".into()
+                                } else {
+                                    format!("使用{text}")
+                                })
+                                .aria_description(if empty {
+                                    "当前结果为空，不能复制或粘贴"
+                                } else if on {
                                     "当前输出，复制或粘贴需另行确认"
                                 } else {
                                     "切换本次输出，复制或粘贴需另行确认"
@@ -123,14 +130,18 @@ pub(super) fn draw(
                     block(ui, &automatic.text, WASH, tall, None);
                 } else if !auto || p.bypass {
                     let original_link = p.steps.as_slice() == [Action::CleanLink] && !p.automatic;
-                    caption(
-                        ui,
-                        if original_link && source == "原文" {
-                            "原链接"
-                        } else {
-                            source
-                        },
-                    );
+                    if p.empty_cleanup() && input.len() <= LIMIT && input.trim().is_empty() {
+                        caption(ui, &format!("{source} · {} 字节空白字符", input.len()));
+                    } else {
+                        caption(
+                            ui,
+                            if original_link && source == "原文" {
+                                "原链接"
+                            } else {
+                                source
+                            },
+                        );
+                    }
                     let marks = original_link.then(|| deleted(input, result?, p)).flatten();
                     exact_removals = marks.is_some();
                     block(ui, input, if json { CODE } else { WASH }, tall, marks);
@@ -260,7 +271,11 @@ fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(
         .rounded(10)
         .bg(bg)
         .children(|ui| {
-            if let Some(chunks) = marks {
+            if text.is_empty() {
+                ui.text("没有可复制的文字，可撤销上一步。")
+                    .text_size(14)
+                    .text_color(MUTED);
+            } else if let Some(chunks) = marks {
                 ui.rich_text::<()>(|t| {
                     for (part, gone) in chunks {
                         let run = t.text(part).mono();

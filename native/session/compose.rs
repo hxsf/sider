@@ -16,6 +16,7 @@ struct Editor {
     scope: u64,
     screen: Screen,
     original: Option<ViewKey>,
+    empty: Option<Lease>,
 }
 impl<H: Host> Session<H> {
     pub(super) fn draft_row(&self) -> Option<&Arc<Entry>> {
@@ -38,6 +39,9 @@ impl<H: Host> Session<H> {
                 && !self.demo
                 && e.scope == self.scope
                 && e.screen == self.screen
+                && e.empty
+                    .as_ref()
+                    .is_none_or(|lease| lease.valid() && !self.workers.events.pending_panel_close())
                 && e.original.is_none_or(|key| {
                     self.selected.ready() == Some(key) && self.row(key.entry).is_some()
                 })
@@ -67,6 +71,44 @@ impl<H: Host> Session<H> {
         } else {
             String::new()
         };
+        self.start_editor(edit, None)?;
+        Ok(value)
+    }
+
+    /// A blank result cannot be submitted. Its dedicated editor retains the
+    /// source restrictions and undo plan, never the target or output ticket.
+    pub fn can_edit_empty(&self) -> bool {
+        !self.demo
+            && !self.storage_busy()
+            && !self.mask_reset_required
+            && !self.trying_template()
+            && !self.searching()
+            && !self.workers.events.pending_panel_close()
+            && self.can_transform()
+            && self.actions.auto.is_none()
+            && self.selected_row().is_some()
+            && self
+                .preview()
+                .is_some_and(|p| p.empty_cleanup() && !p.automatic && p.missing.is_none())
+            && match self.recording {
+                Recording::On => self.monitored_lease().is_ok(),
+                Recording::Paused => true,
+                Recording::Off => false,
+            }
+    }
+
+    pub fn begin_empty_edit(&mut self, view: ViewKey) -> Result<String, Fault> {
+        if self.selected.ready() != Some(view) {
+            return Err(Fault::Expired);
+        }
+        if !self.can_edit_empty() {
+            return Err(Fault::Denied);
+        }
+        self.start_editor(true, Some(self.epoch().lease()))?;
+        Ok(String::new())
+    }
+
+    fn start_editor(&mut self, edit: bool, empty: Option<Lease>) -> Result<(), Fault> {
         self.release_target();
         self.message = None;
         self.draft.editing = Some(Editor {
@@ -77,8 +119,9 @@ impl<H: Host> Session<H> {
             } else {
                 None
             },
+            empty,
         });
-        Ok(value)
+        Ok(())
     }
     pub fn cancel_edit(&mut self) {
         self.draft.editing = None;
@@ -89,6 +132,15 @@ impl<H: Host> Session<H> {
         }
         if text.len() > EDIT_LIMIT {
             return Err(Fault::TooLarge);
+        }
+        if self
+            .draft
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.empty.is_some())
+            && text.trim().is_empty()
+        {
+            return Err(Fault::Invalid);
         }
         let data = self.policy.protect(Payload::plain(text))?;
         let from = self.draft.editing.as_ref().and_then(|e| e.original);

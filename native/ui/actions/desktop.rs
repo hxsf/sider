@@ -178,6 +178,9 @@ impl Panel {
         tall: bool,
         edit: &mut Option<Edit>,
     ) {
+        if self.empty_footer(ui, s, false, typing) {
+            return;
+        }
         let Some(p) = s.preview() else { return };
         let ready = !s.busy() && p.ready() && s.selected.ready() == Some(p.view);
         let message = s.message.or_else(|| s.library_note()).unwrap_or(if s.demo {
