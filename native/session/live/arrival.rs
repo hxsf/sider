@@ -476,3 +476,177 @@ fn t35_failed_detail_waits_for_explicit_retry_and_retires_the_old_reply() {
     assert!(weak.upgrade().is_none());
     assert_eq!(s.stats(), (1, 0, 0));
 }
+
+#[test]
+fn pressure_skips_only_one_capture_and_never_arms_a_writeback() {
+    use crate::runtime::budget::Task;
+    let mut s = started(true);
+    // A detail read, an already accepted render, and a rule evaluation
+    // occupy the background allowance. No fabricated database failure.
+    let held: Vec<_> = [(Task::Read, 24), (Task::Render, 12), (Task::Rule, 3)]
+        .into_iter()
+        .map(|(task, mib)| s.workers.budget.claim(task, mib * 1024 * 1024).unwrap())
+        .collect();
+    let stamp = s.reserve_entry().unwrap();
+    s.local.capture = Some(1);
+    s.live.note = Some("已按复制规则处理");
+    s.live.pending = Some(Rewrite {
+        generation: 1,
+        data: Arc::new(Payload::plain("must not write")),
+        lease: s.epoch().lease(),
+        deadline: Instant::now() + OP_LIMIT,
+    });
+    s.persist_capture(
+        stamp,
+        1,
+        Snapshot {
+            data: Payload::plain("skipped"),
+            origin: Origin::Unknown,
+            protected: false,
+            complete: false,
+        },
+        vec![],
+    );
+    assert!(s.live.pending.is_none() && s.local.capture.is_none());
+    assert_eq!(s.capture_notice(), Some(("处理繁忙，这一条未保存", true)));
+    assert!(s.primed() && !s.library_blocked() && !s.is_saving());
+    assert_eq!((s.count(), s.save_count()), (0, 0));
+    drop(held);
+    publish(&s, Payload::plain("next"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    assert_eq!(s.capture_notice(), None);
+    assert!(s.history.get(41).is_none());
+    assert_eq!(s.history.get(42).unwrap().excerpt(), "next");
+    assert_eq!(s.save_count(), 1);
+    assert_eq!(s.stats(), (1, 0, 0));
+    assert_eq!(s.send_attempt_count, 0);
+}
+
+#[test]
+fn stalled_previews_bound_sql_readback_and_do_not_starve_a_selection_or_pause() {
+    use crate::runtime::budget::RENDER;
+    let mut s = started(true);
+    for n in 0..RENDER + 3 {
+        s.observed_copy(
+            n as u64 + 2,
+            Snapshot {
+                data: picture::fixture(),
+                origin: Origin::Verified(format!("Synthetic {n}")),
+                protected: false,
+                complete: false,
+            },
+        );
+        until(&mut s, |s| s.count() == n + 1 && !s.is_saving());
+    }
+    s.open(Invocation::default());
+    until(&mut s, |s| s.selected_row().is_some());
+    let ids = s.matching().to_vec();
+    assert_eq!(ids.len(), RENDER + 3);
+    let decoder = picture::hold_decoder();
+    // The same visible cards are requested every frame. Dirty/cold SQL
+    // replies have to retain their queue position through the handoff.
+    let until_at = Instant::now() + Duration::from_secs(5);
+    while s.workers.budget.levels().1 < RENDER - 1 {
+        for &id in &ids[1..] {
+            assert!(s.picture(id, false).is_none());
+        }
+        s.pump();
+        assert!(Instant::now() < until_at);
+        thread::park_timeout(Duration::from_millis(1));
+    }
+    assert!(s.picture(ids[0], true).is_none());
+    assert_eq!(s.workers.budget.levels().1, RENDER);
+    // A second request at shelf size is the same work for a tiny source.
+    assert!(s.picture(ids[0], false).is_none());
+    assert_eq!(s.workers.budget.levels().1, RENDER);
+    s.set_recording(Recording::Paused);
+    until(&mut s, |s| {
+        !s.is_saving() && s.recording == Recording::Paused
+    });
+    assert_eq!(s.stats(), (0, 0, 0));
+    drop(decoder);
+    // Cancelled work deliberately does not send a UI receipt per drop.
+    while s.workers.budget.levels() != (0, 0, 0) {
+        assert!(Instant::now() < until_at);
+        s.pump();
+        thread::park_timeout(Duration::from_millis(1));
+    }
+    assert_eq!(s.save_count(), (RENDER + 3) as u64);
+}
+
+#[test]
+fn small_selected_picture_shares_one_render_between_the_shelf_and_detail() {
+    let mut s = started(true);
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    s.open(Invocation::default());
+    until(&mut s, |s| s.selected_row().is_some());
+    let id = s.selected.entry().unwrap();
+    assert!(s.picture(id, true).is_none());
+    until(&mut s, |s| s.can_copy_image());
+    let shelf = s.picture(id, false).unwrap();
+    let detail = s.picture(id, true).unwrap();
+    assert!(Arc::ptr_eq(&shelf, &detail));
+    assert_eq!(s.workers.budget.levels(), (0, 0, 0));
+}
+
+#[test]
+fn full_capture_inbox_drops_the_body_but_reports_its_generation_and_recovers() {
+    use crate::runtime::budget::Task;
+    let mut s = started(true);
+    let reading = s
+        .workers
+        .budget
+        .claim(Task::Read, 24 * 1024 * 1024)
+        .unwrap();
+    let working = s
+        .workers
+        .budget
+        .claim(Task::Selection, 15 * 1024 * 1024)
+        .unwrap();
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.capture_issue == Some(Fault::Busy));
+    assert_eq!(s.capture_notice(), Some(("处理繁忙，这一条未保存", true)));
+    assert_eq!((s.count(), s.save_count()), (0, 0));
+    drop((reading, working));
+    publish(&s, Payload::plain("following event"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    assert_eq!(s.history.get(41).unwrap().excerpt(), "following event");
+    assert_eq!(s.latest, Some((3, 41)));
+    assert_eq!(s.capture_notice(), None);
+    assert_eq!(s.stats(), (2, 0, 0));
+}
+
+#[test]
+fn a_full_writer_rejects_one_background_body_without_failing_the_library() {
+    let mut s = started(true);
+    let offer = |s: &mut Session<Device>, generation| {
+        s.observe(Ok(Observation::Captured(
+            generation,
+            Snapshot {
+                data: Payload::plain(format!("item {generation}")),
+                origin: Origin::Unknown,
+                protected: false,
+                complete: false,
+            },
+        )));
+    };
+    // Keep the first 16 receipts unconsumed. The real owner may already
+    // have committed, but this never releases a slot before delivery.
+    for generation in 2..=17 {
+        offer(&mut s, generation);
+        assert!(s.capture_issue.is_none());
+    }
+    offer(&mut s, 18);
+    assert_eq!(s.capture_issue, Some(Fault::Busy));
+    assert!(s.is_saved() && s.primed());
+    until(&mut s, |s| s.count() == 16 && !s.is_saving());
+    assert!(s.history.get(57).is_none());
+    offer(&mut s, 19);
+    until(&mut s, |s| s.count() == 17 && !s.is_saving());
+    assert_eq!(s.save_count(), 17);
+    assert_eq!(s.capture_notice(), None);
+    assert_eq!(s.history.get(58).unwrap().excerpt(), "item 19");
+    assert_eq!(s.latest, Some((19, 58)));
+    assert_eq!(s.stats(), (0, 0, 0));
+}

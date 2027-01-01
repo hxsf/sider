@@ -2,6 +2,7 @@
 //! retains no encoded payloads in its cache. No disk thumbnail files exist.
 use super::*;
 use crate::picture::{Picture, Raster};
+use crate::runtime::budget::{self, Charge, Task};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -16,32 +17,26 @@ struct Render {
     key: Key,
     source: Arc<Picture>,
     valid: Arc<AtomicBool>,
+    charge: Charge,
 }
 struct Receipt {
     key: Key,
     result: Result<Arc<Raster>, Fault>,
     valid: Arc<AtomicBool>,
+    _charge: Charge,
 }
 struct Lane {
     sender: SyncSender<Render>,
     output: Receiver<Receipt>,
-    space_needed: Arc<AtomicBool>,
 }
 impl Lane {
     fn start(wake: Wake) -> Result<Self, Fault> {
-        let (sender, requests) = mpsc::sync_channel::<Render>(8);
+        let (sender, requests) = mpsc::sync_channel::<Render>(budget::RENDER);
         let (results, output) = mpsc::sync_channel(2);
-        let space_needed = Arc::new(AtomicBool::new(false));
-        let waiting = space_needed.clone();
         std::thread::Builder::new()
             .name("clip-picture".into())
             .spawn(move || {
                 for work in requests {
-                    // Coalesce a full lane to one retry when a slot actually
-                    // opens, including when this particular job was retired.
-                    if waiting.swap(false, Ordering::AcqRel) {
-                        wake.wake()
-                    }
                     if !work.valid.load(Ordering::Acquire) {
                         continue;
                     }
@@ -49,6 +44,7 @@ impl Lane {
                         .source
                         .render(if work.key.1 { 960 } else { 320 })
                         .map(Arc::new);
+                    drop(work.source);
                     if !work.valid.load(Ordering::Acquire) {
                         continue;
                     }
@@ -57,6 +53,7 @@ impl Lane {
                             key: work.key,
                             result,
                             valid: work.valid,
+                            _charge: work.charge,
                         })
                         .is_err()
                     {
@@ -66,11 +63,7 @@ impl Lane {
                 }
             })
             .map_err(|_| Fault::Unavailable)?;
-        Ok(Self {
-            sender,
-            output,
-            space_needed,
-        })
+        Ok(Self { sender, output })
     }
 }
 #[derive(Default)]
@@ -90,7 +83,6 @@ impl Pictures {
         self.failed.clear();
         self.bytes = 0;
         if let Some(worker) = self.lane.as_ref() {
-            worker.space_needed.store(false, Ordering::Release);
             while worker.output.try_recv().is_ok() {}
         }
     }
@@ -112,7 +104,13 @@ impl Pictures {
         });
         self.failed.retain(|(id, _)| history.get(*id).is_some());
     }
-    fn queue(&mut self, key: Key, source: Arc<Picture>, wake: Wake) -> Result<(), Fault> {
+    fn queue(
+        &mut self,
+        key: Key,
+        source: Arc<Picture>,
+        wake: Wake,
+        charge: Charge,
+    ) -> Result<(), Fault> {
         if self.lane.is_none() {
             self.lane = Some(Lane::start(wake)?)
         }
@@ -130,22 +128,13 @@ impl Pictures {
             key,
             source,
             valid: valid.clone(),
+            charge,
         };
-        use mpsc::TrySendError::{Disconnected, Full};
-        match lane.sender.try_send(request) {
-            Ok(()) => (),
-            Err(Disconnected(_)) => return Err(Fault::Unavailable),
-            Err(Full(request)) => {
-                lane.space_needed.store(true, Ordering::Release);
-                // The consumer may have drained the last job before seeing
-                // the flag. A single retry covers that race without polling.
-                match lane.sender.try_send(request) {
-                    Ok(()) => (),
-                    Err(Full(_)) => return Err(Fault::Busy),
-                    Err(Disconnected(_)) => return Err(Fault::Unavailable),
-                }
-            }
-        }
+        // A charge includes the physical slot, even for an obsolete render
+        // still waiting to be drained. Its release wakes deferred requests.
+        lane.sender
+            .try_send(request)
+            .map_err(|_| Fault::Unavailable)?;
         self.pending.insert(key, valid);
         Ok(())
     }
@@ -169,8 +158,9 @@ impl<H: Host> Session<H> {
         {
             return None;
         }
-        self.row(id)?.picture_meta()?;
-        let key = (id, detail);
+        let info = self.row(id)?.picture_meta()?;
+        // Both views would produce identical pixels for a small image.
+        let key = (id, detail && info.width.max(info.height) > 320);
         if let Some(i) = self.images.cache.iter().position(|(hit, _)| *hit == key) {
             let pair = self.images.cache.remove(i)?;
             let raster = pair.1.clone();
@@ -180,11 +170,11 @@ impl<H: Host> Session<H> {
         if !self.images.pending.contains_key(&key) && !self.images.failed.contains(&key) {
             if self.selected.entry() == Some(id) {
                 let art = self.selected_row()?.inline()?.image.clone()?;
-                self.enqueue_image(key, art);
+                self.enqueue_image(key, art, Task::Selection);
             } else {
                 let row = self.row(id)?.clone();
                 if let Some(art) = row.inline().and_then(|d| d.image.clone()) {
-                    self.enqueue_image(key, art)
+                    self.enqueue_image(key, art, Task::Thumbnail)
                 } else if self.queue_thumbnail(row).is_err() {
                     self.images.failed.push(key);
                 }
@@ -192,10 +182,20 @@ impl<H: Host> Session<H> {
         }
         None
     }
-    fn enqueue_image(&mut self, key: Key, art: Arc<Picture>) {
+    fn enqueue_image(&mut self, key: Key, art: Arc<Picture>, task: Task) {
+        let output = if key.1 { budget::LARGE } else { budget::THUMB };
+        let Some(charge) = self.workers.budget.claim(task, art.bytes.len() + output) else {
+            if matches!(task, Task::Selection) && self.message.is_none() {
+                self.message = Some(WAITING);
+            }
+            return;
+        };
+        if self.message == Some(WAITING) && matches!(task, Task::Selection) {
+            self.message = None;
+        }
         match self
             .images
-            .queue(key, art, self.workers.signals.wake.clone())
+            .queue(key, art, self.workers.signals.wake.clone(), charge)
         {
             Ok(()) | Err(Fault::Busy) => (),
             Err(_) => {
@@ -216,7 +216,9 @@ impl<H: Host> Session<H> {
             return;
         }
         match result {
-            Ok(crate::storage::ReadResult::Thumbnail(art)) => self.enqueue_image(key, art),
+            Ok(crate::storage::ReadResult::Thumbnail(art)) => {
+                self.enqueue_image(key, art, Task::Render)
+            }
             _ => self.images.failed.push(key),
         }
     }
@@ -346,3 +348,5 @@ impl<H: Host> Session<H> {
         self.wake()
     }
 }
+
+const WAITING: &str = "图片较多，正在等待预览";

@@ -652,40 +652,39 @@ impl Panel {
         let pending = s.new_items() > 0;
         let busy = ime || s.busy() || s.searching();
         let enabled = selected.is_some() && detail_ready(s) && !busy && !pending;
-        let (note, color) =
-            if let Some(note) = s.library_note().or(s.message).or_else(|| s.rule_note()) {
-                (note.to_owned(), LIGHT)
-            } else if let Some(fault) = s.capture_issue {
-                (fault.message().to_owned(), NOTICE)
-            } else if pending {
-                ("剪贴板已更新。刷新后重新选卡，只能复制。".into(), NOTICE)
-            } else if s.searching() {
-                ("等待搜索结果…".into(), SUB)
-            } else if awaiting_detail(s) {
-                (selected_size(s), SUB)
-            } else if let Some(row) = s.selected_row() {
-                let title = display_name(&entry_summary(row), if compact { 10 } else { 22 });
-                (
-                    if compact {
-                        format!("已选择「{title}」· 仅复制")
-                    } else {
-                        format!("已选择「{title}」。确认后复制，不发送粘贴指令。")
-                    },
-                    LIGHT,
-                )
-            } else if !s.matching().is_empty() {
-                (
-                    if compact {
-                        "回车进入结果，再按 Tab 到复制按钮。"
-                    } else {
-                        "只能复制。回车进入结果，选好后按 Tab 到复制按钮。"
-                    }
-                    .into(),
-                    NOTICE,
-                )
-            } else {
-                ("仅复制，不发送粘贴指令。".into(), SUB)
-            };
+        let (note, color) = if let Some(note) = s.library_note().or(s.message) {
+            (note.to_owned(), LIGHT)
+        } else if let Some((note, warning)) = s.capture_notice() {
+            (note.to_owned(), if warning { NOTICE } else { LIGHT })
+        } else if pending {
+            ("剪贴板已更新。刷新后重新选卡，只能复制。".into(), NOTICE)
+        } else if s.searching() {
+            ("等待搜索结果…".into(), SUB)
+        } else if awaiting_detail(s) {
+            (selected_size(s), SUB)
+        } else if let Some(row) = s.selected_row() {
+            let title = display_name(&entry_summary(row), if compact { 10 } else { 22 });
+            (
+                if compact {
+                    format!("已选择「{title}」· 仅复制")
+                } else {
+                    format!("已选择「{title}」。确认后复制，不发送粘贴指令。")
+                },
+                LIGHT,
+            )
+        } else if !s.matching().is_empty() {
+            (
+                if compact {
+                    "回车进入结果，再按 Tab 到复制按钮。"
+                } else {
+                    "只能复制。回车进入结果，选好后按 Tab 到复制按钮。"
+                }
+                .into(),
+                NOTICE,
+            )
+        } else {
+            ("仅复制，不发送粘贴指令。".into(), SUB)
+        };
         ui.text(&note)
             .w_fill()
             .truncate()

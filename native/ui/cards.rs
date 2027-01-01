@@ -855,10 +855,8 @@ impl Panel {
             (m.to_string(), TEAL)
         } else if s.demo {
             ("示例操作不会读写系统剪贴板".into(), MUTED)
-        } else if let Some(note) = s.rule_note() {
-            (note.into(), MUTED)
-        } else if let Some(e) = s.capture_issue {
-            (e.message().into(), WARN)
+        } else if let Some((note, warning)) = s.capture_notice() {
+            (note.into(), if warning { WARN } else { MUTED })
         } else if w <= 745.
             && !s.searching()
             && let Some(group) = s.current_group()

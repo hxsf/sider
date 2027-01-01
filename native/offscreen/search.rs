@@ -101,6 +101,24 @@ fn untouched(f: &Fixture, reads: usize) {
 }
 
 #[test]
+fn capture_pressure_explains_the_skip_without_relabelling_a_busy_submission() {
+    let mut f = normal(1244., 324.);
+    for dark in [false, true] {
+        f.shell.panel.search_mode = dark;
+        let session = f.shell.session.as_mut().unwrap();
+        session.capture_issue = Some(Fault::Busy);
+        session.message = None;
+        f.frame();
+        assert!(f.exposed("处理繁忙，这一条未保存"));
+        let session = f.shell.session.as_mut().unwrap();
+        session.message = Some(Fault::Busy.message());
+        f.frame();
+        assert!(f.exposed("系统繁忙 · 请稍后重新选择") && !f.exposed("这一条未保存"));
+        untouched(&f, 3);
+    }
+}
+
+#[test]
 fn refresh_then_select_then_focus_then_confirm_are_separate() {
     for (w, h) in [(1310., 330.), (1310., 324.), (768., 324.), (746., 300.)] {
         let mut f = pending(w, h);

@@ -1,7 +1,10 @@
 //! Session-side storage port. The owner receives commands in order and
 //! returns numbered receipts. Only this side tracks outstanding budgets.
 use super::{Command, Edit, Error, Read, Reply, read};
-use crate::platform::Permit;
+use crate::{
+    platform::{Fault, Permit},
+    runtime::budget::{self, Budget, Charge, Task},
+};
 use std::{
     sync::{
         Arc,
@@ -31,6 +34,8 @@ pub(crate) struct Port {
     bytes: usize,
     number: u64,
     reads: std::collections::HashMap<u64, usize>,
+    pub(crate) budget: Budget,
+    charges: std::collections::HashMap<u64, Charge>,
 }
 
 impl Port {
@@ -64,6 +69,8 @@ impl Port {
             bytes: 0,
             number: 0,
             reads: Default::default(),
+            budget: Budget::default(),
+            charges: Default::default(),
         })
     }
 
@@ -90,10 +97,30 @@ impl Port {
                 | Command::Lock
                 | Command::Unlock
         );
+        let capture = matches!(command, Command::Edit(Edit::Capture { .. }));
         if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
         {
-            return Err(Error::Overloaded);
+            return Err(if capture {
+                Error::Refused(Fault::Busy)
+            } else {
+                Error::Overloaded
+            });
         }
+        let charge = if control {
+            None
+        } else if capture {
+            Some(
+                self.budget
+                    .claim(Task::Capture, size)
+                    .ok_or(Error::Refused(Fault::Busy))?,
+            )
+        } else {
+            Some(
+                self.budget
+                    .claim(Task::Edit, size)
+                    .ok_or(Error::Overloaded)?,
+            )
+        };
         self.number += 1;
         self.sender
             .as_ref()
@@ -105,6 +132,9 @@ impl Port {
             .map_err(|_| Error::Overloaded)?;
         self.bytes += size;
         self.count += 1;
+        if let Some(charge) = charge {
+            self.charges.insert(self.number, charge);
+        }
         Ok(self.number)
     }
     pub fn try_read(&mut self, read: Read, valid: Permit) -> Result<u64, Error> {
@@ -117,6 +147,14 @@ impl Port {
         if !valid() {
             return Err(Error::Cancelled);
         }
+        // The SQL result is copied to an owned Vec before becoming Arc bytes.
+        // Reserve that transient copy before asking the owner for a body.
+        let (kind, bytes) = match &read {
+            Read::Thumbnail(_) => (Task::Thumbnail, cost * 2 + budget::THUMB),
+            Read::Detail(row) if row.picture_meta().is_some() => (Task::Read, cost * 2),
+            _ => (Task::Read, cost),
+        };
+        let charge = self.budget.claim(kind, bytes).ok_or(Error::Overloaded)?;
         self.number += 1;
         self.sender
             .as_ref()
@@ -130,6 +168,7 @@ impl Port {
                 mpsc::TrySendError::Disconnected(_) => Error::Io,
             })?;
         self.reads.insert(self.number, cost);
+        self.charges.insert(self.number, charge);
         Ok(self.number)
     }
     pub fn receive(&mut self) -> Option<Reply> {
@@ -138,6 +177,7 @@ impl Port {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) if self.count > 0 || !self.reads.is_empty() => {
                 self.reads.clear();
+                self.charges.clear();
                 self.count = 1;
                 Reply {
                     number: self.number,
@@ -147,6 +187,7 @@ impl Port {
             }
             _ => return None,
         };
+        self.charges.remove(&r.number);
         if self.reads.remove(&r.number).is_none() {
             self.count -= 1;
             self.bytes -= r.size;

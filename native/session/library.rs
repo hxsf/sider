@@ -39,7 +39,8 @@ pub(super) struct Local {
 impl<H: Host> Session<H> {
     pub(super) fn connect_storage(&mut self, root: Option<std::path::PathBuf>, wake: Wake) {
         match crate::storage::connect(root, wake) {
-            Ok(worker) => {
+            Ok(mut worker) => {
+                worker.budget = self.workers.budget.clone();
                 self.local.worker = Some(worker);
                 self.local.mode = Mode::Opening;
                 self.enqueue(Command::Discover, true);
@@ -156,6 +157,17 @@ impl<H: Host> Session<H> {
                 Some("请重新设置遮盖词，再继续记录")
             }
             _ => None,
+        }
+    }
+    /// A rejected capture must supersede the previous generation's rule
+    /// note. A Busy submission has its own message and is not handled here.
+    pub fn capture_notice(&self) -> Option<(&'static str, bool)> {
+        if self.capture_issue == Some(Fault::Busy) {
+            Some(("处理繁忙，这一条未保存", true))
+        } else if let Some(note) = self.rule_note() {
+            Some((note, false))
+        } else {
+            self.capture_issue.map(|fault| (fault.message(), true))
         }
     }
     pub fn library_note(&self) -> Option<&'static str> {
@@ -342,6 +354,10 @@ impl<H: Host> Session<H> {
         self.wake();
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
+        let capture = match &cmd {
+            Command::Edit(Edit::Capture { generation, .. }) => Some(*generation),
+            _ => None,
+        };
         let controls = matches!(
             &cmd,
             Command::Edit(Edit::Configure(..) | Edit::PauseIfRecording | Edit::StopAll)
@@ -366,6 +382,13 @@ impl<H: Host> Session<H> {
                 }
                 if controls {
                     self.local.control = Some(number);
+                }
+            }
+            Err(Error::Refused(Fault::Busy)) if capture.is_some() => {
+                if capture == self.local.capture {
+                    self.clear_capture_marker();
+                    self.capture_issue = Some(Fault::Busy);
+                    self.wake();
                 }
             }
             Err(error) => self.fail_library(error),

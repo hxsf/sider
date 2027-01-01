@@ -12,7 +12,7 @@ use std::{
 
 const SIDE: u32 = 64;
 const CAPACITY: usize = 64;
-const QUEUE: usize = 16;
+const QUEUE: usize = cliploom::runtime::ICON_QUEUE;
 const RETRY: Duration = Duration::from_secs(30);
 type Loader = fn(&str, u32) -> Option<Vec<u8>>;
 

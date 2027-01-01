@@ -62,6 +62,18 @@ pub(super) fn inspect(bytes: &[u8]) -> Result<(u32, u32, usize), Fault> {
     }
     Err(Fault::TooLarge)
 }
+// Source start and stride in each direction, in PNG Adam7 pass order.
+// The decoder supplies the de-filtered rows and verifies their stream.
+const PASSES: [(u32, u32, u32, u32); 7] = [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+];
+
 pub(super) fn render(pic: &Picture, edge: u32) -> Result<Raster, Fault> {
     let mut decoder = Decoder::new(Cursor::new(pic.bytes.as_ref()));
     decoder.set_limits(Limits {
@@ -85,61 +97,65 @@ pub(super) fn render(pic: &Picture, edge: u32) -> Result<Raster, Fault> {
     let max = pic.width.max(pic.height);
     let scale = |v: u32| ((v * edge.min(max) + max / 2) / max).max(1);
     let (width, height) = (scale(pic.width), scale(pic.height));
-    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
-    let mut pixel_row = |row: &[u8]| -> Result<(), Fault> {
-        if row.len() != pic.width as usize * channels {
-            return Err(Fault::Invalid);
-        }
-        for col in 0..width {
-            let x = ((2 * col + 1) * pic.width / (2 * width)) as usize;
-            let p = &row[x * channels..];
-            match color {
-                ColorType::Rgba => bytes.extend_from_slice(&p[..4]),
-                ColorType::Rgb => bytes.extend_from_slice(&[p[0], p[1], p[2], 255]),
-                ColorType::Grayscale => bytes.extend_from_slice(&[p[0], p[0], p[0], 255]),
-                ColorType::GrayscaleAlpha => bytes.extend_from_slice(&[p[0], p[0], p[0], p[1]]),
-                ColorType::Indexed => return Err(Fault::Unsupported),
-            }
-        }
-        Ok(())
-    };
+    // An interlaced 16 MP image used to need a 64 MB scratch frame. Map
+    // only the same pixel centres as a full decode into the output buffer.
+    // Consume every row (including unsampled passes) before exposing pixels.
+    let mut bytes = vec![0; (width * height * 4) as usize];
+    let interlaced = reader.info().interlaced;
+    let passes: &[_] = if interlaced { &PASSES } else { &[(0, 0, 1, 1)] };
     let source_row = |y: u32| (2 * y + 1) * pic.height / (2 * height);
-    if reader.info().interlaced {
-        let n = reader
-            .output_buffer_size()
-            .filter(|&n| n <= super::MAX_PIXELS * 4)
-            .ok_or(Fault::TooLarge)?;
-        let mut rows = vec![0; n];
-        let frame = reader.next_frame(&mut rows).map_err(|_| Fault::Invalid)?;
-        if frame.width != pic.width
-            || frame.height != pic.height
-            || frame.line_size != pic.width as usize * channels
-        {
-            return Err(Fault::Invalid);
+    let mut sampled = 0;
+    for (i, &(x0, y0, dx, dy)) in passes.iter().enumerate() {
+        if pic.width <= x0 || pic.height <= y0 {
+            continue;
         }
-        for y in 0..height {
-            let offset = frame.line_size * source_row(y) as usize;
-            pixel_row(
-                rows.get(offset..offset + frame.line_size)
-                    .ok_or(Fault::Invalid)?,
-            )?;
-        }
-    } else {
-        // Common screenshots stream by row, including the rows not shown.
+        let columns: Vec<_> = (0..width)
+            .filter_map(|col| {
+                let x = ((2 * col + 1) * pic.width / (2 * width)).checked_sub(x0)?;
+                x.is_multiple_of(dx)
+                    .then(|| (col as usize * 4, (x / dx) as usize * channels))
+            })
+            .collect();
+        let row_len = (pic.width - x0).div_ceil(dx) as usize * channels;
         let mut wanted = 0;
-        for y in 0..pic.height {
+        for (line, y) in (y0..pic.height).step_by(dy as usize).enumerate() {
             let row = reader
-                .next_row()
+                .next_interlaced_row()
                 .map_err(|_| Fault::Invalid)?
                 .ok_or(Fault::Invalid)?;
-            if wanted < height && source_row(wanted) == y {
-                pixel_row(row.data())?;
+            let matches = match row.interlace() {
+                png::InterlaceInfo::Adam7(info) => {
+                    interlaced && *info == png::Adam7Info::new(i as u8 + 1, line as u32, pic.width)
+                }
+                png::InterlaceInfo::Null(_) => !interlaced,
+            };
+            if !matches || row.data().len() != row_len {
+                return Err(Fault::Invalid);
+            }
+            while wanted < height && source_row(wanted) < y {
                 wanted += 1;
             }
+            if wanted >= height || source_row(wanted) != y {
+                continue;
+            }
+            let start = (wanted * width * 4) as usize;
+            for &(col, x) in &columns {
+                let p = &row.data()[x..];
+                let pixel = match color {
+                    ColorType::Rgba => [p[0], p[1], p[2], p[3]],
+                    ColorType::Rgb => [p[0], p[1], p[2], 255],
+                    ColorType::Grayscale => [p[0], p[0], p[0], 255],
+                    ColorType::GrayscaleAlpha => [p[0], p[0], p[0], p[1]],
+                    ColorType::Indexed => return Err(Fault::Unsupported),
+                };
+                bytes[start + col..start + col + 4].copy_from_slice(&pixel);
+            }
+            sampled += columns.len();
+            wanted += 1;
         }
-        if wanted != height || reader.next_row().map_err(|_| Fault::Invalid)?.is_some() {
-            return Err(Fault::Invalid);
-        }
+    }
+    if sampled != bytes.len() / 4 || reader.next_row().map_err(|_| Fault::Invalid)?.is_some() {
+        return Err(Fault::Invalid);
     }
     reader.finish().map_err(|_| Fault::Invalid)?;
     Ok(Raster {
@@ -201,6 +217,71 @@ mod tests {
         let small = pic.render(1).unwrap();
         assert_eq!(small.rgba.as_ref(), [19, 59, 175, 221]);
         assert!(pic.render(0).is_err() && pic.render(961).is_err());
+    }
+    fn interlaced(w: u32, h: u32, truncate: bool) -> (Vec<u8>, Vec<u8>) {
+        // The encoder only writes progressive PNG. Use its unfiltered
+        // single-row stream to encode a sequence of complete Adam7 rows.
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|n| {
+                let (x, y) = (n % w, n / w);
+                [x as u8, y as u8, (x + y) as u8, (x * 13 + y * 29) as u8]
+            })
+            .collect();
+        let mut raw = Vec::new();
+        for (x0, y0, dx, dy) in PASSES {
+            if x0 >= w {
+                continue;
+            }
+            for y in (y0..h).step_by(dy as usize) {
+                raw.push(0);
+                for x in (x0..w).step_by(dx as usize) {
+                    let offset = ((y * w + x) * 4) as usize;
+                    raw.extend_from_slice(&rgba[offset..offset + 4]);
+                }
+            }
+        }
+        if truncate {
+            raw.pop();
+        }
+        let mut data = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut data, (raw.len() - 1) as u32, 1);
+            enc.set_filter(png::Filter::NoFilter);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&raw[1..])
+                .unwrap();
+        }
+        let mut header = w.to_be_bytes().to_vec();
+        header.extend(h.to_be_bytes());
+        header.extend([8, 6, 0, 0, 1]);
+        data.splice(8..33, chunk(b"IHDR", &header));
+        (data, rgba)
+    }
+
+    #[test]
+    fn streamed_adam7_matches_full_rgba_and_rejects_a_truncated_unsampled_row() {
+        for (w, h) in [(1, 1), (1, 32768), (32768, 1), (3, 2), (9, 17), (47, 29)] {
+            let (bytes, pixels) = interlaced(w, h, false);
+            let mut reference = Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+            let mut full = vec![0; pixels.len()];
+            reference.next_frame(&mut full).unwrap();
+            assert_eq!(full, pixels);
+            let image = checked(bytes).unwrap();
+            for edge in [1, 4, 320, 960] {
+                let raster = image.render(edge).unwrap();
+                let (ow, oh) = (raster.width, raster.height);
+                for (n, px) in raster.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let n = n as u32;
+                    let x = (2 * (n % ow) + 1) * w / (2 * ow);
+                    let y = (2 * (n / ow) + 1) * h / (2 * oh);
+                    let offset = ((y * w + x) * 4) as usize;
+                    assert_eq!(px, &full[offset..offset + 4]);
+                }
+            }
+        }
+        let (bad, _) = interlaced(47, 29, true);
+        assert!(checked(bad).unwrap().render(1).is_err());
     }
     #[test]
     fn reject_animation_bad_crc_truncation_huge_dimensions_and_empty_deflate() {

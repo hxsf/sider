@@ -1,6 +1,8 @@
 //! Bounded worker lanes. New work never waits for an unresponsive clipboard
 //! owner, spare queue capacity, or the UI thread.
+pub(crate) mod budget;
 use crate::{engine::*, instance::Instance, model::*, platform::*, wake::Wake};
+use budget::{Budget, Charge, Task};
 use std::{
     collections::VecDeque,
     sync::{
@@ -11,6 +13,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Non-critical OS artwork requests, included in the shared queue bound.
+#[doc(hidden)]
+pub const ICON_QUEUE: usize = 3;
 
 #[derive(Default)]
 pub struct Stats {
@@ -79,6 +85,19 @@ pub enum Message {
     Preview(Box<crate::transform::Preview>),
     Simulation(Box<crate::rules::Report>),
     Slow,
+}
+
+// Consumers continue to receive only the public payload. Queue credits
+// cannot accidentally become part of a saved or retained history item.
+struct Envelope(Message, Option<Charge>);
+pub struct Messages(Receiver<Envelope>);
+impl Messages {
+    pub fn try_recv(&self) -> Result<Message, mpsc::TryRecvError> {
+        self.0.try_recv().map(|Envelope(m, _charge)| m)
+    }
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Message, mpsc::RecvTimeoutError> {
+        self.0.recv_timeout(timeout).map(|Envelope(m, _charge)| m)
+    }
 }
 
 #[derive(Clone)]
@@ -237,7 +256,7 @@ impl Events {
         let wake = wake.into();
         let native = NativeInbox::default();
         let pending = Arc::new(AtomicBool::new(false));
-        let (poll, reader) = mpsc::sync_channel(4);
+        let (poll, reader) = mpsc::sync_channel(budget::READ);
         let epoch = Epoch::default();
         let sink = {
             let tx = native.clone();
@@ -292,6 +311,7 @@ struct IoOrder {
     intent: Intent,
     permit: Permit,
     data: Option<Arc<Payload>>,
+    _charge: Charge,
 }
 
 enum Compute {
@@ -328,14 +348,15 @@ pub(crate) fn fold_search(value: &str) -> String {
 
 pub struct Workers {
     pub events: NativeInbox,
-    pub messages: Receiver<Message>,
+    pub messages: Messages,
+    pub(crate) budget: Budget,
     pub signals: Signals,
     pub stats: Arc<Stats>,
     pub replace: bool,
     board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
-    rules: SyncSender<crate::rules::live::Job>,
-    image_admission: Option<SyncSender<crate::rules::live::Job>>,
+    rules: SyncSender<Evaluation>,
+    image_admission: Option<SyncSender<Evaluation>>,
     results: Results,
     watch: Arc<Mutex<Config>>,
     search: Arc<Mutex<Option<Compute>>>,
@@ -348,19 +369,32 @@ pub struct Workers {
 }
 #[derive(Clone)]
 struct Results {
-    channel: SyncSender<Message>,
+    channel: SyncSender<Envelope>,
+    budget: Budget,
     wake: Wake,
     stats: Arc<Stats>,
 }
 impl Results {
     fn post(&self, msg: Message) {
+        self.post_reserved(msg, None)
+    }
+    fn post_reserved(&self, msg: Message, charge: Option<Charge>) {
         // Only worker threads can wait here. Control events have their own lane.
-        if self.channel.send(msg).is_ok() {
+        if self.channel.send(Envelope(msg, charge)).is_ok() {
             self.wake.wake()
         }
     }
-    fn sample(&self, msg: Message) {
-        match self.channel.try_send(msg) {
+    fn sample(&self, mut msg: Message) {
+        let mut charge = None;
+        if let Message::Observed(_, Ok(item)) = &mut msg
+            && let Observation::Captured(g, snap) = item
+        {
+            charge = self.budget.claim(Task::Sample, snap.data.size());
+            if charge.is_none() {
+                *item = Observation::Skipped(*g, Fault::Busy);
+            }
+        }
+        match self.channel.try_send(Envelope(msg, charge)) {
             Ok(()) => self.wake.wake(),
             Err(TrySendError::Full(_)) => {
                 self.stats.missed.fetch_add(1, Ordering::Relaxed);
@@ -369,16 +403,17 @@ impl Results {
         }
     }
 }
+type Evaluation = (crate::rules::live::Job, Charge);
 fn evaluation_lane(
     name: &str,
     capacity: usize,
     output: Results,
-) -> std::io::Result<SyncSender<crate::rules::live::Job>> {
-    let (sender, incoming) = mpsc::sync_channel::<crate::rules::live::Job>(capacity);
+) -> std::io::Result<SyncSender<Evaluation>> {
+    let (sender, incoming) = mpsc::sync_channel::<Evaluation>(capacity);
     thread::Builder::new().name(name.into()).spawn(move || {
-        for item in incoming {
+        for (item, charge) in incoming {
             if let Some(done) = item.process() {
-                output.post(Message::Processed(Box::new(done)));
+                output.post_reserved(Message::Processed(Box::new(done)), Some(charge));
             }
         }
     })?;
@@ -397,8 +432,9 @@ impl Workers {
             reader,
         } = events;
         let (tx, messages) = mpsc::sync_channel(8);
-        let (writer, orders) = mpsc::sync_channel::<IoOrder>(1);
-        let (query_wake, query_rx) = mpsc::sync_channel::<()>(1);
+        let (writer, orders) = mpsc::sync_channel::<IoOrder>(budget::WRITE);
+        let (query_wake, query_rx) = mpsc::sync_channel::<()>(budget::LATEST);
+        let budget = Budget::new(signals.wake.clone());
         let stats = Arc::new(Stats::default());
         let board: Arc<dyn Clipboard> = Arc::new(Counted {
             board,
@@ -406,10 +442,11 @@ impl Workers {
         });
         let results = Results {
             channel: tx,
+            budget: budget.clone(),
             wake: signals.wake.clone(),
             stats: stats.clone(),
         };
-        let rules = evaluation_lane("clip-rules", 3, results.clone())?;
+        let rules = evaluation_lane("clip-rules", budget::RULES, results.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let watch = Arc::new(Mutex::new(Config::default()));
         let start_read = Arc::new(ReadTimer::default());
@@ -612,7 +649,8 @@ impl Workers {
         };
         Ok(Self {
             events: native,
-            messages,
+            messages: Messages(messages),
+            budget,
             signals,
             writer,
             rules,
@@ -664,6 +702,11 @@ impl Workers {
         data: Option<Arc<Payload>>,
         permit: Permit,
     ) -> Result<(), Fault> {
+        let bytes = data.as_ref().map_or(0, |d| d.size());
+        let charge = self
+            .budget
+            .claim(Task::Foreground, bytes)
+            .ok_or(Fault::Busy)?;
         self.writer
             .try_send(IoOrder {
                 id: ticket.id,
@@ -671,6 +714,7 @@ impl Workers {
                 intent: ticket.intent,
                 permit,
                 data,
+                _charge: charge,
             })
             .map_err(|_| Fault::Busy)
     }
@@ -687,12 +731,23 @@ impl Workers {
         token
     }
     pub(crate) fn process(&mut self, job: crate::rules::live::Job) -> Result<(), Fault> {
+        let bytes = job.input.data.size()
+            + if job.input.data.image.is_some() {
+                budget::THUMB
+            } else {
+                2 * FORMAT_LIMIT
+            };
+        let class = match job.purpose {
+            crate::rules::live::Purpose::Capture { .. } => Task::Rule,
+            _ => Task::Foreground,
+        };
+        let charge = self.budget.claim(class, bytes).ok_or(Fault::Busy)?;
         let lane = if job.input.data.image.is_some() {
             // Only one admission decode and one waiter. Picture::render also
             // serializes these with preview decodes; text has its own queue.
             if self.image_admission.is_none() {
                 self.image_admission = Some(
-                    evaluation_lane("clip-image-check", 1, self.results.clone())
+                    evaluation_lane("clip-image-check", budget::CHECK, self.results.clone())
                         .map_err(|_| Fault::Unavailable)?,
                 );
             }
@@ -700,7 +755,7 @@ impl Workers {
         } else {
             &self.rules
         };
-        lane.try_send(job).map_err(|_| Fault::Busy)
+        lane.try_send((job, charge)).map_err(|_| Fault::Busy)
     }
     pub(crate) fn simulate(&self, query: crate::rules::Simulation) {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
