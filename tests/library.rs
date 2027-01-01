@@ -25,6 +25,8 @@ struct Board {
     watching: bool,
     starts: usize,
     reads: usize,
+    #[cfg(windows)]
+    capture_probe: Option<std::sync::mpsc::Sender<(u64, usize)>>,
     writes: usize,
     last: Option<(String, WriteMode)>,
 }
@@ -117,6 +119,15 @@ impl Clipboard for Device {
             html: false,
             complete: true,
         })
+    }
+    #[cfg(windows)]
+    fn capture_metadata(&self) -> Result<Meta, Fault> {
+        let meta = self.metadata()?;
+        let board = self.0.lock().unwrap();
+        if let Some(probe) = &board.capture_probe {
+            let _ = probe.send((meta.generation, board.reads));
+        }
+        Ok(meta)
     }
     fn read(&self, expected: &Meta, permit: &Permit) -> Result<Payload, Fault> {
         let mut board = self.0.lock().unwrap();

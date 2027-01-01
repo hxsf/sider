@@ -242,38 +242,32 @@ fn dismissing_immediately_cannot_reauthorize_the_observation_the_user_took_over(
 
 #[test]
 fn newer_observation_before_pump_retires_the_first_system_candidate_only() {
-    use std::sync::{OnceLock, mpsc};
-
-    // Observe delivery of the completed read, not just entry into read().
-    // Withhold pump until both observations are queued. No clock delay or
-    // assumption about how quickly the rule or SQL worker runs is needed.
-    let ui = thread::current();
-    let (tx, delivered) = mpsc::channel();
-    let probe = Arc::new(OnceLock::<Device>::new());
-    let reader = probe.clone();
-    let app = Session::start_library_fixture(cpui::Waker::new(move || {
-        if thread::current().name() == Some("clip-read")
-            && let Some(device) = reader.get()
-        {
-            let count = device.0.lock().unwrap().reads;
-            if count > 0 {
-                let _ = tx.send(count);
-            }
-        }
-        ui.unpark();
-    }))
-    .unwrap();
-    let (host, signal) = STARTED.take().unwrap();
-    assert!(probe.set(host.clone()).is_ok());
-    let mut r = Rig { app, host, signal };
-    r.settle();
-    let mut r = configure(r);
+    let mut r = configure(Rig::new());
     arm(&mut r);
-    r.change(INPUT);
-    assert_eq!(delivered.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+    let (tx, probes) = std::sync::mpsc::channel();
+    r.host.0.lock().unwrap().capture_probe = Some(tx);
+    // Both observations can share one wake. After the body, the first
+    // metadata probe rechecks its generation. The next probe on the same
+    // serial reader is a fence: the previous observation has been posted.
+    for (reads, text) in [(1, INPUT), (2, "newer")] {
+        r.change(text);
+        let generation = r.host.0.lock().unwrap().generation;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let wait_for_probe = || loop {
+            let wait = deadline.checked_duration_since(Instant::now()).unwrap();
+            let seen = probes.recv_timeout(wait).expect("missing reader fence");
+            if seen == (generation, reads) {
+                break;
+            }
+        };
+        wait_for_probe();
+        (r.signal)(NativeEvent::Changed);
+        wait_for_probe();
+    }
+    r.host.0.lock().unwrap().capture_probe = None;
+    assert_eq!(r.app.stats(), (2, 0, 0));
+    assert_eq!(r.app.save_count(), 0);
     // The second input already equals its system output. No write is due.
-    r.change("newer");
-    assert_eq!(delivered.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
     r.until(|s| s.count() == 2 && !s.is_saving());
     r.app.open(Invocation::default());
     assert_eq!(
