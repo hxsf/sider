@@ -226,6 +226,14 @@ impl Fixture {
     fn state(&self) -> &Session<Desktop> {
         self.shell.session.as_ref().unwrap()
     }
+    // A forced offscreen canvas can otherwise make the design look correct
+    // while the application's actual size request still uses a different page.
+    fn assert_window(&mut self, width: f32, height: f32) {
+        self.frame();
+        assert_eq!(self.shell.panel.placed_size(1920., 1080.), (width, height));
+        let small = self.shell.panel.placed_size(800., 552.);
+        assert!(small.0 <= 768. && small.1 <= 528.);
+    }
     fn frame(&mut self) {
         let session = self.shell.session.as_mut().unwrap();
         let pending = self.ctx.pending_panel_input()

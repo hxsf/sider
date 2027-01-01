@@ -311,6 +311,7 @@ fn history_preview(w: f32, h: f32) -> Fixture {
 fn stored_copy_lists_the_pinned_rule_and_never_offers_the_discarded_version() {
     for (w, h) in [(1026., 519.), (850., 440.)] {
         let mut f = history_preview(w, h);
+        f.assert_window(1070., 581.);
         assert!(f.exposed("整理会议要点 v1") && f.exposed("逐行修剪 → 去除重复行"));
         assert!(f.exposed("3 行") && !f.exposed("复制时未回写"));
         f.button("粘贴历史副本至 Obsidian");

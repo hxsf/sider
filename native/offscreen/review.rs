@@ -90,10 +90,13 @@ fn setup_and_example_keep_both_history_choices_and_demo_isolation() {
         assert!(f.state().recording_key().is_some());
         f.key(InputKey::Escape);
         let key = f.state().panel_key;
+        f.assert_window(1044., 610.);
         f.click("试用示例");
+        f.assert_window(1030., 576.);
         assert!(f.exposed("示例输入") && f.exposed("示例结果"));
         assert!(f.exposed("utm_source=newsletter") && f.exposed("id=42#install"));
         f.click("返回设置");
+        f.assert_window(1044., 610.);
         assert_eq!(f.state().screen, Screen::Start);
         assert_eq!(f.state().panel_key, key);
         assert_eq!(f.state().recording, Recording::Off);

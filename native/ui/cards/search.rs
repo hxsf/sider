@@ -176,6 +176,8 @@ impl Panel {
                     .type_to_search_ime()
                     .placeholder(if w < 1000. {
                         "搜索"
+                    } else if cfg!(target_os = "macos") {
+                        "搜索文字或来源   ⌘F"
                     } else {
                         "搜索文字或来源   Ctrl+F"
                     })

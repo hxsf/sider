@@ -744,10 +744,12 @@ fn desktop_action_search_never_proves_a_paste_and_resets_on_return() {
 #[test]
 fn rule_prefix_remains_read_only_and_manual_draft_contains_only_the_append() {
     let mut f = desktop(GUIDE, true);
+    f.assert_window(1170., 610.);
     assert!(f.exposed("规则带入") && f.exposed("网页链接净化"));
     assert!(f.exposed("v1") && !f.exposed("存为规则"));
     assert_eq!(f.state().output_text(), Some(FINAL));
     append_template(&mut f);
+    f.assert_window(1170., 610.);
     let p = f.state().preview().unwrap();
     assert_eq!(p.automatic_result.as_ref().unwrap().text, FINAL);
     assert_eq!(p.steps, [Step::Template]);
@@ -773,6 +775,7 @@ fn export_action_artbook() {
     let shot = |f: &mut Fixture, name: &str| super::review::save(f, &path, name);
     let mut link = desktop(GUIDE, false);
     step(&mut link, Step::CleanLink);
+    link.assert_window(1146., 586.);
     shot(&mut link, "u02");
     let mut json = desktop(
         "{\n  \"theme\": \"forest\",\n  \"padding\": 16,\n  \"compact\": true\n}",
@@ -781,8 +784,10 @@ fn export_action_artbook() {
     step(&mut json, Step::CompactJson);
     shot(&mut json, "u19");
     let mut automatic = facts::automatic(1170., 610.);
+    automatic.assert_window(1170., 610.);
     shot(&mut automatic, "u28");
     append_template(&mut automatic);
+    automatic.assert_window(1170., 610.);
     shot(&mut automatic, "u31");
     let mut medium = cards(768., 324., LINK, false);
     medium.click("动作");

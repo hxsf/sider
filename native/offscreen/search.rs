@@ -104,6 +104,8 @@ fn untouched(f: &Fixture, reads: usize) {
 fn refresh_then_select_then_focus_then_confirm_are_separate() {
     for (w, h) in [(1310., 330.), (1310., 324.), (768., 324.), (746., 300.)] {
         let mut f = pending(w, h);
+        assert_eq!(f.shell.panel.placed_size(1342., 1080.), (1310., 330.));
+        assert_eq!(f.shell.panel.placed_size(800., 344.), (768., 320.));
         f.key(InputKey::Left);
         assert!(f.state().selected.entry().is_none());
         refresh(&mut f);

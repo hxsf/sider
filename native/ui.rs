@@ -123,15 +123,19 @@ fn chip(ui: &mut Ui<'_>, text: &str, color: Color, bg: Color) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     Shelf,
+    SearchShelf,
     Stopped,
     RuleShelf,
     Setup,
+    Example,
     Preferences,
     Preview,
+    HistoryPreview,
     Conflict,
     ConfirmReplace,
     OnePaste,
     Actions,
+    RuleActions,
     Fill,
     Library,
 }
@@ -140,17 +144,29 @@ impl Surface {
     fn size(self, work_w: f32, work_h: f32) -> (f32, f32) {
         let available = (work_w - 32.).max(360.);
         let (width, height) = match self {
-            Self::Shelf => (available, if available <= 745. { 360. } else { 324. }),
+            Self::Shelf | Self::SearchShelf => {
+                let h = if available < 746. {
+                    360.
+                } else if self == Self::SearchShelf {
+                    330.
+                } else {
+                    324.
+                };
+                (available, h)
+            }
             Self::RuleShelf if available >= 1000. && work_h >= 530. => (available, 519.),
             Self::RuleShelf => (available.min(1146.), 586.),
             Self::Stopped => (available.min(580.), 360.),
             Self::Setup => (available.min(1044.), 610.),
+            Self::Example => (available.min(1030.), 576.),
             Self::Preferences => (available.min(1112.), 598.),
             Self::Preview => (available.min(1026.), 519.),
+            Self::HistoryPreview => (available.min(1070.), 581.),
             Self::OnePaste => (available.min(630.), 300.),
             Self::Conflict => (available.min(932.), 471.),
             Self::ConfirmReplace => (available.min(920.), 507.),
             Self::Actions => (available.min(1146.), 586.),
+            Self::RuleActions => (available.min(1170.), 610.),
             Self::Fill => (available.min(1044.), 556.),
             Self::Library => (available.min(1244.), 627.),
         };
@@ -381,6 +397,21 @@ impl Panel {
             s.message = Some(error.message());
         }
     }
+    #[cfg(test)]
+    pub(crate) fn placed_size(&self, work_w: f32, work_h: f32) -> (f32, f32) {
+        self.layout
+            .expect("draw the page before checking placement")
+            .size(work_w, work_h)
+    }
+    fn use_search_shelf(&self, ui: &Ui<'_>, s: &State) -> bool {
+        let dark = crate::shell::dark_shelf(ui);
+        #[cfg(test)]
+        let dark = dark || self.search_mode;
+        dark && s.screen == Screen::Cards
+            && !s.demo
+            && s.target_name().is_none()
+            && !s.library_blocked()
+    }
     fn place(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let displays = ui.monitors();
         let layout = if self.filling(s) || self.template_tag() == 42 {
@@ -393,6 +424,8 @@ impl Panel {
             Surface::ConfirmReplace
         } else if self.wants_rule_shelf(s) {
             Surface::RuleShelf
+        } else if self.in_actions(s) && s.preview().is_some_and(|p| p.automatic) {
+            Surface::RuleActions
         } else if self.in_actions(s) {
             Surface::Actions
         } else if self.managing_rules(s)
@@ -405,18 +438,28 @@ impl Panel {
             && self.library.is_none()
         {
             Surface::Stopped
-        } else if s.screen == Screen::Start || self.is_first_example(s) {
+        } else if self.is_first_example(s) {
+            Surface::Example
+        } else if s.screen == Screen::Start {
             Surface::Setup
         } else if matches!(
             s.screen,
             Screen::Settings | Screen::Clear | Screen::Recovery
         ) {
             Surface::Preferences
+        } else if s.screen == Screen::Preview
+            && !self.composing(s)
+            && self.library.is_none()
+            && s.selected_row().is_some_and(|row| !row.applied.is_empty())
+        {
+            Surface::HistoryPreview
         } else if !matches!(s.screen, Screen::Cards | Screen::Demo)
             || self.composing(s)
             || self.library.is_some()
         {
             Surface::Preview
+        } else if self.use_search_shelf(ui, s) {
+            Surface::SearchShelf
         } else {
             Surface::Shelf
         };
@@ -454,7 +497,7 @@ impl Panel {
             ui.set_window_position_on_monitor(
                 m,
                 (r.x + (r.w - w) / 2.).round(),
-                (r.y + if layout == Surface::Shelf
+                (r.y + if matches!(layout, Surface::Shelf | Surface::SearchShelf)
                     || layout == Surface::RuleShelf && w >= 1000. && h >= 506.
                 {
                     r.h - h - 12.
@@ -728,20 +771,7 @@ impl Panel {
             }
             return;
         }
-        let dark = crate::shell::dark_shelf(ui);
-        #[cfg(test)]
-        let dark = dark || self.search_mode;
-        if dark
-            && cards
-            && screen == Screen::Cards
-            && !s.demo
-            && s.target_name().is_none()
-            && w >= 746.
-            && !s.library_blocked()
-            && !filling
-            && !templates
-            && !rules
-        {
+        if self.use_search_shelf(ui, s) && cards && w >= 746. && !filling && !templates && !rules {
             ui.key("dark-shelf", |ui| self.search_shelf(ui, s, w, ime));
             if !s.visible
                 || s.screen != screen
