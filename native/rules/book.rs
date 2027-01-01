@@ -319,7 +319,8 @@ impl Book {
             } else if r.published().is_none() {
                 return Err(INVALID);
             }
-            for spec in r.draft.iter().chain(&r.versions) {
+            for (index, spec) in r.versions.iter().chain(&r.draft).enumerate() {
+                plan::check_save(spec, index == r.versions.len())?;
                 let mut numbers = BTreeSet::new();
                 for step in &spec.steps {
                     if step.id == 0

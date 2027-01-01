@@ -116,6 +116,66 @@ fn legacy_pins_upgrade_only_on_a_real_commit_and_failed_writes_restore_the_whole
 }
 
 #[test]
+fn before_save_preserves_unextended_v2_bytes_and_rollback_keeps_the_old_plan() {
+    // The input is the old encoder's actual compact wire shape. No "save"
+    // key is present, including on the previously published version.
+    let wire = br#"{"revision":2,"paused":false,"entries":[{"i":1,"d":null,"v":[{"name":"case","hook":"Copy","conditions":{"mode":"All","tests":[]},"steps":[[1,1,true,{"Transform":"Upper"},"History"]],"stop":false}],"a":1,"e":true,"s":1}],"s":1}"#;
+    let value: Value = serde_json::from_slice(wire).unwrap();
+    let mut db = database(2, &value);
+    let before = load(&db).unwrap();
+    assert_eq!(before.encode().unwrap(), wire);
+    assert!(before.entries[0].published().unwrap().save.is_empty());
+    let mut spec = Spec {
+        hook: Hook::Save,
+        steps: vec![],
+        ..Spec::default()
+    };
+    spec.save.group = "   项目  ".into();
+    spec.save.plain_text = true;
+    let mut next = before.clone();
+    next.apply(2, Change::Draft { id: Some(1), spec }).unwrap();
+    next.apply(3, Change::Publish(1)).unwrap();
+    plan::validate(&next, &Catalog::default()).unwrap();
+    let tx = db.transaction().unwrap();
+    save(&tx, &before, &next).unwrap();
+    tx.rollback().unwrap();
+    same_row(&db, 2, &value);
+    let tx = db.transaction().unwrap();
+    save(&tx, &before, &next).unwrap();
+    tx.commit().unwrap();
+    let (format, restored) = read(&db).unwrap();
+    assert_eq!(format, 2);
+    let options = &restored.entries[0].published().unwrap().save;
+    assert!(options.group == "项目" && options.plain_text);
+    let mut old = restored.clone();
+    old.apply(4, Change::Activate(Pin { id: 1, revision: 1 }))
+        .unwrap();
+    let tx = db.transaction().unwrap();
+    save(&tx, &restored, &old).unwrap();
+    tx.commit().unwrap();
+    let active = load(&db).unwrap();
+    assert!(active.entries[0].published() == before.entries[0].published());
+    assert!(active.entries[0].versions[1].save == *options);
+    let current = serde_json::to_value(&active).unwrap();
+    assert!(current["entries"][0]["v"][0].get("save").is_none());
+    for fault in 0..6 {
+        let mut invalid = current.clone();
+        let versions = &mut invalid["entries"][0]["v"];
+        match fault {
+            0 => versions[0]["save"] = json!({"group":"X", "plain_text":false}),
+            1 => versions[1]["save"]["unknown"] = json!(0),
+            2 => versions[1]["save"]["group"] = json!(" \tinvalid"),
+            3 => versions[1]["save"]["group"] = json!("  padded  "),
+            4 => versions[1]["save"] = json!({"group":"", "plain_text":false}),
+            _ => versions[1]["steps"] = versions[0]["steps"].clone(),
+        }
+        let rejected = database(2, &invalid);
+        assert!(matches!(load(&rejected), Err(Error::Invalid)));
+        same_row(&rejected, 2, &invalid);
+    }
+}
+
+#[test]
 fn format_mixing_unknown_fields_and_malformed_step_metadata_are_never_repaired_on_read() {
     let old = old_book();
     let current = serde_json::to_value(load(&database(1, &old)).unwrap()).unwrap();
@@ -126,6 +186,10 @@ fn format_mixing_unknown_fields_and_malformed_step_metadata_are_never_repaired_o
     };
     bad(1, &current);
     bad(2, &old);
+    let mut future = old.clone();
+    future["entries"][1]["draft"]["hook"] = json!("Save");
+    future["entries"][1]["draft"]["steps"] = json!([]);
+    bad(1, &future);
     for ptr in [
         "",
         "/entries/1",

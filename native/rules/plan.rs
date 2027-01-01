@@ -161,6 +161,33 @@ fn lanes(hook: Hook, route: Route) -> u8 {
     }
 }
 
+// Also checked when decoding the book, before any inactive version or
+// draft can be selected. Only draft creation may normalize a group name.
+pub(super) fn check_save(spec: &Spec, draft: bool) -> Result<(), &'static str> {
+    if spec.hook != Hook::Save {
+        return if spec.save.is_empty() {
+            Ok(())
+        } else {
+            Err("只有保存前整理可以设置分组或仅保留纯文本")
+        };
+    }
+    if !spec.steps.is_empty() {
+        return Err("保存前整理不能添加动作、模板或工作流");
+    }
+    if spec.conditions.has_target() {
+        return Err("保存前没有粘贴目标，请移除目标应用条件");
+    }
+    if !spec.save.group.is_empty()
+        && crate::model::group_name(&spec.save.group).ok() != Some(spec.save.group.as_str())
+    {
+        return Err(GROUP_ERROR);
+    }
+    if !draft && spec.save.is_empty() {
+        return Err("请选择分组或勾选仅保留纯文本");
+    }
+    Ok(())
+}
+
 fn check_spec(spec: &Spec, draft: bool) -> Result<(), &'static str> {
     if spec.name.trim().is_empty()
         || spec.name.chars().count() > 40
@@ -174,26 +201,8 @@ fn check_spec(spec: &Spec, draft: bool) -> Result<(), &'static str> {
     if !draft && spec.conditions.mode == MatchMode::Any && spec.conditions.tests.is_empty() {
         return Err("“满足任一”至少需要一个条件");
     }
-    if spec.hook != Hook::Save && !spec.save.is_empty() {
-        return Err("只有保存前整理可以设置分组或仅保留纯文本");
-    }
+    check_save(spec, draft)?;
     match spec.hook {
-        Hook::Save => {
-            if !spec.steps.is_empty() {
-                return Err("保存前整理不能添加动作、模板或工作流");
-            }
-            if spec.conditions.has_target() {
-                return Err("保存前没有粘贴目标，请移除目标应用条件");
-            }
-            if !spec.save.group.is_empty()
-                && crate::model::group_name(&spec.save.group).ok() != Some(spec.save.group.as_str())
-            {
-                return Err(GROUP_ERROR);
-            }
-            if !draft && spec.save.is_empty() {
-                return Err("请选择分组或勾选仅保留纯文本");
-            }
-        }
         Hook::Flow if !spec.conditions.tests.is_empty() || spec.stop => {
             return Err("可复用流程只能包含动作，不能设置条件或停止后续规则");
         }

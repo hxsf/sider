@@ -80,6 +80,14 @@ fn record(old: OldRecord) -> Record {
 
 pub(super) fn decode(data: &[u8]) -> Result<Book, Error> {
     let old: OldBook = serde_json::from_slice(data).map_err(|_| Error::Invalid)?;
+    if old
+        .entries
+        .iter()
+        .flat_map(|r| r.versions.iter().chain(&r.draft))
+        .any(|spec| spec.hook == Hook::Save)
+    {
+        return Err(Error::Invalid);
+    }
     Ok(Book {
         revision: old.revision,
         paused: old.paused,

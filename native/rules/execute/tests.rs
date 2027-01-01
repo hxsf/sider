@@ -6,6 +6,7 @@ use crate::rules::{
     book::Change,
     conditions::{Conditions, Field, MatchMode, Test},
 };
+mod save;
 
 fn rule(name: &str, hook: Hook, steps: Vec<Step>) -> Spec {
     Spec {
@@ -166,7 +167,7 @@ fn t27_automatic_steps_count_expanded_successes_and_discard_an_unusable_prefix()
 
 #[test]
 fn t32_source_policy_precedes_body_processing_actions_guards_and_paste_prompts() {
-    for hook in [Hook::Copy, Hook::Block, Hook::Paste] {
+    for hook in [Hook::Copy, Hook::Block, Hook::Paste, Hook::Save] {
         let mut book = Book::default();
         let mut spec = rule(
             "fixture",
@@ -178,6 +179,9 @@ fn t32_source_policy_precedes_body_processing_actions_guards_and_paste_prompts()
                 Hook::Flow => unreachable!(),
             },
         );
+        if hook == Hook::Save {
+            spec.save.group = "private group".into();
+        }
         spec.conditions.tests.push(test(Field::Contains, "example"));
         let selected = publish(&mut book, None, spec);
         let mut env = environment(book, Catalog::default());
