@@ -363,11 +363,13 @@ impl<H: Host> Session<H> {
                     if out.matched.is_empty() {
                         default_direct(&original, complete, protected).map(|d| d.map(Arc::new))
                     } else if output == original && !protected {
-                        if complete {
-                            Ok(None)
+                        // A matched rule can transform the input and restore it
+                        // in a later step. Equality cannot authorize a raw paste.
+                        Err(if complete {
+                            Fault::RuleStopped
                         } else {
-                            Err(Fault::UnverifiedOriginal)
-                        }
+                            Fault::UnverifiedOriginal
+                        })
                     } else {
                         Ok(Some(output))
                     }

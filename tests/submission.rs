@@ -1214,6 +1214,67 @@ fn cancelled_detail_and_nested_template_replies_never_authorize_a_new_paste() {
 }
 
 #[test]
+fn direct_never_skips_a_write_for_a_rule_round_trip_to_the_original_text() {
+    use cliploom::{
+        rules::{
+            Hook, Op, Spec, Step,
+            conditions::{Conditions, Field, Test},
+        },
+        transform::Action,
+    };
+    for (input, complete, expected, receipt, writes) in [
+        ("z", true, "z", Receipt::Dispatched, 0), // No match, all formats proven.
+        ("Abc", true, "ABC", Receipt::Dispatched, 1),
+        ("ABC", true, "ABC", Receipt::Rejected(Fault::RuleStopped), 0),
+        (
+            "ABC",
+            false,
+            "ABC",
+            Receipt::Rejected(Fault::UnverifiedOriginal),
+            0,
+        ),
+    ] {
+        let mut r = Rig::open(input);
+        r.host.incomplete_formats.store(!complete, SeqCst);
+        r.app.show_settings();
+        let mut conditions = Conditions::default();
+        conditions.tests.push(Test {
+            field: Field::Contains,
+            value: "z".into(),
+            not: true,
+        });
+        publish_library_rule(
+            &mut r,
+            Spec {
+                hook: Hook::Paste,
+                conditions,
+                steps: vec![
+                    Step::new(Op::Transform(Action::Lower)),
+                    Step::new(Op::Transform(Action::Upper)),
+                ],
+                ..Spec::default()
+            },
+            0,
+        );
+        r.app.dismiss();
+        let before = r.host.state().generation;
+        r.app.native_event(NativeEvent::Direct(r.host.invocation()));
+        r.settled();
+        assert_eq!(r.app.last_receipt, Some(receipt), "{input}");
+        assert_eq!(r.app.verified_writes(), writes);
+        let expected_generation = before + writes as u64;
+        if receipt == Receipt::Dispatched {
+            assert_eq!(r.host.state().sends, [expected_generation]);
+        } else {
+            r.no_commit();
+        }
+        let state = r.host.state();
+        assert_eq!(state.text, expected);
+        assert_eq!(state.generation, expected_generation);
+    }
+}
+
+#[test]
 fn a_paste_rule_takes_a_fresh_current_item_on_direct_and_stops_when_a_value_is_missing() {
     use cliploom::rules::{
         Hook, Op, Pin, Sample, Spec, Step, book::Change, conditions::Conditions,
