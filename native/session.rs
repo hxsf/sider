@@ -1032,7 +1032,7 @@ impl<H: Host> Session<H> {
             self.message = Some(if opened {
                 "完成后请从目标窗口重新呼出"
             } else {
-                "请从系统设置核对 Cliploom 的辅助功能权限"
+                "未能打开系统设置，请在「隐私与安全性」中核对 Cliploom"
             });
             self.wake();
         }
@@ -1055,11 +1055,7 @@ impl<H: Host> Session<H> {
         }
         self.resume_monitor();
         self.message = Some(if self.send_enabled && !self.can_send() {
-            if cfg!(target_os = "macos") {
-                "系统尚未允许发送按键，当前仅能复制"
-            } else {
-                "暂时无法发送按键，当前仅能复制"
-            }
+            "暂时无法发送按键，当前仅能复制"
         } else if self.send_enabled {
             "请在目标窗口用快捷键重新呼出"
         } else {

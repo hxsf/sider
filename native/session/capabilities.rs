@@ -76,7 +76,7 @@ impl<H: Host> Session<H> {
         } else if cfg!(windows) {
             "回到当前桌面，在普通窗口重新呼出"
         } else {
-            "在系统设置中核对辅助功能，再从目标窗口呼出"
+            "在快捷键设置中打开系统设置，核对 Cliploom 后从目标窗口重新呼出"
         };
         let watch = if !live {
             desktop

@@ -141,7 +141,11 @@ impl Panel {
                 } else if !s.send_enabled {
                     "勾选「允许发送按键」后即可录制"
                 } else if !s.can_send() {
-                    "请在系统能力中查看发送状态"
+                    if cfg!(target_os = "macos") {
+                        "在系统设置中核对 Cliploom，再从目标窗口呼出"
+                    } else {
+                        "请在系统能力中查看发送状态"
+                    }
                 } else if s.recording == Recording::Paused {
                     "暂停时每次先询问，继续记录时解绑此键"
                 } else {
