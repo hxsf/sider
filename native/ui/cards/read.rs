@@ -48,7 +48,16 @@ fn context(s: &State, row: &Entry, paste: bool) -> String {
 
 // Explain the current choice only. The stored version cannot prove what
 // the clipboard held at capture time or whether the target will accept it.
-pub(super) fn history_effect(s: &State, paste: bool) -> &'static str {
+pub(super) fn history_effect(s: &State, paste: bool, narrow: bool) -> &'static str {
+    if narrow {
+        return if !paste {
+            "确认复制会尝试改写剪贴板，不发键。"
+        } else if s.paste_review_required() {
+            "复制会尝试改写剪贴板。粘贴须先预览规则结果。"
+        } else {
+            "复制和粘贴都可能改写剪贴板，仅粘贴会尝试发键。"
+        };
+    }
     if !paste {
         "确认复制会尝试改写系统剪贴板，不会向其他窗口发送按键。"
     } else if s.paste_review_required() {
@@ -258,7 +267,7 @@ impl Panel {
                             ui.column().fill().children(|ui| {
                                 original_excerpt(ui, s, &row, step, kind, short);
                                 ui.row().h(36).w_fill().items_center().children(|ui| {
-                                    ui.text(history_effect(s, paste))
+                                    ui.text(history_effect(s, paste, false))
                                         .w_fill()
                                         .text_size(if narrow { 13 } else { 14 })
                                         .text_color(MUTED);
@@ -684,13 +693,45 @@ fn original_excerpt(
 
 // The history row retains only the approved result and the exact rule
 // revisions. It cannot attest to a past system write or any discarded bytes.
+pub(super) fn history_button(
+    ui: &mut Ui<'_>,
+    s: &State,
+    pin: Pin,
+    ime: bool,
+    compact: bool,
+) -> bool {
+    let Some(spec) = s.rules().pinned(pin) else {
+        return false;
+    };
+    let stamp = s.selected.ready().map(|v| (v.session, v.revision, v.entry));
+    let label = if spec.hook == cliploom::rules::Hook::Save {
+        "查看保存规则"
+    } else {
+        "查看复制规则"
+    };
+    let disabled = ime
+        || !ui.window_focused()
+        || stamp.is_none()
+        || s.busy()
+        || s.updating_rules()
+        || s.library_blocked();
+    ui.key(("inspect-history", stamp, pin), |ui| {
+        let button = ui
+            .button(label)
+            .aria_description(format!("{} v{}", spec.name, pin.revision))
+            .outline()
+            .disabled(disabled);
+        (if compact { button.small() } else { button }).clicked()
+    })
+}
+
 fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<Pin> {
     let mut inspect = None;
     ui.scroll().fill().gap(11).py(4).children(|ui| {
-        ui.text(if retained_plain_text(s, row) {
-            "保存时已移除 HTML"
-        } else {
-            "复制时已整理"
+        ui.text(match history_stage(s, row) {
+            HistoryStage::Plain => "保存时已移除 HTML",
+            HistoryStage::Copy => "复制时已整理",
+            HistoryStage::Missing => "历史副本",
         })
         .font_bold()
         .text_size(18);
@@ -747,20 +788,9 @@ fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<P
                     .line_height(21)
                     .text_color(MUTED);
             }
-            ui.key(("inspect-history", pin), |ui| {
-                if ui
-                    .button(if save {
-                        "查看保存规则"
-                    } else {
-                        "查看复制规则"
-                    })
-                    .outline()
-                    .disabled(ime || s.busy() || s.updating_rules() || s.library_blocked())
-                    .clicked()
-                {
-                    inspect = Some(pin);
-                }
-            });
+            if history_button(ui, s, pin, ime, false) {
+                inspect = Some(pin);
+            }
         }
     });
     inspect

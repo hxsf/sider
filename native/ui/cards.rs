@@ -1609,6 +1609,7 @@ impl Panel {
             _ if s.rich_output() => "富文本副本",
             _ if s.is_draft() => "临时副本",
             (true, _) => "示例预览",
+            _ if !row.applied.is_empty() => "历史副本预览",
             (_, Kind::Link) => "链接预览",
             (_, Kind::Json | Kind::Command) => "代码预览",
             (_, Kind::Color(_)) => "颜色预览",
@@ -1682,41 +1683,60 @@ impl Panel {
             .text_size(13)
             .text_color(WARN);
         }
+        let mut inspect = None;
+        let history = !row.applied.is_empty();
+        let compact = history && ui.window_size().1 < 380.;
         ui.scroll()
             .fill()
-            .p(17)
+            .p(if compact { 6 } else { 17 })
+            .gap(if compact {
+                3
+            } else if history {
+                5
+            } else {
+                0
+            })
             .border(1, STROKE)
             .rounded(12)
             .bg(WHITE)
             .children(|ui| {
-                if !row.applied.is_empty() {
-                    let names = row
-                        .applied
-                        .iter()
-                        .map(|pin| {
-                            let name = s
-                                .rules()
-                                .pinned(*pin)
-                                .map_or("已删除的规则", |spec| spec.name.as_str());
-                            format!("{name} v{}", pin.revision)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" → ");
-                    ui.text(if retained_plain_text(s, &row) {
-                        "保存时已移除 HTML · 只保留纯文本，无法恢复原格式"
-                    } else {
-                        "复制时已整理 · 仅保留历史副本，无法恢复处理前的内容"
+                if history {
+                    ui.text(match history_stage(s, &row) {
+                        HistoryStage::Plain => "保存时已移除 HTML · 原格式无法恢复",
+                        HistoryStage::Copy => "复制时已整理 · 仅保留历史副本，无法恢复处理前的内容",
+                        HistoryStage::Missing => "历史副本 · 无法恢复处理前的内容",
                     })
                     .w_fill()
                     .font_medium()
                     .text_size(14);
-                    ui.text(read::history_effect(s, target.is_some()))
+                    for &pin in &row.applied {
+                        let Some(spec) = s.rules().pinned(pin) else {
+                            ui.text(format!("原规则已删除 · v{}", pin.revision))
+                                .text_color(MUTED)
+                                .text_size(13);
+                            continue;
+                        };
+                        ui.row()
+                            .w_fill()
+                            .h(34)
+                            .items_center()
+                            .gap(6)
+                            .children(|ui| {
+                                let name = format!("{} v{}", spec.name, pin.revision);
+                                ui.text(&name)
+                                    .w_fill()
+                                    .text_color(TEAL)
+                                    .text_size(13)
+                                    .truncate()
+                                    .tooltip(name);
+                                if read::history_button(ui, s, pin, ime, true) {
+                                    inspect = Some(pin);
+                                }
+                            });
+                    }
+                    ui.text(read::history_effect(s, target.is_some(), w < 480.))
                         .w_fill()
                         .text_color(MUTED)
-                        .text_size(13);
-                    ui.text(format!("历史处理 · {names}"))
-                        .w_fill()
-                        .text_color(TEAL)
                         .text_size(13);
                     line(ui);
                 }
@@ -1729,6 +1749,10 @@ impl Panel {
                     text.mono();
                 }
             });
+        if let Some(pin) = inspect {
+            self.open_published_rule(ui, s, pin);
+            return;
+        }
         let msg = if let Some(m) = s.message {
             m
         } else if s.demo {
@@ -2159,14 +2183,25 @@ pub(super) fn source(row: &Entry) -> String {
     short_name(row.origin.application_name(), 24, "未知")
 }
 
-/// Only a pinned beforeSave rule that really removed HTML is attached to a
-/// history event. A grouping-only match doesn't describe a format change.
-pub(super) fn retained_plain_text(s: &State, row: &Entry) -> bool {
-    row.applied.iter().any(|pin| {
-        s.rules()
-            .pinned(*pin)
-            .is_some_and(|spec| spec.hook == cliploom::rules::Hook::Save && spec.save.plain_text)
-    })
+pub(super) enum HistoryStage {
+    Copy,
+    Plain,
+    Missing,
+}
+
+/// Only a pinned save rule that really removed HTML is attached to the
+/// event. A missing version cannot tell us which stage transformed it.
+pub(super) fn history_stage(s: &State, row: &Entry) -> HistoryStage {
+    let mut stage = HistoryStage::Copy;
+    for &pin in &row.applied {
+        let Some(spec) = s.rules().pinned(pin) else {
+            return HistoryStage::Missing;
+        };
+        if spec.hook == cliploom::rules::Hook::Save && spec.save.plain_text {
+            stage = HistoryStage::Plain;
+        }
+    }
+    stage
 }
 
 pub(super) fn application_label(original: &str) -> String {

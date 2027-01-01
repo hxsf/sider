@@ -203,3 +203,141 @@ fn export_saving_previews() {
         untouched(&f);
     }
 }
+
+const PREVIEWS: [(&str, f32, f32); 3] = [
+    ("wide", 1070., 581.),
+    ("compact", 768., 528.),
+    ("narrow", 360., 300.),
+];
+
+fn saved_record(w: f32, h: f32) -> Fixture {
+    let mut f = preview(768., 324.);
+    applied(&mut f, "发布并启用");
+    f.shell.session.as_mut().unwrap().set_send(true);
+    f.wait(Session::primed);
+    f.toggle();
+    f.publish("设备安装指南");
+    f.wait(|s| !s.is_saving());
+    f.surface = Offscreen::new(w, h, 1.).unwrap().with_buffers(3);
+    f.toggle();
+    f.wait(|s| s.selected_row().is_some());
+    assert!(f.state().target_available());
+    f
+}
+
+fn open_detail(f: &mut Fixture, w: f32) {
+    f.click("资料库");
+    if w < 860. {
+        f.click("查看第 1 条");
+    }
+    assert!(f.state().in_archive() && !f.state().target_available());
+}
+
+fn delete_rule(f: &mut Fixture) {
+    let s = f.shell.session.as_mut().unwrap();
+    s.show_settings();
+    s.change_rule(Change::Delete(1)).unwrap();
+    f.wait(|s| !s.updating_rules() && s.primed());
+    f.toggle();
+    f.toggle();
+    f.wait(|s| s.selected_row().is_some());
+}
+
+#[test]
+fn compact_history_and_archive_reopen_the_exact_version_without_reviving_the_target() {
+    for (_, w, h) in PREVIEWS {
+        let mut f = saved_record(w, h);
+        f.key(InputKey::Space);
+        let copy = f.button(if w < 850. {
+            "复制纯文本"
+        } else {
+            "复制历史副本"
+        });
+        let old = f.button("查看保存规则");
+        assert!(f.exposed("保存时已移除 HTML") && !f.exposed("查看复制规则"));
+        f.click("查看保存规则");
+        assert_eq!(f.state().screen, Screen::Settings);
+        assert!(!f.state().target_available() && !f.action(copy, Action::Click));
+        assert!(f.exposed("整理摘录"));
+        let mut changed = rule();
+        changed.name = "新配置".into();
+        let s = f.shell.session.as_mut().unwrap();
+        s.change_rule(Change::Draft {
+            id: Some(1),
+            spec: changed,
+        })
+        .unwrap();
+        settled(&mut f);
+        let request = f
+            .shell
+            .session
+            .as_mut()
+            .unwrap()
+            .simulate_rule(
+                Change::Publish(1),
+                &cliploom::rules::Sample {
+                    text: "另一份样本".into(),
+                    html: Some("<b>独立样本</b>".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        f.wait(|s| s.simulation().is_some_and(|r| r.positive));
+        f.shell
+            .session
+            .as_mut()
+            .unwrap()
+            .publish_rule(request)
+            .unwrap();
+        f.wait(|s| !s.updating_rules() && s.primed());
+        f.toggle();
+        f.toggle();
+        f.wait(|s| s.selected_row().is_some());
+        open_detail(&mut f, w);
+        assert!(f.exposed("保存时已移除 HTML · 整理摘录 v1"));
+        f.click("预览记录");
+        assert!(!f.action(old, Action::Click));
+        f.click("查看保存规则");
+        assert!(f.exposed("历史版 v1") && f.exposed("整理摘录"));
+        assert!(!f.exposed("新配置") && !f.exposed("独立样本"));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().sent_count, 0);
+    }
+}
+
+#[test]
+fn a_deleted_save_rule_cannot_be_relabelled_as_a_copy_rule() {
+    for (_, w, h) in PREVIEWS {
+        let mut f = saved_record(w, h);
+        f.key(InputKey::Space);
+        let old = f.button("查看保存规则");
+        delete_rule(&mut f);
+        open_detail(&mut f, w);
+        assert!(f.exposed("历史副本 · 原规则已删除") && !f.exposed("复制时整理"));
+        f.click("预览记录");
+        assert!(f.exposed("历史副本") && f.exposed("原规则已删除 · v1"));
+        assert!(!f.exposed("复制时已整理") && !f.exposed("保存时已移除 HTML"));
+        assert!(!f.exposed("查看保存规则") && !f.exposed("查看复制规则"));
+        assert!(!f.action(old, Action::Click));
+        assert_eq!(f.state().output_text(), Some("设备安装指南"));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().sent_count, 0);
+    }
+}
+
+#[test]
+#[ignore = "exports only synthetic stored history and missing-version states"]
+fn export_saved_histories() {
+    let dir = std::path::PathBuf::from(std::env::var_os("CLIPLOOM_SAVED_HISTORY_REVIEW").unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    for (tag, w, h) in PREVIEWS {
+        let mut f = saved_record(w, h);
+        f.key(InputKey::Space);
+        super::super::review::save(&mut f, &dir, &format!("{tag}-preview"));
+        delete_rule(&mut f);
+        open_detail(&mut f, w);
+        super::super::review::save(&mut f, &dir, &format!("{tag}-archive"));
+        f.click("预览记录");
+        super::super::review::save(&mut f, &dir, &format!("{tag}-deleted"));
+    }
+}

@@ -1392,15 +1392,15 @@ fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
                 let name = s
                     .rules()
                     .pinned(*pin)
-                    .map_or("已删除的规则", |spec| spec.name.as_str());
+                    .map_or("原规则已删除", |spec| spec.name.as_str());
                 format!("{name} v{}", pin.revision)
             })
             .collect::<Vec<_>>()
             .join(" → ");
-        let stage = if cards::retained_plain_text(s, row) {
-            "保存时已移除 HTML"
-        } else {
-            "复制时整理"
+        let stage = match cards::history_stage(s, row) {
+            cards::HistoryStage::Plain => "保存时已移除 HTML",
+            cards::HistoryStage::Copy => "复制时整理",
+            cards::HistoryStage::Missing => "历史副本",
         };
         ui.text(format!("{stage} · {names}"))
             .text_color(MUTED)
