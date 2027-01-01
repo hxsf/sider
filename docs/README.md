@@ -1,8 +1,8 @@
 # Cliploom 桌面剪贴板管理器
 
-**[B30 日用试用版](m1/README.md) · 0.5.0-alpha.20**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
+**[B33 日用试用版](m1/README.md) · 0.5.0-alpha.23**　Mac 按 **Option + V**，Windows ARM64 按 **Alt + V**。看卡片上的「选中」或「直贴」再用编号。默认仅复制。连续取用可打开[资料库](m1/archive.md)。
 
-**[B30 交付与验收](acceptance/b30/README.md)**　分组与收藏独立。资料库按需取回正文，规则可以逐步核对版本与试算结果。支持保留历史的全部停止和暂停时单次增强。[B27 复审](acceptance/b27/README.md)与 [B28 修补](acceptance/b28/README.md)保留原结论。M0、M1 尚未全部签收。
+**[B33 交付与实测](acceptance/b33/README.md)**　可按内容[自动归组或只留文字](m1/rules.md#保存前整理)，也可以[调整手动步骤](m1/actions.md#调整手动步骤)。[原生窗口与响应](acceptance/b32/README.md) · [架构逐项核对](acceptance/b32/architecture.md) · [M0 进度](m0/progress.md) · [M1 进度](m1/progress.md)。M0、M1 尚未全部签收。
 
 | 想做什么 | 从这里开始 |
 |---|---|
@@ -10,6 +10,7 @@
 | 恢复暂停的遮盖记录，核对何时保留历史 | [恢复遮盖与保留历史](m1/README.md#恢复遮盖与保留历史) |
 | 连续复制多条记录、暂停时只取一次文字、复用上次手动步骤 | [资料库与上次手动动作](m1/archive.md) |
 | 取回截图，或同时复制 HTML 和纯文本 | [静态图片与富文本](m1/media.md) |
+| 自动整理网页摘录，或在历史里只留文字 | [保存前整理](m1/rules.md#保存前整理) |
 | 清理网址、排版 JSON、整理名单或修改一份副本 | [动作与编辑](m1/actions.md) |
 | 制作 Markdown 链接或自建带变量的模板 | [套用和自建模板](m1/templates.md) |
 | 自动整理历史，联测并发布可复用流程 | [规则与流程](m1/rules.md) |
