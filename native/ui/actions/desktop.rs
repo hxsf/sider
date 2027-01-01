@@ -40,10 +40,10 @@ impl Panel {
         };
         let text = data.text.as_str();
         let source = source_label(s, &row);
-        let kind = Self::suggestion(text);
-        let category = match kind {
-            Some(Action::CleanLink) => "链接",
-            Some(Action::PrettyJson) => "JSON",
+        let category = match cards::classify(text).0 {
+            cards::Kind::Link => "链接",
+            cards::Kind::Json => "JSON",
+            cards::Kind::Markdown => "Markdown",
             _ if s.is_draft() => "临时副本",
             _ if row.protected => "脱敏内容",
             _ if row.has_html() => "富文本",

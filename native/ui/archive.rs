@@ -1164,15 +1164,12 @@ fn kind(row: &Entry) -> (&'static str, I) {
         };
     }
     let sample = row.excerpt().trim_start();
-    if sample.starts_with("https://") || sample.starts_with("http://") {
-        ("链接", I::Globe)
-    } else if sample.starts_with(['[', '{']) {
-        ("代码片段", I::Braces)
-    } else if sample.len() == 7
-        && sample.starts_with('#')
-        && sample.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
-    {
-        ("颜色", I::Palette)
+    let (kind, icon, label, _) = cards::classify(sample);
+    if matches!(
+        kind,
+        cards::Kind::Link | cards::Kind::Json | cards::Kind::Markdown | cards::Kind::Color(_)
+    ) {
+        (label, icon)
     } else if row.has_html() {
         ("富文本", I::FileText)
     } else {

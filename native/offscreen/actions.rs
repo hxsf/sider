@@ -851,3 +851,4 @@ mod facts;
 mod order;
 #[cfg(any(target_os = "macos", windows))]
 mod outputs;
+mod syntax;

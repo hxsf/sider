@@ -64,7 +64,13 @@ fn no_access(f: &Fixture) {
 #[test]
 fn html_badge_survives_content_classification_and_pure_text_never_implies_a_loss() {
     for (_, w, h) in DIMS {
-        for (kind, text) in [("链接", LINK), ("代码片段", JSON), ("颜色", COLOR)] {
+        for (kind, text) in [
+            ("链接", LINK),
+            ("代码片段", JSON),
+            ("代码片段", " \t[ [ \"x\" ] ]"),
+            ("Markdown", "[说明](https://example.com/guide)"),
+            ("颜色", COLOR),
+        ] {
             let mut f = detail(w, h, dual(text, format!("<p>{text}</p>")), kind);
             assert!(f.exposed(DEFAULT) && f.exposed("预览时检查格式"));
             f.click("预览记录");

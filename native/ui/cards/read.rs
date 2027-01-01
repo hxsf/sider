@@ -133,8 +133,8 @@ impl Panel {
             return;
         };
         let plain = data.text.as_str();
-        let step = Self::suggestion(plain);
-        let (kind, _, _, _) = classify(prefix(plain, 512));
+        let (kind, _, _, _) = classify(plain);
+        let step = kind.suggestion();
         let title = if s.rich_output() {
             "富文本副本"
         } else if s.is_draft() {
@@ -209,6 +209,8 @@ impl Panel {
                         } else if !format {
                             ui.text(if row.protected {
                                 "仅纯文本"
+                            } else if matches!(kind, Kind::Markdown) {
+                                "Markdown 源文本"
                             } else {
                                 "纯文本"
                             })

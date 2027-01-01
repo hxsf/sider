@@ -1623,7 +1623,7 @@ impl Panel {
             return;
         };
         let plain = &data.text;
-        let (kind, _, label, _) = classify(prefix(plain, 512));
+        let (kind, _, label, _) = classify(plain);
         let title = match (s.demo, kind) {
             _ if s.rich_output() => "富文本副本",
             _ if s.is_draft() => "临时副本",
@@ -1667,7 +1667,7 @@ impl Panel {
             } else if w > 540. && !s.demo {
                 hint(ui, "仅复制");
             }
-            if let Some(step) = Self::suggestion(plain)
+            if let Some(step) = kind.suggestion()
                 && ui
                     .button(step.title())
                     .small()
@@ -2050,13 +2050,25 @@ pub(super) fn prefix(text: &str, max: usize) -> &str {
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Picture,
     Link,
     Json,
+    Markdown,
     Color(Color),
     Command,
     Text,
+}
+
+impl Kind {
+    pub(super) fn suggestion(self) -> Option<cliploom::transform::Action> {
+        use cliploom::transform::Action;
+        match self {
+            Self::Link => Some(Action::CleanLink),
+            Self::Json => Some(Action::PrettyJson),
+            _ => None,
+        }
+    }
 }
 
 // A selection survives asynchronous loading. Only the full payload can
@@ -2131,13 +2143,63 @@ fn card_kind(row: &Entry) -> (Kind, I, &'static str, Color) {
     })
 }
 
-fn classify(text: &str) -> (Kind, I, &'static str, Color) {
-    if text.starts_with("https://") || text.starts_with("http://") {
+// A hint for rendering only. Peek at the first array member without parsing
+// the document, reading an uncached body or interpreting a Markdown target.
+fn array_hint(sample: &str) -> bool {
+    let first = sample.trim_start_matches(|c: char| c == '[' || c.is_whitespace());
+    if first.starts_with(['"', '{', ']']) {
+        return true;
+    }
+    let token = first
+        .split([',', ']'])
+        .next()
+        .unwrap_or_default()
+        .trim_end();
+    if matches!(token, "true" | "false" | "null") {
+        return true;
+    }
+    let number = token.strip_prefix('-').unwrap_or(token);
+    let tail = number.trim_start_matches(|c: char| c.is_ascii_digit());
+    tail.len() < number.len()
+        && (tail.is_empty()
+            || tail.starts_with(['.', 'e', 'E'])
+                && tail
+                    .bytes()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'e' | b'E' | b'+' | b'-' | b'.')))
+}
+
+pub(super) fn classify(text: &str) -> (Kind, I, &'static str, Color) {
+    use cliploom::model::EXCERPT_BYTES;
+    let sample = prefix(text, EXCERPT_BYTES);
+    let complete = sample.len() == text.len();
+    let start = sample.trim();
+    // A long URL may extend beyond the excerpt. Check its closing delimiter
+    // in a bounded tail, never by scanning the whole value for a link.
+    let markdown = || {
+        let at = text.ceil_char_boundary(text.len().saturating_sub(EXCERPT_BYTES));
+        let end = text[at..].trim_end();
+        end.ends_with(')') && (start.contains("](") || !complete && end.contains("]("))
+    };
+    if prefix(start, 8).eq_ignore_ascii_case("https://")
+        || prefix(start, 7).eq_ignore_ascii_case("http://")
+    {
         (Kind::Link, I::Globe, "链接", Color::hex(0x3569b0))
-    } else if text.starts_with('{') || text.starts_with('[') {
+    } else if start.starts_with('[') && markdown() {
+        (
+            Kind::Markdown,
+            I::FileText,
+            "Markdown",
+            Color::hex(0x976227),
+        )
+    } else if start.starts_with('{')
+        || start.starts_with('[')
+            && (!complete || start.ends_with(']') || !start.contains(']'))
+            && array_hint(start)
+    {
         (Kind::Json, I::Braces, "代码片段", Color::hex(0x376c9d))
     } else if let Some(code) = text.strip_prefix('#')
         && code.len() == 6
+        && code.as_bytes().iter().all(u8::is_ascii_hexdigit)
         && let Ok(n) = u32::from_str_radix(code, 16)
     {
         (
@@ -2612,7 +2674,7 @@ fn card(
                                             }
                                         });
                                 }
-                                Kind::Text => {
+                                Kind::Text | Kind::Markdown => {
                                     ui.column().fill().pt(4).gap(6).overflow_hidden().children(
                                         |ui| {
                                             if let Some((first, rest)) = text.split_once('\n')
@@ -2771,6 +2833,39 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn array_hints_are_bounded_and_never_treat_json_string_data_as_markup() {
+        for input in [
+            r#"["x"]"#,
+            " \n [\t\r [  ]  \n] ",
+            "[true, false]",
+            "[null]",
+            "[ -2.50e+32 ]",
+            r#"[{"name": "示例"}]"#,
+            r#"["[Draft](url)"]"#,
+            r#"["]("]"#,
+            "[1,]",
+        ] {
+            assert!(matches!(classify(input).0, Kind::Json), "{input}");
+        }
+        for input in [
+            "[标签]",
+            "[注意] 正文",
+            "[1] 说明",
+            "[1. 说明]",
+            "[2027-01-01]",
+            "[[链接]]",
+            "[x]",
+        ] {
+            assert!(matches!(classify(input).0, Kind::Text), "{input}");
+        }
+        let long = "🌱".repeat(4096);
+        let markdown = format!("[42](https://example.com/{long})    ");
+        assert!(matches!(classify(&markdown).0, Kind::Markdown));
+        let array = format!(r#"["[42](https://example.com/{long})"]"#);
+        assert!(matches!(classify(&array).0, Kind::Json));
+    }
+
     #[test]
     fn multibyte_displays_never_break_utf8() {
         let text = "🗒 事务性写入".repeat(5000);

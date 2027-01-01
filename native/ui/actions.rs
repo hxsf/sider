@@ -188,16 +188,7 @@ impl Panel {
     }
 
     pub(super) fn suggestion(text: &str) -> Option<Action> {
-        let start = prefix(text, 512).trim_start();
-        if prefix(start, 8).eq_ignore_ascii_case("https://")
-            || prefix(start, 7).eq_ignore_ascii_case("http://")
-        {
-            Some(Action::CleanLink)
-        } else if start.starts_with(['{', '[']) {
-            Some(Action::PrettyJson)
-        } else {
-            None
-        }
+        cards::classify(text).0.suggestion()
     }
 
     pub(super) fn action_entry(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) -> bool {
@@ -406,10 +397,16 @@ impl Panel {
                     }
                     line(ui);
                 }
-                if query.trim().is_empty() {
-                    tools(ui, p, append, short, edit)
-                } else {
+                if !query.trim().is_empty() {
                     menu::draw_filtered(ui, p, query, append, edit);
+                } else if narrow
+                    && p.steps.last() == Some(&Action::Template)
+                    && Self::suggestion(result).is_none()
+                {
+                    ui.collapsible("更多文字动作")
+                        .children(|ui| tools(ui, p, append, true, edit));
+                } else {
+                    tools(ui, p, append, short, edit)
                 }
             });
         };
@@ -484,7 +481,7 @@ impl Panel {
                                 ui.scroll()
                                     .fill()
                                     .px(3)
-                                    .gap(4)
+                                    .gap(if short { 3 } else { 4 })
                                     .children(|ui| controls(ui, &self.action_query, &mut edit));
                             },
                         );

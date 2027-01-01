@@ -262,7 +262,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             }
         };
         use Action::*;
-        let json = kind == Some(PrettyJson) && selected != Some(Template);
+        let json = kind == Some(PrettyJson);
         let link = kind == Some(CleanLink);
         if link && !p.automatic {
             item(
@@ -335,7 +335,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 }
             }
         };
-        if q.is_empty() && (link || json || p.automatic) {
+        if q.is_empty() && (link || json || p.automatic || selected == Some(Template)) {
             ui.collapsible("更多文字动作").children(extra);
         } else {
             extra(ui);
