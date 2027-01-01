@@ -96,6 +96,42 @@ fn signed_link_and_long_text_have_passive_bounded_previews() {
     assert_eq!(f.state().stats(), (2, 0, 0));
 }
 
+fn conflict_without_actions(w: f32, h: f32) -> Fixture {
+    let mut f = original(w, h, Payload::plain("上次保留的文本"), false);
+    f.publish(NEW);
+    f.click("复制纯文本");
+    f.wait(|s| s.screen == Screen::Conflict);
+    f
+}
+
+#[test]
+fn u04_u26_default_keeps_the_current_board_at_every_layout_size() {
+    for (w, h) in [
+        (360., 300.),
+        (540., 324.),
+        (768., 324.),
+        (850., 440.),
+        (920., 507.),
+    ] {
+        let mut f = conflict_without_actions(w, h);
+        let review = f.button("仅复制旧结果…");
+        f.button("保留当前内容");
+        f.button("返回历史并刷新");
+        f.click("仅复制旧结果…");
+        assert_eq!(f.state().screen, Screen::ConfirmReplace);
+        assert!(!f.action(review, Action::Click));
+        let replace = f.button("覆盖并仅复制");
+        assert_eq!(f.ctx.accessibility().focus, f.button("返回并保留当前内容"));
+        assert!(!f.exposed(NEW));
+        f.key(InputKey::Enter);
+        assert_eq!(f.state().screen, Screen::Cards);
+        assert!(!f.action(replace, Action::Click));
+        assert_eq!(f.state().stats(), (2, 0, 0));
+        assert_eq!(f.state().send_attempt_count, 0);
+        assert_eq!(f.board.0.lock().unwrap().data.text, NEW);
+    }
+}
+
 #[test]
 fn an_explicit_replace_writes_the_reviewed_result_only_once() {
     let mut f = changed(1026., 519.);
@@ -305,6 +341,12 @@ fn export_read_ui() {
         std::env::var_os("CLIPLOOM_READ_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    for (prefix, w, h) in [("narrow", 360., 300.), ("short", 768., 324.)] {
+        let mut f = conflict_without_actions(w, h);
+        save(&mut f, &dir, &format!("{prefix}-u04"));
+        f.click("仅复制旧结果…");
+        save(&mut f, &dir, &format!("{prefix}-u26"));
+    }
     for (prefix, w, h) in [("reference", 1026., 519.), ("compact", 850., 440.)] {
         let mut f = original(w, h, Payload::plain(SOURCE), true);
         save(&mut f, &dir, &format!("{prefix}-u23"));

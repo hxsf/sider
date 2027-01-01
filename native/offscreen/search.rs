@@ -108,6 +108,20 @@ fn refresh_then_select_then_focus_then_confirm_are_separate() {
         assert!(f.state().selected.entry().is_none());
         refresh(&mut f);
         select_second(&mut f);
+        f.frame();
+        let tree = f.ctx.accessibility();
+        let focused = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1;
+        assert_eq!(focused.label(), Some(COPY));
+        assert!(
+            focused.description().is_some_and(|d| d.contains("回车键")
+                && d.contains("纯文本")
+                && d.contains("不发送"))
+        );
         f.key(InputKey::Enter);
         f.wait(|s| !s.busy() && !s.visible);
         assert_eq!(f.state().stats(), (5, 1, 0));

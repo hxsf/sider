@@ -787,14 +787,10 @@ impl Panel {
         let ready = enabled && s.anchor_ready() && !s.target_available();
         let show_key = ready && self.search_state.copy_focus == selected;
         let copy = ui.key(("only-copy", stamp, ready), |ui| {
-            let plain = s
-                .selected_row()
-                .is_some_and(|row| row.protected || row.has_html() || !row.applied.is_empty());
-            let title = match (plain, show_key) {
-                (true, true) => "复制纯文本   Enter",
-                (true, false) => "复制纯文本",
-                (false, true) => "复制原文   Enter",
-                (false, false) => "复制原文",
+            let title = if show_key {
+                "复制纯文本   Enter"
+            } else {
+                "复制纯文本"
             };
             ui.row()
                 .w(width + 8.)
@@ -810,7 +806,11 @@ impl Panel {
                     ui.with_theme(style, |ui| {
                         ui.button(title)
                             .aria_label("复制纯文本")
-                            .aria_description("只复制到剪贴板，不发送粘贴按键")
+                            .aria_description(if show_key {
+                                "按回车键复制已选记录的纯文本，不发送粘贴按键"
+                            } else {
+                                "只复制已选记录的纯文本，不发送粘贴按键"
+                            })
                             .disabled(!ready)
                             .primary()
                             .w_fill()

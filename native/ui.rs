@@ -858,7 +858,7 @@ impl Panel {
                     Screen::Conflict | Screen::ConfirmReplace if read => {
                         self.read_conflict(ui, s, w, ime)
                     }
-                    Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s),
+                    Screen::Conflict | Screen::ConfirmReplace => self.conflict(ui, s, ime),
                     Screen::ConfirmOnce => self.ask_once_page(ui, s, w, ime),
                     Screen::Clear => self.clear_history(ui, s),
                 });

@@ -41,7 +41,7 @@ pub(super) struct Fill {
     upstream: Option<Arc<Payload>>,
     uses_input: bool,
     rule_field: bool,
-    rule_count: usize,
+    rule_steps: Option<usize>,
     choices: Vec<Arc<Definition>>,
     labels: Vec<(usize, String)>,
     choice: usize,
@@ -123,6 +123,8 @@ impl Fill {
             hint(ui, "直接核对本次结果");
         }
         let inline = narrow && self.fields.len() > 1;
+        let template = &self.choices[self.choice];
+        let link = template.id == 0 && template.revision == 1;
         for (i, (field, value)) in self.fields.iter().zip(&mut self.values).enumerate() {
             ui.key(i, |ui| {
                 let group = if inline {
@@ -178,9 +180,19 @@ impl Fill {
                     // A placeholder is not an input value. Typing and then
                     // deleting text deliberately produces Some("").
                     let mut empty = String::new();
+                    let using_default = field.default.is_some() && value.is_none();
                     let input = ui
                         .text_input(value.as_mut().unwrap_or(&mut empty))
                         .aria_label(&field.name)
+                        .aria_description(if link && field.name == "标题" {
+                            "链接标题，必填"
+                        } else if field.required {
+                            "必填"
+                        } else if using_default {
+                            "选填，使用默认值"
+                        } else {
+                            "选填"
+                        })
                         .placeholder(placeholder)
                         .max_length(FIELD_BYTES + 1)
                         .w_fill();
@@ -209,6 +221,9 @@ impl Fill {
             .gap(8)
             .children(|ui| {
                 ui.text("结果预览").text_color(TEAL).font_semibold();
+                if let Some(n) = self.rule_steps {
+                    hint(ui, format!("规则带入 {n} 步"));
+                }
                 ui.spacer();
                 if let Some(data) = text {
                     hint(ui, format!("{} 字节", data.text.len()));
@@ -300,7 +315,7 @@ impl Panel {
                 .and_then(|p| p.result.clone()),
             uses_input: false,
             rule_field: s.preview().is_some_and(|p| p.missing.is_some()),
-            rule_count: s.preview().map_or(0, |p| p.matched.len()),
+            rule_steps: s.preview().and_then(Preview::verified_rule_steps),
             choices,
             labels,
             choice: preferred.unwrap_or(0),
@@ -450,7 +465,7 @@ impl Fill {
                     .select(&mut self.choice, &self.labels)
                     .w_fill()
                     .aria_label("选择模板")
-                    .disabled(ime)
+                    .disabled(ime || self.rule_field)
                     .changed();
             });
         if switched {
@@ -515,8 +530,8 @@ impl Fill {
         let tall = ui.window_size().1 >= 512.;
         let label = if self.rule_field {
             "规则带入    /    补填必填项".to_string()
-        } else if self.rule_count > 0 {
-            format!("规则带入 {} 条    /    手动追加", self.rule_count)
+        } else if let Some(steps) = self.rule_steps {
+            format!("规则带入 {steps} 步    /    手动追加")
         } else {
             "来源为本次处理结果".to_string()
         };
@@ -803,9 +818,15 @@ impl Fill {
                     ui.spacer();
                 }
                 ui.key(("template-choice", ready), |ui| {
+                    let note = if self.rule_field {
+                        "补齐这一步并返回处理预览，不复制或粘贴"
+                    } else {
+                        "仅追加这一步，不复制或粘贴"
+                    };
                     let apply = ui
                         .button("继续处理")
-                        .tooltip("仅追加这一步，不复制或粘贴")
+                        .aria_description(note)
+                        .tooltip(note)
                         .outline()
                         .disabled(!enabled);
                     if (if large {
@@ -829,18 +850,15 @@ impl Fill {
                     } else {
                         "复制到剪贴板"
                     };
+                    let note = if empty {
+                        "仅在剪贴板仍为空时复制完整结果的纯文本，不发送粘贴按键"
+                    } else {
+                        "复制本次完整结果的纯文本，不发送粘贴按键"
+                    };
                     let copy = ui
-                        .button(if narrow && !empty {
-                            "复制"
-                        } else {
-                            copy_label
-                        })
-                        .aria_label(copy_label)
-                        .tooltip(if empty {
-                            "仅在剪贴板仍为空时复制"
-                        } else {
-                            "只复制当前预览结果"
-                        })
+                        .button(copy_label)
+                        .aria_description(note)
+                        .tooltip(note)
                         .disabled(!complete || !(empty || s.anchor_ready()));
                     let can_paste = s.target_available() && !empty;
                     let copy = if can_paste {

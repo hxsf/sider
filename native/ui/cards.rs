@@ -1437,36 +1437,26 @@ impl Panel {
                         .is_some_and(|row| !row.protected && !row.applied.is_empty());
                 let document =
                     !overlay && self.in_actions(s) && w >= 880. && ui.window_size().1 >= 400.;
+                // The HTML and image paths have separate explicit actions.
+                // Use the same verb for the visible and spoken confirmation.
+                let label = if history_copy {
+                    "复制历史副本"
+                } else if processed {
+                    "复制结果"
+                } else {
+                    "复制纯文本"
+                };
+                let note = if s.in_archive() {
+                    "只复制已选记录的纯文本，资料库保持打开"
+                } else if s.can_hide() {
+                    "复制当前结果的纯文本并收起面板，不发送粘贴按键"
+                } else {
+                    "只复制当前结果的纯文本，不发送粘贴按键"
+                };
                 let copy = ui
-                    .button(if archive {
-                        "仅复制"
-                    } else if history_copy {
-                        "复制历史副本"
-                    } else if original && s.is_draft() && !processed {
-                        "复制副本"
-                    } else if (original || desktop) && !processed && !plain_only {
-                        "复制原文"
-                    } else if processed && w >= 410. {
-                        "复制结果"
-                    } else if w < 630. || (paste && w < 850.) {
-                        "复制"
-                    } else {
-                        "复制纯文本"
-                    })
-                    .aria_label(if history_copy {
-                        "复制历史副本"
-                    } else if processed {
-                        "复制结果"
-                    } else {
-                        "复制纯文本"
-                    })
-                    .tooltip(if s.in_archive() {
-                        "只复制到剪贴板，资料库保持打开"
-                    } else if s.can_hide() {
-                        "复制纯文本并收起面板，不发送粘贴按键"
-                    } else {
-                        "复制纯文本，不发送粘贴按键"
-                    })
+                    .button(label)
+                    .aria_description(note)
+                    .tooltip(note)
                     .disabled(!enabled || !s.anchor_ready());
                 let copy = if original {
                     copy.w(if w >= 950. { 147 } else { 120 })
@@ -1476,6 +1466,8 @@ impl Panel {
                     copy.w(if paste { 117 } else { 178 })
                 } else if archive {
                     copy.w(123)
+                } else if w < 630. || (paste && w < 850.) {
+                    copy.small()
                 } else {
                     copy.icon(I::Copy)
                 };
@@ -1911,16 +1903,19 @@ impl Panel {
             });
     }
 
-    pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+    pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State, ime: bool) {
         s.poll_replace_confirmation();
         let armed = s.screen == Screen::ConfirmReplace;
         let (width, height) = ui.window_size();
         let compact = width < 540. || height < 352.;
+        let can = s.can_replace() && s.output_text().is_some();
         self.title(
             ui,
             s,
-            if armed {
-                "确认替换剪贴板"
+            if armed && !can {
+                "确认已失效"
+            } else if armed {
+                "要替换当前剪贴板吗？"
             } else {
                 "剪贴板已更新"
             },
@@ -1928,7 +1923,6 @@ impl Panel {
         if !matches!(s.screen, Screen::Conflict | Screen::ConfirmReplace) {
             return;
         }
-        let can = !s.picture_selected() && !s.rich_output() && s.can_replace();
         if can {
             ui.request_repaint_after(Duration::from_secs(1))
         }
@@ -1940,23 +1934,35 @@ impl Panel {
             .border(1, STROKE)
             .rounded(14)
             .children(|ui| {
-                glyph(ui, I::Alert, 24., WARN);
-                ui.text(if armed {
-                    "用所选纯文本替换刚才复制的内容？"
-                } else {
-                    "已保留新内容，本次没有写入"
-                })
-                .font_bold()
-                .text_size(20);
-                ui.text(if armed {
-                    "只替换剪贴板，不会发送粘贴按键。若内容再次变化，会停止操作。"
+                ui.row().items_center().gap(8).w_fill().children(|ui| {
+                    glyph(ui, I::Alert, 23., WARN);
+                    ui.text(if armed && can {
+                        "当前内容将被替换"
+                    } else {
+                        "已保留当前内容，本次没有写入"
+                    })
+                    .font_bold()
+                    .text_size(if compact { 16 } else { 20 });
+                });
+                ui.text(if armed && can {
+                    "只复制旧结果的纯文本，不会发送粘贴按键。剪贴板再次变化时，本次确认失效。"
+                } else if armed {
+                    "此次确认已失效。请返回历史刷新后重新选择。"
                 } else if !can {
-                    "可刷新后重新选择记录，或保留新内容并收起面板。"
+                    "未发送粘贴指令。可保留当前内容，或返回历史刷新后重新选择。"
                 } else {
-                    "刷新后可重新选择记录。只有能锁定并复核剪贴板时，才允许另行确认覆盖。"
+                    "未发送粘贴指令。如需使用旧结果，请先确认覆盖当前剪贴板。"
                 })
                 .w_fill()
                 .text_color(MUTED);
+                hint(
+                    ui,
+                    if armed {
+                        "准备复制的旧结果"
+                    } else {
+                        "上一次的处理结果"
+                    },
+                );
                 if let Some(row) = s.selected_row().filter(|row| row.picture_meta().is_some()) {
                     ui.text(entry_summary(row))
                         .w_fill()
@@ -1969,43 +1975,10 @@ impl Panel {
                         .font_medium();
                 }
             });
-        ui.row()
-            .w_fill()
-            .h(40)
-            .gap(if compact { 6 } else { 12 })
-            .items_center()
-            .children(|ui| {
-                if armed && !can {
-                    ui.text("确认已失效，请刷新").text_color(WARN);
-                }
-                if can {
-                    let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
-                    ui.key(stamp, |ui| {
-                        if armed {
-                            let replace = ui.button("确认替换并复制").danger().disabled(s.busy());
-                            if (if compact { replace.small() } else { replace }).clicked()
-                                && s.check_replace_confirmation()
-                            {
-                                Self::submit(s, Intent::Replace)
-                            }
-                        } else if ui.button("仍要替换…").outline().clicked() {
-                            s.arm_replace()
-                        }
-                    });
-                }
-                ui.spacer();
-                if ui.button("刷新重选").outline().disabled(s.busy()).clicked() {
-                    s.refresh()
-                }
-                if ui
-                    .button("保留新内容")
-                    .primary()
-                    .disabled(s.busy())
-                    .clicked()
-                {
-                    self.hide(s)
-                }
-            });
+        let stamp = s.selected.ready().map(|k| (k.session, k.revision, k.entry));
+        ui.key(("compact-conflict", stamp, armed, can), |ui| {
+            self.conflict_controls(ui, s, ime, armed, can, true)
+        });
     }
 }
 

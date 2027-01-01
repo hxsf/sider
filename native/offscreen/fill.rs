@@ -295,6 +295,49 @@ fn with_target(width: f32, height: f32, automatic: bool) -> Fixture {
 }
 
 #[test]
+fn u03_u29_spoken_commands_follow_the_visible_form_without_copying_on_tab() {
+    for (w, h, automatic) in [
+        (1044., 556., false),
+        (1044., 556., true),
+        (768., 324., true),
+        (360., 300., true),
+    ] {
+        let mut f = with_target(w, h, automatic);
+        let title = f.control(Role::TextInput, "标题");
+        let tree = f.ctx.accessibility();
+        assert_eq!(tree.focus, title);
+        let field = &tree.nodes.iter().find(|(id, _)| *id == title).unwrap().1;
+        assert_eq!(field.description(), Some("链接标题，必填"));
+        assert_eq!(f.exposed("规则带入 1 步"), automatic);
+        for name in ["取消", "继续处理", "复制到剪贴板", "粘贴至 Obsidian"] {
+            f.key(InputKey::Tab);
+            let tree = f.ctx.accessibility();
+            let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            assert_eq!(focused.1.label(), Some(name), "tab focus on {w} x {h}");
+            if name == "继续处理" {
+                assert!(
+                    focused
+                        .1
+                        .description()
+                        .is_some_and(|d| d.contains("不复制或粘贴"))
+                );
+            }
+            if name == "复制到剪贴板" {
+                assert!(
+                    focused
+                        .1
+                        .description()
+                        .is_some_and(|d| d.contains("纯文本"))
+                );
+            }
+            assert!(f.state().trying_template() && !f.state().busy());
+            assert_eq!(f.state().stats(), (1, 0, 0));
+            assert_eq!(f.state().send_attempt_count, 0);
+        }
+    }
+}
+
+#[test]
 fn only_explicit_copy_outputs_the_reviewed_template_even_when_a_target_is_available() {
     for (w, h) in [(1044., 556.), (768., 324.), (360., 300.)] {
         let mut f = with_target(w, h, false);

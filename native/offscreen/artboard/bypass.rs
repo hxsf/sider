@@ -135,6 +135,34 @@ fn t25_bypass_counts_executed_leaves_and_names_the_permitted_source() {
 }
 
 #[test]
+fn u29_counts_only_verified_automatic_workflow_leaves_before_template_entry() {
+    let mut f = prior(false);
+    assert_eq!(f.state().preview().unwrap().verified_rule_steps(), None);
+    f.click("恢复处理");
+    f.wait(|s| s.preview().is_some_and(|p| p.ready()));
+    assert_eq!(f.state().preview().unwrap().verified_rule_steps(), Some(2));
+    f.click("动作");
+    let s = f.shell.session.as_mut().unwrap();
+    s.apply_step(Transform::Lower);
+    assert!(s.preview().unwrap().pending);
+    assert_eq!(s.preview().unwrap().verified_rule_steps(), None);
+    f.wait(|s| s.preview().is_some_and(|p| p.ready()));
+    let p = f.state().preview().unwrap();
+    assert_eq!(p.matched.len(), 1);
+    assert_eq!(p.steps, [Transform::Lower]);
+    assert_eq!(p.verified_rule_steps(), Some(2));
+    let input = f.state().output_text().unwrap().to_owned();
+    f.click("套用模板");
+    assert!(f.exposed("规则带入 2 步") && !f.exposed("规则带入 1 条"));
+    assert!(f.exposed("继续处理") && f.exposed(&input));
+    f.key(InputKey::Escape);
+    f.wait(|s| !s.trying_template() && s.preview().is_some_and(|p| p.ready()));
+    assert_eq!(f.state().output_text(), Some(input.as_str()));
+    assert_eq!(f.state().stats(), (1, 0, 0));
+    assert_eq!(f.state().send_attempt_count, 0);
+}
+
+#[test]
 fn t25_pending_or_failed_steps_do_not_claim_a_verified_count() {
     let mut f = review(1312., 519., 1.);
     f.click("动作");

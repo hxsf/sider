@@ -318,11 +318,11 @@ fn text_pipeline_conflict_reconfirms_the_result_instead_of_the_source() {
     f.wait(|s| s.screen == Screen::Conflict);
     assert_eq!(f.board.0.lock().unwrap().data.text, "new external text");
     assert!(f.exposed("ONE\nTWO"));
-    f.click("仍要替换…");
+    f.click("仅复制旧结果…");
     assert_eq!(f.state().screen, Screen::ConfirmReplace);
     assert!(f.exposed("ONE\nTWO"));
     f.board.0.lock().unwrap().expected_mode = WriteMode::ReplaceOld;
-    f.click("确认替换并复制");
+    f.click("覆盖并仅复制");
     f.wait(|s| !s.busy());
     assert_eq!(f.board.0.lock().unwrap().data.text, "ONE\nTWO");
     assert!(f.state().visible);

@@ -63,6 +63,9 @@ pub struct Preview {
     /// Only a complete result can provide a count. No old text, matched
     /// definition or form value is copied into a bypass for its label.
     pub(crate) verified_steps: Option<usize>,
+    // Keep the rule prefix separate. A user can append steps before opening
+    // a template, and some manual or workflow steps may have been skipped.
+    verified_rule_steps: Option<usize>,
     pub result: Option<Arc<Payload>>,
     pub params: Vec<Param>,
     pub notice: Option<String>,
@@ -81,6 +84,12 @@ pub struct Preview {
     pub transient: bool,
 }
 impl Preview {
+    /// Executed, successful rule steps only. Never infer them from the
+    /// number of matching rules, workflow pins or requested manual steps.
+    pub fn verified_rule_steps(&self) -> Option<usize> {
+        self.verified_rule_steps
+            .filter(|_| self.ready() && self.automatic && !self.bypass && !self.frozen)
+    }
     pub fn bypassed_steps(&self) -> Option<usize> {
         self.verified_steps
             .filter(|_| self.bypass && self.ready() && !self.frozen)
@@ -146,6 +155,7 @@ impl Work {
             steps: self.plan.iter().map(|s| s.action).collect(),
             bypass: self.bypass,
             verified_steps: None,
+            verified_rule_steps: None,
             result: (!pending).then(|| self.input.clone()),
             params: Vec::new(),
             notice: None,
@@ -170,6 +180,9 @@ impl Work {
             preview.transient = evaluated.transient;
             if let Some(output) = evaluated.output {
                 completed = evaluated.paste_steps;
+                if !preview.matched.is_empty() {
+                    preview.verified_rule_steps = Some(completed);
+                }
                 if !self.plan.is_empty() && !preview.matched.is_empty() {
                     preview.automatic_result = Some(output.clone());
                 }

@@ -304,7 +304,7 @@ fn a_new_copy_cannot_be_replaced_from_an_older_image_or_formatted_text_preview()
         f.press(old);
         f.release();
         f.wait(|s| !s.busy());
-        assert!(!f.state().can_replace() && !f.exposed("仍要替换…"));
+        assert!(!f.state().can_replace() && !f.exposed("仅复制旧结果…"));
         assert_eq!(f.state().stats(), (2, 0, 0));
         assert!(f.board.0.lock().unwrap().data == Payload::plain("newer"));
         assert_eq!(f.state().sent_count, 0);
@@ -364,7 +364,7 @@ fn empty_clipboard_requires_its_dedicated_button_and_a_fresh_selection() {
             if changed {
                 assert!(f.board.0.lock().unwrap().data == Payload::plain("outside"));
                 assert_eq!(f.state().verified_writes(), 0);
-                assert!(!f.exposed("仍要替换…"));
+                assert!(!f.exposed("仅复制旧结果…"));
             } else {
                 assert!(f.board.0.lock().unwrap().data == data);
                 assert_eq!(f.state().verified_writes(), 1);

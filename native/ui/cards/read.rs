@@ -446,7 +446,7 @@ impl Panel {
         });
     }
 
-    fn conflict_controls(
+    pub(super) fn conflict_controls(
         &mut self,
         ui: &mut Ui<'_>,
         s: &mut State,
@@ -455,11 +455,19 @@ impl Panel {
         can: bool,
         short: bool,
     ) {
+        let (w, h) = ui.window_size();
+        let compact = w < 850. || h < 440. || s.picture_selected();
         ui.with_theme(footer_theme(ui), |ui| {
             ui.row()
                 .w_fill()
-                .h(if short { 76 } else { 96 })
-                .gap(14)
+                .h(if compact {
+                    40
+                } else if short {
+                    76
+                } else {
+                    96
+                })
+                .gap(if compact { 5 } else { 14 })
                 .items_center()
                 .children(|ui| {
                     // Show the default even after a pointer opened the
@@ -477,9 +485,13 @@ impl Panel {
                                     "保留当前内容"
                                 })
                                 .outline()
-                                .w(if armed { 212 } else { 152 })
-                                .disabled(s.busy())
-                                .response();
+                                .disabled(s.busy());
+                            let keep = (if compact {
+                                keep.small()
+                            } else {
+                                keep.w(if armed { 212 } else { 152 })
+                            })
+                            .response();
                             if armed && std::mem::take(&mut self.focus_keep) {
                                 ui.focus(&keep);
                             }
@@ -499,34 +511,46 @@ impl Panel {
                         theme.secondary = WARM;
                         theme.secondary_foreground = WARN;
                         ui.with_theme(theme, |ui| {
-                            if ui
+                            let replace = ui
                                 .button("覆盖并仅复制")
-                                .w(210)
-                                .disabled(ime || s.busy())
-                                .clicked()
+                                .aria_description("用旧结果的纯文本替换当前剪贴板，不发送粘贴按键")
+                                .disabled(ime || s.busy());
+                            if (if compact {
+                                replace.small()
+                            } else {
+                                replace.w(210)
+                            })
+                            .clicked()
                                 && s.check_replace_confirmation()
                             {
                                 Self::submit(s, Intent::Replace);
                             }
                         });
                     } else {
-                        if can
-                            && ui
+                        if can {
+                            let review = ui
                                 .button("仅复制旧结果…")
-                                .w(192)
                                 .outline()
-                                .disabled(ime || s.busy())
-                                .clicked()
-                        {
-                            s.arm_replace();
-                            return;
-                        }
-                        if ui
-                            .button("返回历史并刷新")
-                            .primary()
-                            .w(204)
-                            .disabled(s.busy())
+                                .aria_description("下一步确认是否覆盖当前剪贴板，此处不会写入")
+                                .disabled(ime || s.busy());
+                            if (if compact {
+                                review.small()
+                            } else {
+                                review.w(192)
+                            })
                             .clicked()
+                            {
+                                s.arm_replace();
+                                return;
+                            }
+                        }
+                        let refresh = ui.button("返回历史并刷新").primary().disabled(s.busy());
+                        if (if compact {
+                            refresh.small()
+                        } else {
+                            refresh.w(204)
+                        })
+                        .clicked()
                         {
                             s.refresh();
                         }
