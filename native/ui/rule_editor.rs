@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 pub(super) mod apps;
 mod desktop;
 pub(super) mod inspect;
-mod sample;
+pub(super) mod sample;
 
 const SOURCE_CHOICE: &str = "来源待选择。请填写来源应用，或移除此条件以不限来源。";
 const PASTE_TARGET: &str = "目标条件仅适用于粘贴。请移除此条件，或切回粘贴规则。";
@@ -65,6 +65,9 @@ pub(super) struct Editor {
     spec: Spec,
     step_serial: u64,
     inspecting: bool,
+    // An example uses the current draft without saving it, changing its
+    // actual hook or granting any simulation proof.
+    example: Option<Hook>,
     undo: VecDeque<Spec>,
     typing: Option<usize>,
     tag: u64,
@@ -79,6 +82,7 @@ impl Editor {
             spec,
             step_serial: 0,
             inspecting: false,
+            example: None,
             undo: VecDeque::new(),
             typing: None,
             tag: 0,
@@ -137,6 +141,10 @@ impl Editor {
         self.number_edits(s);
         if self.inspecting {
             self.inspect(ui, s, ime);
+            return EditEvent::Stay;
+        }
+        if let Some(hook) = self.example {
+            self.example_page(ui, s, hook, w, ime);
             return EditEvent::Stay;
         }
         let before = self.spec.clone();
@@ -231,7 +239,7 @@ impl Editor {
         if ui.take_isolated_paste() {
             self.error = Some("请直接输入，此处不读取系统剪贴板");
         }
-        if self.inspecting {
+        if self.inspecting || self.example.is_some() {
             return EditEvent::Stay;
         }
         if wide {
@@ -603,6 +611,9 @@ impl Editor {
                             edit = Some(Edit::Remove(i));
                         }
                     });
+                if let Some(change) = upgrade_choice(ui, s, step, i, ime) {
+                    edit = Some(change);
+                }
             });
         }
         if count == 0 {
@@ -623,6 +634,7 @@ impl Editor {
         changed: bool,
     ) -> EditEvent {
         let mut save = false;
+        let mut simulate = false;
         let mut cancel = false;
         let choice = match self.spec.hook {
             Hook::Flow => self.conversion_note(),
@@ -640,17 +652,14 @@ impl Editor {
             Hook::Flow => "流程只保留动作，调用时固定版本。保存草稿后需联测发布。",
             Hook::Block => "只检查条件，命中时禁止保存。保存草稿后需联测发布。",
         });
+        let warn = self.error.is_some() || choice.is_some();
         let status = |ui: &mut Ui<'_>| {
             ui.text(text)
                 .w_fill()
                 .text_size(13)
                 .line_height(17)
                 .line_clamp(2)
-                .text_color(if self.error.is_some() || choice.is_some() {
-                    WARN
-                } else {
-                    MUTED
-                });
+                .text_color(if warn { WARN } else { MUTED });
         };
         if w < 550. {
             status(ui);
@@ -661,6 +670,7 @@ impl Editor {
             .items_center()
             .gap(8)
             .children(|ui| {
+                self.example_button(ui, w < 850., ime || changed);
                 if w < 550. {
                     ui.spacer();
                 } else {
@@ -670,15 +680,32 @@ impl Editor {
                 save = ui
                     .button("保存草稿")
                     .small()
-                    .primary()
+                    .outline()
                     .disabled(ime || s.busy() || s.is_saving())
                     .clicked();
+                let pending = self.spec.hook != Hook::Flow
+                    && self.spec.conditions.tests.iter().any(pending_source);
+                simulate = ui
+                    .button("模拟运行")
+                    .small()
+                    .primary()
+                    .tooltip(if pending {
+                        SOURCE_CHOICE
+                    } else {
+                        "先保存草稿，再用独立样本联测。不会直接启用。"
+                    })
+                    .disabled(ime || changed || pending || s.busy() || s.is_saving())
+                    .clicked();
             });
+        if self.example.is_some() {
+            return EditEvent::Stay;
+        }
         if cancel {
             return EditEvent::Cancel;
         }
-        if save && !changed {
+        if (save || simulate) && !changed {
             match self.draft() {
+                Ok(spec) if simulate => return EditEvent::Simulate(self.id, spec),
                 Ok(spec) => return EditEvent::Save(self.id, spec),
                 Err(error) => {
                     self.error = Some(error);
@@ -717,6 +744,7 @@ enum Edit {
     Copy(usize),
     Remove(usize),
     Swap(usize, usize),
+    Upgrade(usize, Op),
 }
 
 impl Edit {
@@ -737,6 +765,10 @@ impl Edit {
             Self::Swap(i, j) => {
                 steps.swap(i, j);
                 j
+            }
+            Self::Upgrade(i, op) => {
+                steps[i].op = op;
+                i
             }
         }
     }
@@ -772,17 +804,78 @@ fn note(ui: &mut Ui<'_>, message: &str) {
 
 /// An upgrade is an explicit selection in a draft. Flow rollback can put
 /// the current version *behind* the pinned one. Built-ins are distinct.
+fn reference(s: &State, op: Op) -> Option<(Pin, u64)> {
+    match op {
+        Op::Template(pin) if pin.id != 0 => Some((pin, s.templates().latest(pin.id)?.revision)),
+        Op::Workflow(pin) => Some((pin, s.rules().record(pin.id)?.active?)),
+        _ => None,
+    }
+}
+
 pub(super) fn pin_hint(s: &State, op: Op) -> String {
-    let (pin, current) = match op {
-        Op::Template(pin) if pin.id != 0 => (pin, s.templates().latest(pin.id).map(|d| d.revision)),
-        Op::Workflow(pin) => (pin, s.rules().record(pin.id).and_then(|r| r.active)),
-        _ => return String::new(),
-    };
-    match current {
-        Some(v) if v > pin.revision => format!(" · 可升级至 v{v}"),
-        Some(v) if v < pin.revision => format!(" · 当前 v{v}"),
+    match reference(s, op) {
+        Some((pin, v)) if v > pin.revision => format!(" · 可升级至 v{v}"),
+        Some((pin, v)) if v < pin.revision => format!(" · 当前 v{v}"),
         _ => String::new(),
     }
+}
+
+fn upgrade_choice(ui: &mut Ui<'_>, s: &State, step: &Step, i: usize, ime: bool) -> Option<Edit> {
+    let (pin, revision) = reference(s, step.op)?;
+    if revision <= pin.revision {
+        return None;
+    }
+    let current = Pin {
+        id: pin.id,
+        revision,
+    };
+    let (op, name) = match step.op {
+        Op::Template(_) => (
+            Op::Template(current),
+            s.templates().get(pin.id, revision)?.name.clone(),
+        ),
+        Op::Workflow(_) => (
+            Op::Workflow(current),
+            s.rules().pinned(current)?.name.clone(),
+        ),
+        _ => return None,
+    };
+    let (w, h) = ui.window_size();
+    let inline = management::shows_rail(w, h);
+    let label = format!("v{} 已固定 · 当前 v{revision} · {name}", pin.revision);
+    ui.key(("upgrade", step.id, step.op, op), |ui| {
+        let switch = |ui: &mut Ui<'_>| {
+            ui.button(format!("改用 v{revision}"))
+                .aria_label(format!("动作 {} · 改用 v{revision}", i + 1))
+                .tooltip(if inline {
+                    format!("{label}。只修改当前草稿，重新联测后才能发布。")
+                } else {
+                    "只改草稿，需重新联测".to_owned()
+                })
+                .small()
+                .outline()
+                .disabled(ime || s.busy() || s.updating_rules() || s.updating_templates())
+                .clicked()
+                .then_some(Edit::Upgrade(i, op))
+        };
+        if inline {
+            return switch(ui);
+        }
+        ui.row()
+            .w_fill()
+            .h(34)
+            .gap(7)
+            .items_center()
+            .children(|ui| {
+                ui.text(&label)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&label)
+                    .text_size(13)
+                    .text_color(MUTED);
+                switch(ui)
+            })
+    })
 }
 
 fn operations(s: &State, id: Option<u64>, steps: &[Step]) -> Vec<(Op, String)> {
@@ -849,7 +942,8 @@ fn operations(s: &State, id: Option<u64>, steps: &[Step]) -> Vec<(Op, String)> {
             || format!("{kind} #{} · v{} 不可用", pin.id, pin.revision),
             |name| {
                 format!(
-                    "{kind} · v{} 已固定{} · {name}",
+                    "{kind} #{} · v{} 已固定{} · {name}",
+                    pin.id,
                     pin.revision,
                     pin_hint(s, step.op)
                 )

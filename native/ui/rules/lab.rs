@@ -11,6 +11,7 @@ mod desktop;
 mod merge;
 
 pub(super) const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";
+const RICH: (&str, &str) = ("阅读指南", "<p>阅读<strong>指南</strong></p>");
 
 pub(super) struct Lab {
     change: Change,
@@ -84,6 +85,30 @@ impl Lab {
             139
         } else {
             136
+        }
+    }
+
+    pub(super) fn seed_sample(&mut self, s: &State) {
+        let spec = match self.change {
+            Change::Publish(id) => s.rules().record(id).and_then(|r| r.draft.as_ref()),
+            Change::Enable(id, true) => s.rules().record(id).and_then(Record::published),
+            Change::Activate(pin) => s.rules().pinned(pin),
+            _ => None,
+        };
+        let Some(spec) = spec else {
+            return;
+        };
+        if matches!(spec.hook, Hook::Copy | Hook::Flow)
+            && spec
+                .steps
+                .iter()
+                .filter(|step| step.enabled)
+                .any(|step| rule_editor::inspect::requires_html(s, step.op))
+        {
+            self.sample.text = RICH.0.into();
+            self.sample.html = Some(RICH.1.into());
+        } else if let Some(input) = rule_editor::sample::trial_input(s, spec) {
+            self.sample.text = input.to_owned();
         }
     }
     pub(super) fn filling(&self) -> bool {
@@ -546,9 +571,15 @@ impl Lab {
                     ui.request_repaint();
                     return;
                 }
-                if desktop
-                    && let Change::Publish(id) = self.change
-                    && ui.button("返回编辑").outline().disabled(busy).clicked()
+                if let Change::Publish(id) = self.change
+                    && {
+                        let button = ui
+                            .button(if narrow { "编辑" } else { "返回编辑" })
+                            .aria_label("返回编辑")
+                            .outline()
+                            .disabled(busy || changed);
+                        (if desktop { button } else { button.small() }).clicked()
+                    }
                     && let Some(spec) = s.rules().record(id).and_then(|r| r.draft.as_ref())
                 {
                     back_to_edit = Some(Page::editor(Some(id), spec.clone()));
@@ -611,11 +642,7 @@ impl Lab {
                 ("网址", LINK, None),
                 ("名单", "  One \n\n Two \n One", None),
                 ("JSON", r#"{"name":"Cliploom","count":2}"#, None),
-                (
-                    "富文本",
-                    "阅读指南",
-                    Some("<p>阅读<strong>指南</strong></p>"),
-                ),
+                ("富文本", RICH.0, Some(RICH.1)),
             ] {
                 if ui
                     .button(label)

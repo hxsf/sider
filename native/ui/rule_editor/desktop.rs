@@ -36,8 +36,33 @@ impl Editor {
                         self.typing = Some(0);
                     }
                 });
-                if flow {
-                    chip(ui, "纯文本输入", TEAL, PALE);
+                if flow
+                    && let Some(record) = existing
+                    && let Some(v) = record.active
+                {
+                    chip(
+                        ui,
+                        &format!("当前 v{v} · 拟发布 v{}", record.versions.len() + 1),
+                        TEAL,
+                        PALE,
+                    );
+                } else if flow {
+                    let html = self
+                        .spec
+                        .steps
+                        .iter()
+                        .find(|step| step.enabled)
+                        .is_some_and(|step| inspect::requires_html(s, step.op));
+                    chip(
+                        ui,
+                        if html {
+                            "需要 HTML"
+                        } else {
+                            "纯文本输入"
+                        },
+                        TEAL,
+                        PALE,
+                    );
                 } else if let Some(r) = existing
                     && let Some(v) = r.active
                 {
@@ -368,6 +393,9 @@ impl Editor {
                                     .truncate();
                             }
                         });
+                        if let Some(change) = upgrade_choice(ui, s, step, i, ime) {
+                            requested = Some(change);
+                        }
                         if copy {
                             let routes = [
                                 (Route::History, "仅历史"),
@@ -456,6 +484,7 @@ impl Editor {
             .gap(12)
             .items_center()
             .children(|ui| {
+                self.example_button(ui, false, disabled);
                 if matches!(self.spec.hook, Hook::Copy | Hook::Paste) {
                     ui.text("命中后停止其他普通规则")
                         .font_medium()

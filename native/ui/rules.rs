@@ -183,9 +183,12 @@ impl Panel {
                 self.back_rules(ui, s);
                 return;
             }
-            Event::Open(next) => {
+            Event::Open(mut next) => {
                 s.discard_simulation();
                 m.notice = None;
+                if let Page::Simulate(lab) = &mut next {
+                    lab.seed_sample(s);
+                }
                 if let Page::Published(pin, _) = &next
                     && let Some(spec) = s.rules().pinned(*pin)
                 {
@@ -385,7 +388,9 @@ impl Manager {
                 && let Some(record) = expected.record(id)
                 && let Some(spec) = record.draft.as_ref()
             {
-                self.page = Page::Simulate(Box::new(Lab::new(record, spec, Change::Publish(id))));
+                let mut lab = Lab::new(record, spec, Change::Publish(id));
+                lab.seed_sample(s);
+                self.page = Page::Simulate(Box::new(lab));
                 self.notice = None;
             }
         } else {

@@ -1,4 +1,5 @@
 //! F29/F32. Exercise the real editor using an isolated synthetic board.
+mod flow;
 use super::*;
 use cliploom::{
     rules::{

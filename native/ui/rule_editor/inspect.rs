@@ -4,6 +4,43 @@ use super::*;
 use cliploom::rules::{Call, plan};
 use std::fmt::Write;
 
+// Published flows have already passed the planner's own type checks. Only
+// their first active input can conflict with an earlier step in the caller.
+pub(in crate::ui) fn requires_html(s: &State, op: Op) -> bool {
+    match op {
+        Op::Transform(Action::Markdown) => true,
+        Op::Workflow(pin) => s
+            .rules()
+            .pinned(pin)
+            .and_then(|flow| plan::resolve(flow, s.rules(), s.templates()).ok())
+            .is_some_and(|steps| {
+                steps
+                    .first()
+                    .is_some_and(|p| p.step.op == Op::Transform(Action::Markdown))
+            }),
+        _ => false,
+    }
+}
+
+// Explain a rejected plan using the original UI positions. Two steps on
+// independent copy lanes are never adjacent, even when drawn side by side.
+fn html_conflict(s: &State, spec: &Spec) -> Option<(usize, usize)> {
+    for (i, step) in spec.steps.iter().enumerate() {
+        if step.enabled
+            && requires_html(s, step.op)
+            && let Some(prior) = spec.steps[..i].iter().rposition(|p| {
+                p.enabled
+                    && p.lanes(spec.hook)
+                        .iter()
+                        .any(|lane| step.lanes(spec.hook).contains(lane))
+            })
+        {
+            return Some((prior, i));
+        }
+    }
+    None
+}
+
 pub(in crate::ui) fn path(root: Option<Pin>, calls: &[Call], leaf: &Step) -> String {
     let mut out = String::new();
     if let Some(root) = root {
@@ -44,15 +81,18 @@ impl Editor {
         }
     }
     pub(in crate::ui) fn close_inspection(&mut self, ui: &mut Ui<'_>) -> bool {
-        if !self.inspecting {
+        if self.inspecting {
+            self.inspecting = false;
+        } else if self.example.take().is_none() {
             return false;
         }
-        self.inspecting = false;
         self.reset_fields(ui, None);
         true
     }
     pub(super) fn inspect(&mut self, ui: &mut Ui<'_>, s: &State, ime: bool) {
-        let mut spec = self.definition();
+        let mut spec = self
+            .example
+            .map_or_else(|| self.definition(), |hook| self.example_spec(hook));
         // An incomplete draft's conditions cannot determine whether an
         // action exists. Only the ordered operations are checked here.
         spec.conditions = Default::default();
@@ -67,7 +107,11 @@ impl Editor {
                 ui.text("步骤与引用").font_bold().text_size(18);
                 ui.text(&spec.name).w_fill().truncate().text_color(MUTED);
                 back = ui
-                    .button("返回编辑")
+                    .button(if self.example.is_some() {
+                        "返回示例"
+                    } else {
+                        "返回编辑"
+                    })
                     .small()
                     .outline()
                     .disabled(ime)
@@ -151,6 +195,26 @@ impl Editor {
                 }
             } else if let Err(error) = items {
                 ui.text(error).text_color(WARN).w_fill();
+                if let Some((prior, step)) = html_conflict(s, &spec) {
+                    ui.text(format!(
+                        "第 {} 步已输出纯文本，第 {} 步需要原始 HTML。请调整顺序或去向。",
+                        prior + 1,
+                        step + 1
+                    ))
+                    .w_fill()
+                    .text_size(14);
+                    if ui
+                        .button(format!("定位第 {} 步", step + 1))
+                        .outline()
+                        .small()
+                        .disabled(ime)
+                        .clicked()
+                    {
+                        self.inspecting = false;
+                        self.example = None;
+                        self.reset_fields(ui, Some(Reveal::Action(step)));
+                    }
+                }
             }
             for step in spec.steps.iter().filter(|p| !p.enabled) {
                 note(
