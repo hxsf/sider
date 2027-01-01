@@ -245,6 +245,26 @@ impl Board {
         Ok(())
     }
 
+    /// Query the system's declared behavior only. Default and unavailable
+    /// cannot prove the right to read any particular clipboard item.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn read_status(&self) -> ReadAccess {
+        autoreleasepool(|_| {
+            let Ok(board) = self.open() else {
+                return ReadAccess::Unknown;
+            };
+            if !board.respondsToSelector(sel!(accessBehavior)) {
+                return ReadAccess::Unknown;
+            }
+            match board.accessBehavior() {
+                NSPasteboardAccessBehavior::AlwaysDeny => ReadAccess::Denied,
+                NSPasteboardAccessBehavior::AlwaysAllow => ReadAccess::Allowed,
+                NSPasteboardAccessBehavior::Ask => ReadAccess::Ask,
+                _ => ReadAccess::Unknown,
+            }
+        })
+    }
+
     // User-initiated plain copying can still check the change count and
     // format names when programmatic reads have been denied by the OS.
     fn inspect(&self, for_read: bool) -> Result<Meta, Fault> {

@@ -44,6 +44,73 @@ impl<H: Host> Session<H> {
     pub fn rules(&self) -> &Book {
         &self.automation.book
     }
+
+    /// Exact identifiers only, on explicit request from a settings picker.
+    /// A recorded source hint is never converted to verified evidence, and
+    /// a stored target condition is not a live window or a focus token.
+    pub fn rule_app_choices(&self, field: Field) -> Vec<(String, &'static str)> {
+        if !matches!(field, Field::Source | Field::Target)
+            || self.screen != Screen::Settings
+            || !self.visible
+            || self.locked
+            || self.quit
+            || self.demo
+            || self.storage_busy()
+        {
+            return vec![];
+        }
+        const LIMIT: usize = 8;
+        let mut choices = Vec::new();
+        let mut add = |name: &str, label: &'static str| {
+            let name = name.trim();
+            if !name.is_empty()
+                && name.len() <= 256
+                && !name.chars().any(char::is_control)
+                && !choices
+                    .iter()
+                    .any(|(id, _): &(String, _)| id.eq_ignore_ascii_case(name))
+            {
+                choices.push((name.to_owned(), label));
+            }
+            choices.len() == LIMIT
+        };
+        for spec in self.automation.last.iter().chain(
+            self.rules()
+                .entries
+                .iter()
+                .flat_map(|r| r.draft.iter().chain(r.published())),
+        ) {
+            for test in &spec.conditions.tests {
+                if test.field == field && add(&test.value, "曾用标识") {
+                    return choices;
+                }
+            }
+        }
+        if field == Field::Source || cfg!(windows) {
+            for entry in self.history.snapshot() {
+                let full = match (&entry.origin, field) {
+                    (Origin::Verified(id) | Origin::Inferred(id), Field::Source) => {
+                        add(id, "来自历史")
+                    }
+                    // On Windows the same raw executable name identifies an
+                    // app in both roles. A macOS bundle ID is not generally
+                    // the localized name used by the target adapter.
+                    (Origin::Verified(id) | Origin::Inferred(id), Field::Target)
+                        if id
+                            .rsplit_once('.')
+                            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("exe")) =>
+                    {
+                        add(id, "来自历史")
+                    }
+                    _ => false,
+                };
+                if full {
+                    break;
+                }
+            }
+        }
+        choices
+    }
     pub fn updating_rules(&self) -> bool {
         self.local.rule_change.is_some()
     }
@@ -308,6 +375,13 @@ impl<H: Host> Session<H> {
                 });
                 if !valid || report.positive || report.missing.is_some() {
                     report.stopped_by = None;
+                }
+            }
+            if !self.writeback_enabled() {
+                for case in &mut report.cases {
+                    if case.planned[2] == 0 {
+                        case.planned[1] = 0;
+                    }
                 }
             }
             if let Some(p) = self.automation.proof.as_mut() {

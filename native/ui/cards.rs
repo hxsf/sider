@@ -343,22 +343,19 @@ impl Panel {
                                 );
                             }
                         } else {
-                            let label = if s.favorites_only() {
-                                "收藏"
+                            let (label, icon) = if s.current_group().is_some() {
+                                ("分组", I::Folder)
+                            } else if s.favorites_only() {
+                                ("收藏", I::Star)
                             } else {
-                                "历史"
-                            };
-                            let icon = if s.favorites_only() {
-                                I::Star
-                            } else {
-                                I::Filter
+                                ("历史", I::Filter)
                             };
                             let switch = ui
                                 .button(label)
                                 .icon(icon)
                                 .small()
-                                .aria_label("历史与收藏")
-                                .tooltip("历史与收藏 · 按组筛选")
+                                .aria_label("历史、收藏与分组")
+                                .tooltip("历史、收藏与分组")
                                 .disabled(busy);
                             if (if w < 500. { switch.icon_only() } else { switch }).clicked() {
                                 self.open_library(ui, s, Page::Filters);
@@ -772,6 +769,7 @@ impl Panel {
             }
             match status {
                 Some(i) => hint(ui, format!("{} / {count}", i + 1)),
+                None if s.current_group().is_some() => hint(ui, format!("共 {count} 张")),
                 None => hint(ui, format!("共 {count} 条")),
             }
             if ui
@@ -817,16 +815,20 @@ impl Panel {
             (note.into(), MUTED)
         } else if let Some(e) = s.capture_issue {
             (e.message().into(), WARN)
+        } else if w <= 745.
+            && !s.searching()
+            && let Some(group) = s.current_group()
+        {
+            (
+                format!("分组 · {} · {count} 张", display_name(group, 9)),
+                TEAL,
+            )
         } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
             ("请重新选择要使用的记录".into(), MUTED)
         } else if s.picture_selected() && s.may_fill_empty() {
             (pictures::copy_note(s).into(), MUTED)
         } else if s.recording == Recording::Paused {
             ("记录已暂停".into(), WARN)
-        } else if w <= 745.
-            && let Some(group) = s.current_group()
-        {
-            (format!("分组 · {}", display_name(group, 16)), TEAL)
         } else if w <= 745. && s.favorites_only() {
             (format!("收藏 · {count} 条"), TEAL)
         } else if count == 0 && s.primed() && s.query.is_empty() && !s.anchor_ready() {
@@ -1217,12 +1219,10 @@ impl Panel {
             )
         } else if !s.query.is_empty() {
             (I::Search, "没有匹配的记录", "换个关键词，或清除搜索条件。")
+        } else if s.current_group().is_some() {
+            (I::Folder, "这个分组没有记录", "可返回历史或查看其他分组。")
         } else if filtered {
-            (
-                I::Star,
-                "这里还没有记录",
-                "在历史中点星标收藏，或换一个分组。",
-            )
+            (I::Star, "还没有收藏", "在历史或分组里点星标收藏。")
         } else if s.mask_reset_required() {
             (
                 I::ShieldCheck,
@@ -1277,7 +1277,6 @@ impl Panel {
                     }
                 } else if filtered {
                     if ui.button("查看全部历史").small().outline().clicked() {
-                        s.filter_group(None);
                         s.set_favorites_only(false);
                         self.first = 0;
                     }
@@ -2324,7 +2323,7 @@ fn card(
                             }
                             ui.row()
                                 .w_fill()
-                                .h(24)
+                                .h(32)
                                 .items_center()
                                 .gap(5)
                                 .children(|ui| {
@@ -2379,7 +2378,6 @@ fn card(
                                         } else {
                                             Color::hex(0x687d79)
                                         };
-                                        favorite_theme.control_height_sm = 30.;
                                         favorite_theme.accent = Color::hex(0xdaf1e9);
                                         favorite_theme.accent_foreground = TEAL;
                                         favorite_theme.accent_hover = Color::hex(0xccece2);
@@ -2391,11 +2389,7 @@ fn card(
                                                     .icon_only()
                                                     .small()
                                                     .aria_label(format!("{action}第 {index} 条"))
-                                                    .tooltip(if row.favorite {
-                                                        "取消收藏会移出分组，过期记录将被清理"
-                                                    } else {
-                                                        "收藏这条记录"
-                                                    })
+                                                    .tooltip(library::favorite_hint(row))
                                                     .disabled(!enabled);
                                                 if row.favorite {
                                                     b.primary().clicked()

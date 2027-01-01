@@ -214,62 +214,81 @@ impl Panel {
         let gap = if narrow { 8 } else { 14 };
         ui.row().fill().gap(gap).children(|ui| {
             let mut menu = ui.theme();
-            menu.control_height_sm = if tab_height < 310. {
-                24.
-            } else if tab_height < 380. {
-                27.
-            } else {
-                30.
+            let grid = tab_height < 380.;
+            menu.control_height_sm = menu.control_height_sm.max(32.);
+            let sections = [
+                (I::Keyboard, "快捷键与粘贴", "快捷键"),
+                (I::ShieldCheck, "隐私与历史", "隐私"),
+                (I::Monitor, "系统能力", "能力"),
+                (I::Cpu, "运行状态", "状态"),
+                (I::Database, "本机历史", "历史"),
+                (I::FileText, "管理模板", "模板"),
+                (I::ListTree, "规则与流程", "规则"),
+            ];
+            let columns = if grid { 2 } else { 1 };
+            let rail = match (grid, narrow) {
+                (true, true) => 74.,
+                (true, false) => 186.,
+                (false, true) => 46.,
+                (false, false) => 172.,
             };
+            let mut choice = None;
             ui.with_theme(menu, |ui| {
                 ui.column()
-                    .w(if narrow { 46 } else { 172 })
+                    .w(rail)
                     .h_fill()
-                    .gap(if short { 1 } else { 6 })
+                    .gap(if compact_tabs { 4 } else { 6 })
                     .children(|ui| {
-                        for (i, (icon, label)) in [
-                            (I::Keyboard, "快捷键与粘贴"),
-                            (I::ShieldCheck, "隐私与历史"),
-                            (I::Monitor, "系统能力"),
-                            (I::Cpu, "运行状态"),
-                            (I::Database, "本机历史"),
-                            (I::FileText, "管理模板"),
-                            (I::ListTree, "规则与流程"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let b = ui.button(label).icon(icon).aria_label(label).w_fill();
-                            let b = if compact_tabs { b.small() } else { b };
-                            let b = if narrow {
-                                b.icon_only().tooltip(label)
-                            } else {
-                                b
-                            };
-                            let tab = i as u8;
-                            if (if self.prefs.tab == tab {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            })
-                            .clicked()
-                            {
-                                if tab == 6 {
-                                    self.open_rules(ui, s, None);
-                                    return;
+                        for (row, pair) in sections.chunks(columns).enumerate() {
+                            ui.row().w_fill().items_center().gap(4).children(|ui| {
+                                for (col, &(icon, label, compact)) in pair.iter().enumerate() {
+                                    let tab = (row * columns + col) as u8;
+                                    let name = if grid && !narrow { compact } else { label };
+                                    let button = ui.button(name).icon(icon).aria_label(label);
+                                    let button = if compact_tabs { button.small() } else { button };
+                                    let button = if narrow {
+                                        button.icon_only().tooltip(label)
+                                    } else if grid {
+                                        button.tooltip(label)
+                                    } else {
+                                        button
+                                    };
+                                    let button = if grid {
+                                        button.w((rail - 4.) / 2.)
+                                    } else {
+                                        button.w_fill()
+                                    };
+                                    if (if self.prefs.tab == tab {
+                                        button.primary()
+                                    } else {
+                                        button.ghost()
+                                    })
+                                    .clicked()
+                                    {
+                                        choice = Some(tab);
+                                    }
                                 }
-                                if tab == 5 {
-                                    self.open_templates(ui, s);
-                                    return;
-                                }
-                                self.prefs.tab = tab;
-                                s.message = None;
-                                ui.clear_focus();
-                                self.editing = false;
-                            }
+                            });
                         }
                     });
             });
+            match choice {
+                Some(6) => {
+                    self.open_rules(ui, s, None);
+                    return;
+                }
+                Some(5) => {
+                    self.open_templates(ui, s);
+                    return;
+                }
+                Some(tab) => {
+                    self.prefs.tab = tab;
+                    s.message = None;
+                    ui.clear_focus();
+                    self.editing = false;
+                }
+                None => (),
+            }
             ui.scroll()
                 .fill()
                 .px(if narrow { 12 } else { 18 })
@@ -310,7 +329,7 @@ impl Panel {
                         1 if keep => "核对通过后保留已遮盖的记录和收藏。记录仍会暂停。",
                         1 if s.is_saved() => "更改保护设置会清空本机历史，包括收藏。",
                         1 => "应用保护设置会清空现有历史，从下一次复制生效。",
-                        2 => "当前页面每 2 秒复核发送权限。实际写入和发送前会再次检查。",
+                        2 => "本页每 2 秒刷新。实际操作前还会再次检查。",
                         4 if s.is_saving() => "正在保存到本机…",
                         4 if s.is_saved() => "本机历史只保留在这台设备上。",
                         4 => "本次记录不会自动移入本机历史。",
@@ -434,17 +453,6 @@ impl Panel {
         .text_color(TEAL)
         .text_size(14)
         .w_fill();
-        ui.text(if saved {
-            "普通记录最多保留 30 天或 1,000 条，先到为准。收藏免于普通清理，仍占用容量。"
-        } else if s.library_available() {
-            "仅本次记录退出时会清空。开启本机历史后，新记录可跨重启使用，也可收藏和分组。"
-        } else {
-            "当前桌面只支持临时记录，退出时清空。"
-        })
-        .text_size(13)
-        .text_color(MUTED)
-        .line_height(19)
-        .w_fill();
         line(ui);
         ui.row().w_fill().gap(8).children(|ui| {
             if !saved && s.library_available() {
@@ -480,6 +488,17 @@ impl Panel {
                 s.screen = Screen::Clear;
             }
         });
+        ui.text(if saved {
+            "普通记录最多保留 30 天或 1,000 条，先到为准。收藏免于普通清理，仍占用容量。"
+        } else if s.library_available() {
+            "仅本次记录退出时会清空。开启本机历史后，新记录可跨重启使用，也可收藏和分组。"
+        } else {
+            "当前桌面只支持临时记录，退出时清空。"
+        })
+        .text_size(13)
+        .text_color(MUTED)
+        .line_height(19)
+        .w_fill();
     }
 
     fn bindings(&mut self, ui: &mut Ui<'_>, s: &mut State) {
@@ -626,59 +645,74 @@ impl Panel {
         });
     }
     fn capabilities(ui: &mut Ui<'_>, s: &State) {
-        use cliploom::platform::Fault;
-        ui.request_repaint_after(std::time::Duration::from_secs(2));
-        let recording = match s.recording {
-            _ if !s.has_platform() => "当前桌面不可用 · 仅可试用示例",
-            _ if s.mask_reset_required() => "请先重新设置或明确停用遮盖",
-            Recording::Off => "尚未授权 · 从首页开启",
-            Recording::Paused if s.capture_issue == Some(Fault::ReadDenied) => {
-                "系统拒绝读取 · 在系统设置中允许后继续"
+        use cliploom::session::Availability;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        // One snapshot for all eight lines. None of these display values
+        // authorize reading, restoring focus or dispatching a paste request.
+        ui.request_repaint_after(Duration::from_secs(2));
+        let report = s.capabilities();
+        let secs = report
+            .checked_at
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            % 86400;
+        let stack = ui.window_size().0 < 650.;
+        ui.row().w_fill().gap(10).items_center().children(|ui| {
+            if !stack {
+                ui.text("系统能力").font_bold().text_size(17);
+                ui.spacer();
             }
-            Recording::Paused if s.capture_issue == Some(Fault::ReadStalled) => {
-                "上次读取超时 · 检查来源后手动继续"
+            ui.text(format!(
+                "核对时间  {:02}:{:02}:{:02} UTC",
+                secs / 3600,
+                secs / 60 % 60,
+                secs % 60
+            ))
+            .text_color(MUTED)
+            .text_size(13);
+        });
+        line(ui);
+        for item in report.rows {
+            let (color, bg) = match item.state {
+                Availability::Available => (TEAL, PALE),
+                Availability::Limited | Availability::NeedsConsent => (WARN, Color::hex(0xffefe6)),
+                _ => (MUTED, WASH),
+            };
+            let description = match item.bindings {
+                Some((panel, direct)) => format!("面板  {}　增强  {}", chord(panel), chord(direct)),
+                None => item.explanation.to_owned(),
+            };
+            let caption = |ui: &mut Ui<'_>| {
+                ui.text(item.label)
+                    .w(if stack { 86 } else { 96 })
+                    .font_semibold()
+                    .text_size(14);
+                chip(ui, item.state.label(), color, bg);
+            };
+            if stack {
+                ui.column().w_fill().gap(3).children(|ui| {
+                    ui.row().w_fill().items_center().gap(8).children(caption);
+                    ui.text(&description)
+                        .w_fill()
+                        .text_color(MUTED)
+                        .text_size(13);
+                });
+            } else {
+                ui.row()
+                    .w_fill()
+                    .gap(12)
+                    .min_h(32)
+                    .items_center()
+                    .children(|ui| {
+                        ui.row().w(186).gap(8).items_center().children(caption);
+                        ui.text(description)
+                            .w_fill()
+                            .text_color(MUTED)
+                            .text_size(14);
+                    });
             }
-            Recording::Paused => "已暂停 · 从历史页继续",
-            Recording::On if !s.primed() => "正在建立基线 · 暂不读取旧内容",
-            Recording::On if s.capture_issue == Some(Fault::Busy) => "读取延迟 · 仍可搜索或暂停",
-            Recording::On => "记录新复制的文字与可用格式",
-        };
-        let source = if !s.has_platform() {
-            "当前桌面不可用"
-        } else if cfg!(target_os = "linux") {
-            "X11 无可靠来源 · 标为未知"
-        } else if cfg!(target_os = "macos") {
-            "显示读取时的前台应用名，无名称时显示「未知」"
-        } else {
-            "显示剪贴板所有者的应用名，无名称时显示「未知」"
-        };
-        let sender = if !s.has_platform() {
-            "当前桌面不可用"
-        } else if cfg!(target_os = "linux") {
-            "X11 仅支持手动复制"
-        } else if !s.send_enabled {
-            "尚未开启 · 在快捷键与粘贴中单独开启"
-        } else if !s.can_send() {
-            "系统限制 · 检查权限、会话和目标窗口"
-        } else {
-            "已开启 · 逐次核实窗口、焦点和松键状态"
-        };
-        let writer = if !s.has_platform() {
-            "当前桌面不可用"
-        } else if cfg!(target_os = "windows") {
-            "手动复制 · 冲突时可复核并再次确认"
-        } else {
-            "手动复制 · 冲突时保留新内容并要求重新选择"
-        };
-        for (title, value) in [
-            ("监听与读取", recording.into()),
-            ("来源识别", source.into()),
-            ("面板快捷键", chord(s.panel_key)),
-            ("直接增强", chord(s.direct_key)),
-            ("写入", writer.into()),
-            ("目标与发送", sender.into()),
-        ] {
-            status_row(ui, title, value);
         }
     }
     fn diagnostics(ui: &mut Ui<'_>, s: &State) {
@@ -722,6 +756,10 @@ impl Panel {
                     "读取 {} 次    写入 {} 次    复位 {} 次",
                     a.system_reads, a.system_writes, a.resets
                 ),
+            ),
+            (
+                "新增事件",
+                format!("确认保存 {} 次    包含记录和手动另存", s.save_count()),
             ),
             (
                 "粘贴请求",
@@ -809,7 +847,9 @@ impl Panel {
                     .aria_label("清理范围")
                     .disabled(busy);
                 ui.text(match self.clearing {
-                    Clear::Ordinary => "保留收藏和分组。记录开关不变。",
+                    Clear::Ordinary => {
+                        "未收藏的记录即使已分组也会删除。\n保留收藏及其分组，记录开关不变。"
+                    }
                     Clear::All => "所有历史和收藏将被删除。记录开关不变。",
                     Clear::Stop => "删除全部历史和收藏，停用本机记录并返回首页。",
                 })

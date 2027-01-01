@@ -1,5 +1,6 @@
 //! SQLCipher is the only backing store. The caller owns the sole connection
 //! on the storage thread, including during initialisation and recovery.
+mod recovery;
 use super::{Error, Settings, State};
 use crate::{
     model::{Entry, History, PERSISTENT_BYTES},
@@ -14,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SCHEMA: &str = "
+const BASE_SCHEMA: &str = "
 CREATE TABLE profile (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     identity TEXT NOT NULL,
@@ -39,6 +40,23 @@ CREATE TABLE events (
 );
 CREATE INDEX content_links ON events(content_id);
 PRAGMA user_version=1;
+";
+
+// Keep legacy FKs, including applied_rules and manual_entries, intact. The
+// old bucket column stays NULL. Only this table now carries group membership.
+const SCHEMA_V3: &str = "
+CREATE TABLE event_meta (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    committed INTEGER NOT NULL UNIQUE CHECK (committed > 0),
+    bucket TEXT
+);
+INSERT INTO event_meta SELECT id, id, bucket FROM events;
+UPDATE events SET bucket=NULL WHERE bucket IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pictures (
+    content_id INTEGER PRIMARY KEY REFERENCES content(id) ON DELETE CASCADE,
+    format INTEGER NOT NULL, encoded BLOB NOT NULL
+);
+PRAGMA user_version=3;
 ";
 
 fn sql(x: u64) -> Result<i64, Error> {
@@ -72,6 +90,26 @@ pub(super) struct Database {
     state: State,
 }
 
+fn require_codec(db: &Connection) -> Result<(), Error> {
+    let codec: String = db
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .map_err(|_| Error::Unavailable)?;
+    if codec.trim().is_empty() {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+/// Check the linked codec before asking the OS for a real library key.
+pub(super) fn preflight() -> Result<(), Error> {
+    let probe = Connection::open_in_memory().map_err(|_| Error::Unavailable)?;
+    require_codec(&probe)
+}
+
+pub(super) fn recovery_available(main: &Path) -> Result<bool, Error> {
+    recovery::available(main)
+}
+
 fn connect(file: Option<&Path>, create: bool, key: &[u8; 32]) -> Result<Connection, Error> {
     let db = if let Some(file) = file {
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -89,12 +127,7 @@ fn connect(file: Option<&Path>, create: bool, key: &[u8; 32]) -> Result<Connecti
     // before creating a schema or attempting to read an existing library.
     db.key(Some("main"), key, false)
         .map_err(|_| Error::Invalid)?;
-    let codec: String = db
-        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
-        .map_err(|_| Error::Unavailable)?;
-    if codec.is_empty() {
-        return Err(Error::Unavailable);
-    }
+    require_codec(&db)?;
     db.busy_timeout(Duration::from_millis(350))?;
     db.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;",
@@ -121,7 +154,8 @@ impl Database {
             settings,
         };
         let tx = db.transaction()?;
-        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(BASE_SCHEMA)?;
+        tx.execute_batch(SCHEMA_V3)?;
         tx.execute("INSERT INTO profile VALUES(1,?1,0,2,1,'V',0,0)", [id])?;
         settings_update(&tx, &state, true)?;
         tx.commit()?;
@@ -134,9 +168,49 @@ impl Database {
         id: &str,
         resume_after_lock: bool,
     ) -> Result<(Self, bool), Error> {
+        let recovery = recovery::Recovery::inspect(file)?;
+        if recovery.interrupted {
+            recovery.recover_missing(file, key, id)?;
+        }
         let db = connect(Some(file), false, key)?;
+        let (state, removed, version, interrupted) =
+            Self::read_state(&db, id, resume_after_lock, recovery.interrupted)?;
+        let serial = state.history.newest();
+        let upgrading = version < 3 || recovery.interrupted;
+        if upgrading {
+            recovery.prepare(&db, version, serial, key, id)?;
+        }
+        let mut this = Self { db, state };
+        let tx = this
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version < 3 {
+            tx.execute_batch(SCHEMA_V3)?;
+        }
+        for id in removed {
+            tx.execute("DELETE FROM events WHERE id=?1", [sql(id)?])?;
+        }
+        collect_unused(&tx)?;
+        // A crash from here on will require deliberate resumption, even if
+        // Windows/macOS never delivered an application quit event.
+        settings_update(&tx, &this.state, true)?;
+        tx.commit()?;
+        if upgrading {
+            recovery.complete(&this.db, &this.state.history)?;
+        }
+        Ok((this, interrupted))
+    }
+
+    // Loading is read-only. A lone recovery copy must pass exactly the same
+    // record, settings, template and rule checks as a primary before use.
+    fn read_state(
+        db: &Connection,
+        id: &str,
+        resume_after_lock: bool,
+        recovering: bool,
+    ) -> Result<(State, Vec<u64>, i64, bool), Error> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !matches!(version, 1 | 2) {
+        if !matches!(version, 1..=3) {
             return Err(Error::Version);
         }
         let (saved_id,serial,mode,dirty,shortcut,strict,mask) = db.query_row(
@@ -152,7 +226,8 @@ impl Database {
             2 => Recording::Paused,
             _ => return Err(Error::Invalid),
         };
-        let interrupted = dirty && !resume_after_lock && recording != Recording::Off;
+        let interrupted =
+            (recovering || dirty && !resume_after_lock) && recording != Recording::Off;
         if (interrupted || mask) && recording == Recording::On {
             recording = Recording::Paused;
         }
@@ -160,11 +235,11 @@ impl Database {
             .prepare("SELECT pattern FROM exclusions ORDER BY position")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let images = table(&db, "image_capture")?
+        let images = table(db, "image_capture")?
             && db.query_row("SELECT enabled FROM image_capture WHERE id=1", [], |r| {
                 r.get::<_, bool>(0)
             })?;
-        if version == 2 && !table(&db, "pictures")? {
+        if version >= 2 && !table(db, "pictures")? || (version == 3) != table(db, "event_meta")? {
             return Err(Error::Invalid);
         }
         let settings = Settings {
@@ -175,34 +250,24 @@ impl Database {
             excluded,
             mask,
         };
-        let (history, removed) = load_history(&db, serial)?;
+        let (history, removed) = load_history(db, serial, version)?;
         if recording == Recording::Off && !history.is_empty() {
             return Err(Error::Invalid);
         }
-        let templates = crate::template::catalog::load(&db)?;
-        let rules = Arc::new(crate::rules::book::load(&db)?);
+        let templates = crate::template::catalog::load(db)?;
+        let rules = Arc::new(crate::rules::book::load(db)?);
         crate::rules::plan::validate(&rules, &templates).map_err(|_| Error::Invalid)?;
-        let mut this = Self {
-            db,
-            state: State {
+        Ok((
+            State {
                 history,
                 settings,
                 templates,
                 rules,
             },
-        };
-        let tx = this
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for id in removed {
-            tx.execute("DELETE FROM events WHERE id=?1", [sql(id)?])?;
-        }
-        collect_unused(&tx)?;
-        // A crash from here on will require deliberate resumption, even if
-        // Windows/macOS never delivered an application quit event.
-        settings_update(&tx, &this.state, true)?;
-        tx.commit()?;
-        Ok((this, interrupted))
+            removed,
+            version,
+            interrupted,
+        ))
     }
 
     pub(super) fn state(&self) -> &State {
@@ -247,7 +312,13 @@ impl Database {
         {
             return Err(Error::Io);
         }
-        self.db.close().map_err(|_| Error::Io)
+        if let Err((db, _)) = self.db.close() {
+            // Failed close returns ownership of a live connection. Revoke
+            // the clean marker before releasing it for a second close.
+            db.execute("UPDATE profile SET interrupted=1 WHERE singleton=1", [])?;
+            return Err(Error::Io);
+        }
+        Ok(())
     }
 }
 
@@ -281,13 +352,6 @@ fn collect_unused(tx: &Transaction<'_>) -> Result<(), Error> {
         "DELETE FROM content WHERE NOT EXISTS (SELECT 1 FROM events WHERE content_id=content.id)",
         [],
     )?;
-    if table(tx, "pictures")?
-        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM pictures)", [], |r| {
-            r.get::<_, bool>(0)
-        })?
-    {
-        tx.execute_batch("PRAGMA user_version=1;")?;
-    }
     Ok(())
 }
 
@@ -298,14 +362,22 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
     let kept: HashSet<_> = current.iter().map(|e| e.id).collect();
     for entry in &current {
         if let Some(prev) = old_by_id.get(&entry.id) {
-            if prev.favorite != entry.favorite || prev.group != entry.group {
+            if prev.favorite != entry.favorite {
                 let n = tx.execute(
-                    "UPDATE events SET favorite=?1,bucket=?2 WHERE id=?3",
-                    params![entry.favorite, entry.group, sql(entry.id)?],
+                    "UPDATE events SET favorite=?1 WHERE id=?2",
+                    params![entry.favorite, sql(entry.id)?],
                 )?;
                 if n != 1 {
                     return Err(Error::Invalid);
                 }
+            }
+            if prev.group != entry.group
+                && tx.execute(
+                    "UPDATE event_meta SET bucket=?1 WHERE event_id=?2",
+                    params![entry.group, sql(entry.id)?],
+                )? != 1
+            {
+                return Err(Error::Invalid);
             }
             continue;
         }
@@ -332,13 +404,6 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
                 ],
             )?;
             if let Some(pic) = &entry.data.image {
-                // The old text-only app would not understand an empty text
-                // representation. Mark this database in the same transaction.
-                tx.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS pictures(
-                     content_id INTEGER PRIMARY KEY REFERENCES content(id) ON DELETE CASCADE,
-                     format INTEGER NOT NULL, encoded BLOB NOT NULL);PRAGMA user_version=2;",
-                )?;
                 tx.execute(
                     "INSERT INTO pictures VALUES(?1,?2,?3)",
                     params![sql(entry.id)?, pic.kind as u8, pic.bytes.as_ref()],
@@ -352,16 +417,19 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
             Origin::Verified(s) => (2, s.as_str()),
         };
         tx.execute(
-            "INSERT INTO events VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO events VALUES(?1,?2,?3,?4,?5,?6,NULL)",
             params![
                 sql(entry.id)?,
                 sql(entry.created_ms)?,
                 source_type,
                 label,
                 content,
-                entry.favorite,
-                entry.group
+                entry.favorite
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO event_meta(event_id,committed,bucket) VALUES(?1,?2,?3)",
+            params![sql(entry.id)?, sql(entry.committed)?, entry.group],
         )?;
         if !entry.applied.is_empty() {
             tx.execute_batch(
@@ -381,8 +449,7 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
             }
         }
         if entry.origin == Origin::Manual {
-            // Additive metadata keeps B10 readable. Old builds show an
-            // unknown source and still cascade deletion of this reference.
+            // Preserve the manual marker introduced after the initial schema.
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS manual_entries (
                 event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE
@@ -402,7 +469,7 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
     Ok(())
 }
 
-fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Error> {
+fn load_history(db: &Connection, serial: u64, version: i64) -> Result<(History, Vec<u64>), Error> {
     let size:i64=db.query_row("SELECT coalesce(sum(length(cast(body AS blob))+coalesce(length(cast(markup AS blob)),0)),0) FROM content",[],|r|r.get(0))?;
     if size < 0 || size as usize > PERSISTENT_BYTES {
         return Err(Error::Invalid);
@@ -486,15 +553,23 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
             manual.insert(id?);
         }
     }
-    let mut stmt = db.prepare(
-        "SELECT id,created,origin,source,content_id,favorite,bucket FROM events ORDER BY id DESC",
-    )?;
+    let mut stmt = db.prepare(if version == 3 {
+        "SELECT e.id,e.created,e.origin,e.source,e.content_id,e.favorite,m.bucket,m.committed,
+                e.bucket IS NULL AND m.committed IS NOT NULL
+         FROM events e LEFT JOIN event_meta m ON m.event_id=e.id ORDER BY e.id DESC"
+    } else {
+        "SELECT id,created,origin,source,content_id,favorite,bucket,id,bucket IS NULL OR favorite=1
+         FROM events ORDER BY id DESC"
+    })?;
     let mut rs = stmt.query([])?;
     let mut entries = Vec::new();
     let mut ids = Vec::new();
     while let Some(row) = rs.next()? {
         let (data, protected) = content.get(&unsigned(row, 4)?).ok_or(Error::Invalid)?;
         let id = unsigned(row, 0)?;
+        if !row.get::<_, bool>(8)? {
+            return Err(Error::Invalid);
+        }
         let label: String = row.get(3)?;
         let origin = match row.get::<_, i64>(2)? {
             0 if label.is_empty() && manual.remove(&id) => Origin::Manual,
@@ -506,6 +581,7 @@ fn load_history(db: &Connection, serial: u64) -> Result<(History, Vec<u64>), Err
         ids.push(id);
         entries.push(Arc::new(Entry {
             id,
+            committed: unsigned(row, 7)?,
             data: data.clone(),
             origin,
             seen: Instant::now(),

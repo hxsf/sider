@@ -30,9 +30,9 @@ pub(super) fn navigation(ui: &mut Ui<'_>, s: &State, selected: Section) -> Optio
     use Section::*;
     let archive = matches!(selected, History | Favorites | Group(_));
     let groups = if archive && s.is_saved() {
-        s.groups()
+        s.group_counts()
     } else {
-        Vec::new()
+        Default::default()
     };
     let footer = if groups.is_empty() && ui.window_size().1 >= 600. {
         88
@@ -42,46 +42,52 @@ pub(super) fn navigation(ui: &mut Ui<'_>, s: &State, selected: Section) -> Optio
     let mut next = None;
     ui.row().w(NAV_WIDTH).h_fill().bg(WASH).children(|ui| {
         ui.column().fill().children(|ui| {
-            ui.scroll().fill().px(12).py(24).gap(10).children(|ui| {
-                for (section, icon, title, ax) in [
-                    (History, I::Clock, "剪贴历史", "剪贴历史"),
-                    (Favorites, I::Star, "我的收藏", "我的收藏"),
-                    (Templates, I::Layers, "常用模板", "管理模板"),
-                    (Rules, I::Zap, "自动规则", "规则与流程"),
-                    (Workflows, I::GitBranch, "工作流", "工作流"),
-                    (Privacy, I::ShieldCheck, "隐私与权限", "隐私与权限"),
-                    (Settings, I::Settings, "设置", "偏好设置"),
-                ] {
-                    if matches!(section, Rules | Privacy) {
+            let (padding, gap) = if groups.is_empty() { (24, 10) } else { (13, 5) };
+            ui.scroll()
+                .fill()
+                .px(12)
+                .py(padding)
+                .gap(gap)
+                .children(|ui| {
+                    for (section, icon, title, ax) in [
+                        (History, I::Clock, "剪贴历史", "剪贴历史"),
+                        (Favorites, I::Star, "我的收藏", "我的收藏"),
+                        (Templates, I::Layers, "常用模板", "管理模板"),
+                        (Rules, I::Zap, "自动规则", "规则与流程"),
+                        (Workflows, I::GitBranch, "工作流", "工作流"),
+                        (Privacy, I::ShieldCheck, "隐私与权限", "隐私与权限"),
+                        (Settings, I::Settings, "设置", "偏好设置"),
+                    ] {
+                        if matches!(section, Rules | Privacy) {
+                            nav_line(ui);
+                        }
+                        let disabled = s.busy()
+                            || section == Favorites && !s.is_saved()
+                            || section == History && s.recording == Recording::Off;
+                        if nav_item(ui, icon, title, ax, section == selected, disabled, None) {
+                            next = Some(section);
+                        }
+                    }
+                    if !groups.is_empty() {
                         nav_line(ui);
-                    }
-                    let disabled = s.busy()
-                        || section == Favorites && !s.is_saved()
-                        || section == History && s.recording == Recording::Off;
-                    if nav_item(ui, icon, title, ax, section == selected, disabled) {
-                        next = Some(section);
-                    }
-                }
-                if !groups.is_empty() {
-                    nav_line(ui);
-                    ui.row().w_fill().h(32).px(8).items_center().children(|ui| {
-                        hint(ui, "收藏分组");
-                        ui.spacer();
-                        if tool(ui, I::Folders, "管理分组", s.busy() || s.is_saving()) {
-                            next = Some(Groups);
-                        }
-                    });
-                    for name in groups {
-                        let active = matches!(&selected, Group(group) if *group == name);
-                        let ax = format!("筛选分组 · {name}");
-                        if ui.key(&name, |ui| {
-                            nav_item(ui, I::Folder, &name, &ax, active, s.busy())
-                        }) {
-                            next = Some(Group(name));
+                        ui.row().w_fill().h(32).px(8).items_center().children(|ui| {
+                            hint(ui, "我的分组");
+                            ui.spacer();
+                            if tool(ui, I::Folders, "管理分组", s.busy() || s.is_saving()) {
+                                next = Some(Groups);
+                            }
+                        });
+                        for (name, count) in groups {
+                            let active = matches!(&selected, Group(group) if *group == name);
+                            let ax = format!("筛选分组 · {name}");
+                            if ui.key(&name, |ui| {
+                                nav_item(ui, I::Folder, &name, &ax, active, s.busy(), Some(count))
+                            }) {
+                                next = Some(Group(name));
+                            }
                         }
                     }
-                }
-            });
+                });
             ui.row()
                 .h(footer)
                 .w_fill()
@@ -122,7 +128,15 @@ fn nav_line(ui: &mut Ui<'_>) {
     ui.row().w_fill().h(7).px(10).items_center().children(line);
 }
 
-fn nav_item(ui: &mut Ui<'_>, icon: I, label: &str, ax: &str, active: bool, disabled: bool) -> bool {
+fn nav_item(
+    ui: &mut Ui<'_>,
+    icon: I,
+    label: &str,
+    ax: &str,
+    active: bool,
+    disabled: bool,
+    count: Option<usize>,
+) -> bool {
     let color = if active && !disabled { TEAL } else { MUTED };
     let (clicked, row) = ui
         .row()
@@ -161,6 +175,9 @@ fn nav_item(ui: &mut Ui<'_>, icon: I, label: &str, ax: &str, active: bool, disab
                 text.font_bold();
             } else {
                 text.font_medium();
+            }
+            if let Some(count) = count {
+                ui.text(count).text_size(13).text_color(color);
             }
             click
         });
@@ -306,7 +323,7 @@ impl Panel {
         let mut keyboard = !ime && !self.editing && !s.busy() && ui.window_focused();
         ui.column().fill().bg(WHITE).children(|ui| {
             self.archive_header(ui, s, layout);
-            if !on_archive(s) {
+            if !on_archive(s) || self.library.is_some() {
                 return;
             }
             line(ui);
@@ -399,6 +416,15 @@ impl Panel {
                     })
                     .text_size(14)
                     .text_color(MUTED);
+                }
+                if !l.sidebar
+                    && !detail
+                    && s.is_saved()
+                    && !s.groups().is_empty()
+                    && tool(ui, I::Folders, "管理分组", s.busy() || s.is_saving())
+                {
+                    self.open_library(ui, s, Page::Groups);
+                    return;
                 }
                 if !l.sidebar && icon_btn(ui, I::Settings, "偏好设置") {
                     self.open_preferences(ui, s, 0);
@@ -623,20 +649,30 @@ impl Panel {
                     .gap(6)
                     .items_center()
                     .children(|ui| {
-                        let label = if !s.query.is_empty() {
-                            "搜索结果"
-                        } else if let Some(group) = s.current_group() {
-                            group
+                        let label = if let Some(group) = s.current_group() {
+                            format!("分组 · {group}")
                         } else if s.favorites_only() {
-                            "我的收藏"
+                            "我的收藏".to_owned()
+                        } else if !s.query.is_empty() {
+                            "搜索结果".to_owned()
                         } else {
-                            "剪贴历史"
+                            "剪贴历史".to_owned()
                         };
-                        ui.text(label)
+                        ui.text(&label)
                             .w_fill()
                             .font_bold()
                             .text_size(if l.compact { 17 } else { 23 })
+                            .tooltip(&label)
                             .truncate();
+                        if !s.searching() && (s.current_group().is_some() || s.favorites_only()) {
+                            let total = s
+                                .matching()
+                                .iter()
+                                .map(|&id| s.repeat_count(id))
+                                .sum::<usize>();
+                            let prefix = if s.query.is_empty() { "" } else { "匹配 " };
+                            hint(ui, format!("{prefix}{total} 条"));
+                        }
                         if l.sidebar
                             && s.is_saved()
                             && ui
@@ -687,6 +723,8 @@ impl Panel {
                             "正在搜索…"
                         } else if !s.query.is_empty() {
                             "没有匹配项，请换个关键词"
+                        } else if s.current_group().is_some() {
+                            "这个分组没有记录"
                         } else if s.favorites_only() {
                             "没有匹配的收藏"
                         } else {
@@ -878,11 +916,7 @@ impl Panel {
                                 .icon(I::Star)
                                 .icon_only()
                                 .aria_label(label)
-                                .tooltip(if row.favorite {
-                                    "取消收藏会移出分组，过期记录将被清理"
-                                } else {
-                                    "收藏这条记录"
-                                })
+                                .tooltip(library::favorite_hint(&row))
                                 .disabled(disabled);
                             if (if row.favorite { b.primary() } else { b.ghost() }).clicked() {
                                 s.toggle_favorite(row.id);
@@ -1163,7 +1197,7 @@ fn entry(
         .items_center()
         .rounded(10)
         .bg(if selected { SELECTED } else { WHITE })
-        .hover(|v| v.bg(PALE))
+        .hover(|v| v.bg(if selected { SELECTED } else { PALE }))
         .children_with_response(|ui| {
             if let Some(pic) = &row.data.image {
                 ui.column()
@@ -1199,28 +1233,54 @@ fn entry(
                         .icon(pictogram)
                         .icon_only()
                         .aria_label(&target)
+                        .aria_description(if selected {
+                            "已选中"
+                        } else {
+                            "查看详情"
+                        })
                         .tooltip("查看详情")
                         .disabled(busy)
                         .clicked();
                 });
             }
             ui.column().w_fill().gap(5).children(|ui| {
-                ui.text(heading(row, false))
-                    .text_size(if l.compact { 15 } else { 16 })
-                    .font_bold()
-                    .w_fill()
-                    .truncate();
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text(heading(row, false))
+                        .text_size(if l.compact { 15 } else { 16 })
+                        .font_bold()
+                        .w_fill()
+                        .truncate();
+                    if selected {
+                        ui.row()
+                            .size(18, 18)
+                            .rounded(9)
+                            .bg(TEAL)
+                            .center()
+                            .children(|ui| {
+                                ui.icon(I::Check)
+                                    .size(14)
+                                    .text_color(WHITE)
+                                    .aria_label("已选中");
+                            });
+                    }
+                });
                 let repeat = s.repeat_count(row.id);
                 let repeated = if repeat > 1 {
                     format!(" ×{repeat}")
                 } else {
                     String::new()
                 };
-                let description = format!(
+                let mut description = format!(
                     "{label}{repeated}   {}   {}",
                     cards::source(row),
                     cards::age(row)
                 );
+                if s.current_group().is_none()
+                    && let Some(group) = &row.group
+                {
+                    description.push_str("   ·   ");
+                    description.push_str(group);
+                }
                 ui.text(&description)
                     .text_color(MUTED)
                     .text_size(13)
@@ -1244,11 +1304,7 @@ fn entry(
                         .icon(I::Star)
                         .icon_only()
                         .aria_label(format!("{text}第 {} 条", index + 1))
-                        .tooltip(if row.favorite {
-                            "取消收藏会移出分组，过期记录将被清理"
-                        } else {
-                            "收藏这条记录"
-                        })
+                        .tooltip(library::favorite_hint(row))
                         .disabled(busy || s.is_saving());
                     (if row.favorite { b.primary() } else { b.ghost() }).clicked()
                 });

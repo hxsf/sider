@@ -1,6 +1,6 @@
 [package]
 name = "cliploom"
-version = "0.5.0-alpha.18"
+version = "0.5.0-alpha.19"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -28,7 +28,7 @@ serde_json = "=1.0.157"
 regex = "=1.13.2"
 png = "=0.18.1"
 crc32fast = "=1.5.6"
-rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher"] }
+rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher", "backup"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -60,6 +60,10 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13.2", features = ["xfixes", "xtest", "xkb"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+cpui = { path = "vendor/cpui", features = ["cliploom-test-driver"] }
+windows-sys = { version = "0.61.2", features = ["Win32_System_ProcessStatus"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 cpui = { path = "vendor/cpui", features = ["cliploom-test-driver"] }

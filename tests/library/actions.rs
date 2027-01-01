@@ -208,6 +208,8 @@ fn explicit_save_creates_one_independent_manual_item_without_changing_the_board(
     let saved = r.app.row(r.app.matching()[0]).unwrap();
     assert_eq!(saved.data.text, "another title");
     assert_eq!(saved.origin, Origin::Manual);
+    assert_eq!(r.app.last_saved_event(), Some(saved.id));
+    assert_eq!(r.app.save_count(), 2);
     assert_ne!(saved.id, view.entry);
     assert_eq!(
         r.app.row(r.app.matching()[1]).unwrap().data.text,

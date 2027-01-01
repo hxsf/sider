@@ -15,7 +15,8 @@ use std::sync::atomic::AtomicBool;
 pub(super) struct Live {
     checking: Option<(u64, Lease)>,
     pending: Option<Rewrite>,
-    observations: std::collections::VecDeque<usize>,
+    next_observation: u64,
+    observations: std::collections::HashMap<u64, usize>,
     user_generation: Option<u64>,
     ongoing: Option<(u64, Arc<AtomicBool>)>,
     note: Option<&'static str>,
@@ -72,22 +73,46 @@ impl<H: Host> Session<H> {
                 .any(|r| r.enabled && r.published().is_some_and(|s| s.hook == Hook::Paste))
     }
 
+    pub(super) fn rewrite_in_flight(&self) -> bool {
+        self.live.ongoing.is_some()
+    }
+
+    pub(super) fn reserve_entry(&mut self) -> Result<RecordStamp, Fault> {
+        let id = self
+            .live
+            .next_observation
+            .max(self.history.newest())
+            .checked_add(1)
+            .filter(|&v| v <= i64::MAX as u64)
+            .ok_or(Fault::TooLarge)?;
+        self.live.next_observation = id;
+        Ok(RecordStamp::new(id))
+    }
+
     pub(super) fn observed_copy(&mut self, generation: u64, snap: Snapshot) {
         self.local.capture = Some(generation);
         self.live.note = None;
-        // Later text shares this FIFO while an image is being checked. It
-        // cannot jump ahead of an earlier observation on the fast path.
-        let ordered = snap.data.image.is_some() || !self.live.observations.is_empty();
-        if ordered || !self.rules().entries.is_empty() {
+        let stamp = match self.reserve_entry() {
+            Ok(s) => s,
+            Err(f) => {
+                self.capture_issue = Some(f);
+                return;
+            }
+        };
+        let image = snap.data.image.is_some();
+        if image || !self.rules().entries.is_empty() {
             let mut env = self.environment();
-            if ordered || env.enabled(Hook::Copy) || env.enabled(Hook::Block) {
+            if image || env.enabled(Hook::Copy) || env.enabled(Hook::Block) {
                 let size = snap.data.size();
                 if !self.is_saved() && size > HISTORY_BYTES {
                     self.capture_issue = Some(Fault::TooLarge);
                     self.live.note = Some("图片超过本次记录的 8 MiB 上限，已跳过");
                     return;
                 }
-                if self.live.observations.iter().sum::<usize>() + size > 24 * 1024 * 1024 {
+                // Leave one full text + HTML snapshot available while a
+                // picture is waiting for the shared decoder.
+                let limit = 24 * 1024 * 1024 - if image { 2 * FORMAT_LIMIT } else { 0 };
+                if self.live.observations.values().sum::<usize>() + size > limit {
                     self.capture_issue = Some(Fault::Busy);
                     self.live.note = Some("已有大图待处理，已跳过本条");
                     return;
@@ -103,6 +128,7 @@ impl<H: Host> Session<H> {
                     answers: vec![],
                 };
                 let purpose = Purpose::Capture {
+                    stamp,
                     generation,
                     protected: snap.protected,
                     deadline: Instant::now() + OP_LIMIT,
@@ -120,26 +146,37 @@ impl<H: Host> Session<H> {
                     self.capture_issue = Some(Fault::Busy);
                     self.live.note = Some("处理繁忙，这一条未保存");
                 } else {
-                    self.live.observations.push_back(size);
+                    self.live.observations.insert(stamp.id, size);
                 }
                 return;
             }
         }
-        self.commit_capture(generation, snap, vec![]);
+        self.commit_capture(stamp, generation, snap, vec![]);
     }
 
-    fn commit_capture(&mut self, g: u64, snap: Snapshot, applied: Vec<crate::rules::Pin>) {
+    fn commit_capture(
+        &mut self,
+        stamp: RecordStamp,
+        g: u64,
+        snap: Snapshot,
+        applied: Vec<crate::rules::Pin>,
+    ) {
         if self.is_saved() {
-            self.persist_capture(g, snap, applied);
+            self.persist_capture(stamp, g, snap, applied);
             return;
         }
         match self
             .history
-            .record(snap.data, snap.origin, snap.protected, applied)
+            .record_at(stamp, snap.data, snap.origin, snap.protected, applied)
         {
-            Ok(id) if self.local.capture == Some(g) => self.latest = Some((g, id)),
-            Ok(_) => (),
-            Err(e) => self.capture_issue = Some(e),
+            Ok(id) => {
+                self.on_saved(id);
+                if self.local.capture == Some(g) {
+                    self.latest = Some((g, id));
+                }
+            }
+            Err(e) if self.local.capture == Some(g) => self.capture_issue = Some(e),
+            Err(_) => (),
         }
         self.reconcile_history();
     }
@@ -164,6 +201,7 @@ impl<H: Host> Session<H> {
             answers: vec![],
         };
         let purpose = Purpose::Save {
+            stamp: self.reserve_entry()?,
             request,
             parent,
             protected,
@@ -226,12 +264,14 @@ impl<H: Host> Session<H> {
         let out = done.outcome;
         match done.purpose {
             Purpose::Capture {
+                stamp,
                 generation,
                 protected,
                 deadline,
             } => {
-                self.live.observations.pop_front();
-                if self.recording != Recording::On {
+                if self.live.observations.remove(&stamp.id).is_none()
+                    || self.recording != Recording::On
+                {
                     return;
                 }
                 let latest = self.local.capture == Some(generation);
@@ -267,6 +307,7 @@ impl<H: Host> Session<H> {
                     }
                 }
                 self.commit_capture(
+                    stamp,
                     generation,
                     Snapshot {
                         data: owned(history),
@@ -278,6 +319,7 @@ impl<H: Host> Session<H> {
                 );
             }
             Purpose::Save {
+                stamp,
                 request,
                 parent,
                 protected,
@@ -290,6 +332,7 @@ impl<H: Host> Session<H> {
                 if let Some(data) = out.history {
                     self.enqueue(
                         Command::Edit(Edit::SaveCopy {
+                            stamp,
                             data,
                             source: parent,
                             protected,
@@ -406,3 +449,6 @@ impl<H: Host> Session<H> {
         });
     }
 }
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod arrival;

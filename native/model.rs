@@ -206,7 +206,10 @@ impl Payload {
 /// after an insertion, deletion or a filter change.
 #[derive(Clone)]
 pub struct Entry {
+    /// Monotonic observation order. Never reassign an ID when a job finishes.
     pub id: u64,
+    /// Publication order is independent of observation order.
+    pub committed: u64,
     pub data: Arc<Payload>,
     pub origin: Origin,
     pub seen: Instant,
@@ -223,6 +226,7 @@ impl Entry {
     pub fn same_run(&self, other: &Self) -> bool {
         self.protected == other.protected
             && self.origin == other.origin
+            && self.group == other.group
             && self.applied == other.applied
             && self.data == other.data
     }
@@ -244,7 +248,7 @@ impl Entry {
             return Err(Fault::Invalid);
         }
         if let Some(group) = &self.group
-            && (!self.favorite || group_name(group)? != group)
+            && group_name(group)? != group
         {
             return Err(Fault::Invalid);
         }
@@ -266,11 +270,31 @@ pub(crate) fn group_name(input: &str) -> Result<&str, Fault> {
     Ok(name)
 }
 
+/// Issued once before asynchronous processing. Omitted observations may
+/// leave gaps. No payload, permission or system generation lives in this value.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordStamp {
+    pub id: u64,
+    pub created_ms: u64,
+    pub seen: Instant,
+}
+
+impl RecordStamp {
+    pub fn new(id: u64) -> Self {
+        Self {
+            id,
+            created_ms: now_ms(),
+            seen: Instant::now(),
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct History {
     rows: VecDeque<Arc<Entry>>,
     size: usize,
     serial: u64,
+    committed: u64,
     persistent: bool,
 }
 
@@ -294,10 +318,14 @@ impl History {
     /// Observation order survives gaps, even if deletion removed the newest
     /// event. Wall time determines expiry and never determines order.
     pub fn from_parts(serial: u64, rows: Vec<Arc<Entry>>) -> Result<Self, Fault> {
+        // No uncommitted job can survive a restart. Advance both frontiers
+        // past all old events, including any observations that were skipped.
         let mut history = Self {
             serial,
+            committed: serial,
             ..Self::persistent()
         };
+        let mut commits = HashSet::new();
         let (now, seen) = (now_ms(), Instant::now());
         let mut previous = None;
         let mut contents = HashMap::new();
@@ -306,6 +334,9 @@ impl History {
         let mut checked = HashMap::<_, (bool, Arc<Payload>)>::new();
         for row in &rows {
             if row.id == 0
+                || row.committed == 0
+                || row.committed > serial
+                || !commits.insert(row.committed)
                 || row.id > serial
                 || previous.is_some_and(|p| row.id >= p)
                 || row.created_ms == 0
@@ -364,13 +395,31 @@ impl History {
         applied: Vec<crate::rules::Pin>,
     ) -> Result<u64, Fault> {
         let id = self.serial.checked_add(1).ok_or(Fault::TooLarge)?;
+        self.record_at(RecordStamp::new(id), data, origin, protected, applied)
+    }
+
+    pub(crate) fn record_at(
+        &mut self,
+        stamp: RecordStamp,
+        data: Payload,
+        origin: Origin,
+        protected: bool,
+        applied: Vec<crate::rules::Pin>,
+    ) -> Result<u64, Fault> {
+        let id = stamp.id;
+        let committed = self.committed.checked_add(1).ok_or(Fault::TooLarge)?;
+        let high = self.serial.max(id);
+        if id == 0 || committed > high || self.index(id).is_some() {
+            return Err(Fault::Expired);
+        }
         let mut row = Entry {
             id,
+            committed,
             data: Arc::new(data),
             origin,
             protected,
-            seen: Instant::now(),
-            created_ms: now_ms(),
+            seen: stamp.seen,
+            created_ms: stamp.created_ms,
             favorite: false,
             group: None,
             applied,
@@ -388,8 +437,14 @@ impl History {
             row.data = peer.data.clone();
         }
         let bytes = row.data.size();
-        let now = row.created_ms;
+        let now = now_ms();
+        let pos = self.rows.partition_point(|e| e.id > id);
         if self.persistent {
+            // An observation may have waited through suspension or a clock
+            // change. A record purged on insertion is not a successful save.
+            if row.created_ms > now || row.expired(now) {
+                return Err(Fault::Expired);
+            }
             // Reject before evicting anything or spending a serial.
             if self.size + bytes > PERSISTENT_BYTES {
                 let mut charged = HashSet::new();
@@ -405,6 +460,20 @@ impl History {
             if bytes > HISTORY_BYTES {
                 return Err(Fault::TooLarge);
             }
+            // Never evict a newer entry to make room for a stale slow image.
+            if pos >= HISTORY_LIMIT
+                || pos > 0
+                    && self
+                        .rows
+                        .iter()
+                        .take(pos)
+                        .map(|e| e.data.size())
+                        .sum::<usize>()
+                        + bytes
+                        > HISTORY_BYTES
+            {
+                return Err(Fault::Expired);
+            }
             // The session-only budget is per observation, including repeats.
             while self.rows.len() >= HISTORY_LIMIT || self.size + bytes > HISTORY_BYTES {
                 if let Some(old) = self.rows.pop_back() {
@@ -415,9 +484,22 @@ impl History {
             }
             self.size += bytes;
         }
-        self.serial = id;
-        self.rows.push_front(Arc::new(row));
-        self.prune(now);
+        if pos > 0 && self.persistent {
+            // Test retention before publishing a late insert. A rejected
+            // observation must not spend a commit or prune unrelated rows.
+            let mut candidate = self.clone();
+            candidate.rows.insert(pos, Arc::new(row));
+            candidate.prune(now);
+            if candidate.get(id).is_none() {
+                return Err(Fault::Expired);
+            }
+            *self = candidate;
+        } else {
+            self.rows.insert(pos, Arc::new(row));
+            self.prune(now);
+        }
+        self.serial = high;
+        self.committed = committed;
         Ok(id)
     }
 
@@ -479,7 +561,6 @@ impl History {
         let row = self.edit(id, now)?;
         row.favorite = on;
         if !on {
-            row.group = None;
             self.prune(now);
         }
         Ok(())
@@ -491,11 +572,7 @@ impl History {
             .map(group_name)
             .transpose()?
             .map(str::to_owned);
-        let row = self.edit(id, now_ms())?;
-        if group.is_some() {
-            row.favorite = true;
-        }
-        row.group = group;
+        self.edit(id, now_ms())?.group = group;
         Ok(())
     }
 
@@ -528,8 +605,14 @@ impl History {
             .filter(move |e| !now.is_some_and(|t| e.expired(t)))
     }
 
-    pub fn count_after(&self, id: u64) -> usize {
-        self.live().take_while(|r| r.id > id).count()
+    pub fn count_after(&self, sequence: u64) -> usize {
+        if sequence >= self.committed {
+            return 0;
+        }
+        self.live().filter(|r| r.committed > sequence).count()
+    }
+    pub fn committed(&self) -> u64 {
+        self.committed
     }
 
     pub fn newest(&self) -> u64 {

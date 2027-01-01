@@ -101,6 +101,7 @@ impl<H: Host> Session<H> {
             .transpose()?;
         let item = Entry {
             id: 0,
+            committed: 0,
             data: Arc::new(data),
             origin: Origin::Manual,
             protected: self.policy.mask.is_some() || original.is_some_and(|v| v.protected),
@@ -119,6 +120,7 @@ impl<H: Host> Session<H> {
         // enable the original rich representation or retain a history ID.
         let item = Entry {
             id: 0,
+            committed: 0,
             data: Arc::new(Payload::plain(snapshot.data.text)),
             origin: snapshot.origin,
             protected: snapshot.protected,
@@ -206,8 +208,10 @@ impl<H: Host> Session<H> {
             self.wake();
             return Ok(());
         }
+        let stamp = self.reserve_entry()?;
         self.enqueue(
             Command::Edit(Edit::SaveCopy {
+                stamp,
                 data,
                 source: parent,
                 protected,

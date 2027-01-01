@@ -135,6 +135,9 @@ pub(super) struct Keys {
 }
 
 impl Keys {
+    pub(super) fn installed(&self) -> bool {
+        self.handler.is_some()
+    }
     pub(super) fn install() -> Self {
         let specs = [
             Spec {

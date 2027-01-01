@@ -394,6 +394,12 @@ fn source_check_replays_all_guards_without_changing_the_reviewed_sample_or_live_
     example.source = "Editor".into();
     let report = env.simulate(71, pin, &example, || true).unwrap();
     let check = report.source_check.unwrap();
+    assert!(
+        report
+            .cases
+            .iter()
+            .all(|c| c.history.is_none() && c.system.is_none() && c.output.is_none())
+    );
     assert!(report.positive && report.request == 71);
     assert!(check.unverified.contains("阻止保存") && check.reason.contains("一律"));
     assert!(check.hide_outputs && report.history.is_none() && report.system.is_none());
@@ -799,4 +805,180 @@ fn automatic_copy_uses_definition_defaults_and_rechecks_protection_between_steps
     assert!(!actual.transient);
     assert!(actual.history.unwrap().text == report.history.unwrap());
     assert!(actual.system.unwrap().text == report.system.unwrap());
+}
+
+#[test]
+fn u07_rows_use_real_conditions_and_do_not_publish_a_failed_main_sample() {
+    let mut book = Book::default();
+    let mut candidate = Spec {
+        hook: Hook::Paste,
+        ..Spec::default()
+    };
+    candidate.conditions.tests.extend([
+        test(Field::Source, "Browser"),
+        test(Field::Target, "Obsidian"),
+    ]);
+    let id = publish(&mut book, None, candidate);
+    let mut env = environment(book, Catalog::default());
+    let mut primary = sample("https://example.com/doc?id=7&utm_source=a#here");
+    primary.source = "Browser".into();
+    primary.target = "Obsidian".into();
+    let report = env.simulate(1, id, &primary, || true).unwrap();
+    assert!(report.positive && report.cases.len() == 4);
+    let rows = &report.cases;
+    assert_eq!(
+        rows.iter().map(|c| c.condition).collect::<Vec<_>>(),
+        ["命中", "未命中", "无法判定", "命中"]
+    );
+    assert!(rows[0].output.as_ref().unwrap().excerpt == "https://example.com/doc?id=7#here");
+    assert!(
+        rows[1].reason.contains("目标")
+            && rows[1].completed == 0
+            && !rows[1].output.as_ref().unwrap().changed
+    );
+    assert!(rows[2].reason.contains("来源") && rows[2].completed == 0);
+    assert!(rows[3].reason.contains("签名") && rows[3].skipped == 1 && rows[3].completed == 0);
+    assert!(
+        rows[3]
+            .output
+            .as_ref()
+            .unwrap()
+            .excerpt
+            .contains("signature=sample#here")
+    );
+    assert!(rows.iter().all(|r| r.planned == [0, 1, 1]));
+    env.policy.strict = true;
+    let strict = env.simulate(2, id, &primary, || true).unwrap();
+    assert!(
+        strict.positive && strict.cases[2].output.is_none() && strict.cases[2].planned == [0; 3]
+    );
+    assert!(strict.cases[2].reason.contains("严格"));
+    env.policy.strict = false;
+    let mut draft = Spec {
+        hook: Hook::Paste,
+        ..Spec::default()
+    };
+    draft.conditions.tests.push(test(
+        Field::Target,
+        if cfg!(windows) {
+            "WeChat.exe"
+        } else {
+            "微信"
+        },
+    ));
+    let mut b = Book::default();
+    let id = publish(&mut b, None, draft);
+    let other = environment(b, Catalog::default())
+        .simulate(3, id, &primary, || true)
+        .unwrap();
+    assert!(
+        !other.positive
+            && other.cases[1].completed == 1
+            && other.cases[1].output.as_ref().unwrap().changed
+    );
+}
+
+#[test]
+fn u21_unconditional_and_intercepted_cases_have_no_manufactured_misses_or_egress() {
+    let mut b = Book::default();
+    let id = publish(
+        &mut b,
+        None,
+        rule("trim", Hook::Copy, vec![action(Action::Trim, Route::Both)]),
+    );
+    let mut env = environment(b, Catalog::default());
+    for configured in [false, true] {
+        if configured {
+            env.policy.excluded.push("PrivateApp".into());
+        }
+        let before = env.policy.clone();
+        let report = env.simulate(1, id, &sample("  sample  "), || true).unwrap();
+        assert!(report.positive && report.cases.len() == 3 && env.policy == before);
+        let rows = &report.cases;
+        assert_eq!(rows[0].planned, [1, 1, 0]);
+        assert!(rows[0].completed == 2 && rows[0].history.as_ref().unwrap().excerpt == "sample");
+        assert!(
+            rows[1].condition == "命中" && rows[1].completed == 2 && rows[1].planned == [1, 0, 0]
+        );
+        let blocked = &rows[2];
+        assert_eq!(blocked.label.contains("假设"), !configured);
+        assert!(
+            blocked.condition == "隐私拦截" && blocked.planned == [0; 3] && blocked.completed == 0
+        );
+        assert!(blocked.history.is_none() && blocked.system.is_none() && blocked.output.is_none());
+    }
+    let mut blocked = sample(" sample ");
+    blocked.source = "PrivateApp".into();
+    let report = env.simulate(2, id, &blocked, || true).unwrap();
+    assert!(!report.positive && report.cases.is_empty() && report.trace.is_empty());
+}
+
+#[test]
+fn generated_cases_cannot_borrow_answers_and_cannot_bypass_a_stop() {
+    let mut b = Book::default();
+    let mut stop = rule(
+        "stop",
+        Hook::Paste,
+        vec![action(Action::Trim, Route::History)],
+    );
+    stop.stop = true;
+    stop.conditions.tests.push(test(Field::Target, "Editor"));
+    publish(&mut b, None, stop);
+    let later = publish(
+        &mut b,
+        None,
+        rule(
+            "need",
+            Hook::Paste,
+            vec![Step::new(Op::Template(Pin { id: 0, revision: 1 }))],
+        ),
+    );
+    let mut primary = sample("https://example.com/view");
+    primary.target = "Editor".into();
+    primary.answers = vec![vec![Some("primary answer".into())]];
+    let env = environment(b, Catalog::default());
+    let r = env.simulate(1, later, &primary, || true).unwrap();
+    assert!(!r.positive && r.cases[0].condition == "未到达");
+    assert!(r.cases[1].reason.contains("必填") && r.cases[1].output.is_none());
+    assert_eq!(r.cases[1].planned, [0; 3]);
+    assert!(r.cases[2].condition == "未到达" && r.cases[3].condition == "未到达");
+    primary.target = "Different".into();
+    let r = env.simulate(2, later, &primary, || true).unwrap();
+    assert!(
+        r.positive
+            && r.cases[0]
+                .output
+                .as_ref()
+                .unwrap()
+                .excerpt
+                .contains("primary answer")
+    );
+    assert!(
+        r.cases
+            .iter()
+            .skip(1)
+            .all(|c| c.output.is_none() && c.reason.contains("必填"))
+    );
+}
+
+#[test]
+fn comparisons_count_physical_lines_and_never_relabel_the_same_target() {
+    let mut b = Book::default();
+    let mut spec = rule(
+        "paste",
+        Hook::Paste,
+        vec![action(Action::Upper, Route::History)],
+    );
+    spec.conditions.tests.push(test(Field::Target, "微信"));
+    let id = publish(&mut b, None, spec);
+    let env = environment(b, Catalog::default());
+    for target in ["微信", "WeChat.EXE", "com.tencent.xinWeChat", "Weixin.exe"] {
+        let mut main = sample("one\rtwo\r\nthree\nfour\r");
+        main.target = target.into();
+        let report = env.simulate(4, id, &main, || true).unwrap();
+        assert_eq!(report.positive, target == "微信");
+        assert_eq!(report.cases[0].output.as_ref().unwrap().lines, 4);
+        assert_ne!(report.cases[1].label, "改投微信");
+        assert_eq!(report.cases[1].condition, "未命中");
+    }
 }

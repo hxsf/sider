@@ -197,24 +197,47 @@ impl Conditions {
         source: &Origin,
         target: Option<&str>,
     ) -> (Truth, bool) {
+        let (result, target_only, _) = self.decision(data, source, target);
+        (result, target_only)
+    }
+
+    /// Preserve the decisive field during the same bounded evaluation. A
+    /// diagnostic must not run the expression a second time.
+    pub(super) fn decision(
+        &self,
+        data: &Payload,
+        source: &Origin,
+        target: Option<&str>,
+    ) -> (Truth, bool, Option<Field>) {
         if self.check_limits().is_err() {
-            return (Truth::Unknown, false);
+            return (Truth::Unknown, false, None);
         }
         let mut result = Truth::from(self.mode == MatchMode::All);
+        let mut unknown = None;
         for test in &self.tests {
             match (self.mode, test.evaluate(data, source, target)) {
-                (MatchMode::All, Truth::No) => return (Truth::No, false),
+                (MatchMode::All, Truth::No) => return (Truth::No, false, Some(test.field)),
                 (MatchMode::Any, Truth::Yes) if test.field != Field::Target => {
-                    return (Truth::Yes, false);
+                    return (Truth::Yes, false, Some(test.field));
                 }
                 (MatchMode::Any, Truth::Yes) => result = Truth::Yes,
                 (_, Truth::Unknown) if self.mode == MatchMode::All || result != Truth::Yes => {
                     result = Truth::Unknown;
+                    unknown.get_or_insert(test.field);
                 }
                 _ => (),
             }
         }
-        (result, self.mode == MatchMode::Any && result == Truth::Yes)
+        let target_only = self.mode == MatchMode::Any && result == Truth::Yes;
+        (
+            result,
+            target_only,
+            if target_only {
+                Some(Field::Target)
+            } else {
+                unknown
+            },
+        )
     }
 }
 

@@ -1,5 +1,4 @@
-//! U07/U21. The table is one actual report in execution order. Its rows
-//! are not additional cases or independent proofs for publication.
+//! U07/U21. The selected sample alone supplies the reviewed proof.
 use super::*;
 use std::ops::Range;
 
@@ -17,7 +16,7 @@ impl Lab {
         let mut back = false;
         ui.row()
             .w_fill()
-            .h(if dense { 40 } else { 51 })
+            .h(if dense { 38 } else { 44 })
             .items_center()
             .gap(12)
             .children(|ui| {
@@ -39,7 +38,7 @@ impl Lab {
         let mut changed = false;
         ui.row()
             .w_fill()
-            .h(if dense { 46 } else { 55 })
+            .h(if dense { 43 } else { 49 })
             .gap(10)
             .px(13)
             .rounded(10)
@@ -51,20 +50,22 @@ impl Lab {
                     .w(280)
                     .children(|ui| changed |= self.presets(ui, busy));
                 if self.hook != Hook::Flow {
-                    let mut field = |ui: &mut Ui<'_>, label: &str, value: &mut String| {
-                        ui.text(label).font_medium().text_color(TEAL).text_size(13);
-                        changed |= ui
-                            .text_input(value)
-                            .aria_label(label)
-                            .placeholder("留空为未知")
-                            .small()
-                            .w_fill()
-                            .max_length(257)
-                            .changed();
-                    };
-                    field(ui, "模拟来源", &mut self.sample.source);
+                    let mut field =
+                        |ui: &mut Ui<'_>, label: &str, value: &mut String, field: Field| {
+                            ui.text(label).font_medium().text_color(TEAL).text_size(13);
+                            changed |= ui
+                                .text_input(value)
+                                .aria_label(label)
+                                .placeholder("留空为未知")
+                                .small()
+                                .w_fill()
+                                .max_length(257)
+                                .changed();
+                            changed |= apps::pick(ui, s, field, value, label, busy);
+                        };
+                    field(ui, "模拟来源", &mut self.sample.source, Field::Source);
                     if self.hook == Hook::Paste {
-                        field(ui, "模拟目标", &mut self.sample.target);
+                        field(ui, "模拟目标", &mut self.sample.target, Field::Target);
                     }
                 } else {
                     ui.spacer();
@@ -78,23 +79,22 @@ impl Lab {
             }
             deletion(&self.sample.text, r.output.as_deref()?)
         });
-        let sample_height = if dense {
-            47
-        } else if self.hook == Hook::Copy {
-            94
-        } else {
-            54
+        let sample_height = match (dense, self.hook) {
+            (_, Hook::Copy) => 88,
+            (true, _) => 40,
+            (false, _) => 50,
         };
         ui.row()
             .w_fill()
             .gap(8)
-            .h(sample_height + 14)
+            .h(sample_height + 10)
             .items_center()
             .children(|ui| {
-                ui.text(if difference.is_some() {
-                    "输入差异"
-                } else {
-                    "输入"
+                ui.text(match (self.comparing, difference.is_some()) {
+                    (true, true) => "主样本差异",
+                    (true, false) => "主样本输入",
+                    (false, true) => "输入差异",
+                    (false, false) => "输入",
                 })
                 .w(96)
                 .text_color(MUTED)
@@ -153,7 +153,7 @@ impl Lab {
             });
             return Some(changed);
         };
-        summary(ui, report, self.current, s.rules(), dense);
+        summary(ui, report, self.current, s.rules(), dense, self.comparing);
         line(ui);
         ui.row()
             .w_fill()
@@ -164,40 +164,63 @@ impl Lab {
                 ui.text("校验摘要").font_semibold().text_size(16);
                 let (status, color) = if report.positive {
                     (
-                        if report.source_check.is_some() {
+                        if self.comparing {
+                            "主样本通过"
+                        } else if report.source_check.is_some() {
                             "样本通过"
                         } else {
                             "联测通过"
                         },
                         TEAL,
                     )
+                } else if self.comparing {
+                    ("主样本未通过", WARN)
                 } else {
                     ("未通过", WARN)
                 };
                 ui.text(status).text_size(13).text_color(color);
-                ui.spacer();
-                for (label, output) in [("执行轨迹", false), ("输出对照", true)] {
-                    let b = ui.button(label).small().disabled(busy);
-                    if (if self.outputs == output {
-                        b.primary()
+                if self.comparing {
+                    let advisory = if self.hook == Hook::Copy && report.source_check.is_some() {
+                        "仅主样本用于发布。实际来源可能未核实，请查看轨迹。"
+                    } else if self.hook == Hook::Copy {
+                        "仅主样本用于发布。对照不读写系统。"
                     } else {
-                        b.outline()
-                    })
-                    .clicked()
-                    {
-                        self.outputs = output;
-                    }
-                }
-            });
-        ui.key(("desktop-trial", report.request, self.outputs), |ui| {
-            ui.scroll().fill().gap(4).children(|ui| {
-                if self.outputs {
-                    output_details(ui, report);
+                        "仅主样本用于发布。按确认粘贴估算，模拟身份不作凭据。"
+                    };
+                    ui.text(advisory)
+                        .text_color(MUTED)
+                        .text_size(13)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(advisory);
                 } else {
-                    trace(ui, report);
+                    ui.spacer();
                 }
+                self.tabs(ui, Some(report), busy, false);
             });
-        });
+        ui.key(
+            (
+                "desktop-trial",
+                report.request,
+                self.outputs,
+                self.comparing,
+                self.expanded,
+            ),
+            |ui| {
+                ui.scroll()
+                    .fill()
+                    .gap(if self.comparing { 0 } else { 4 })
+                    .children(|ui| {
+                        if self.comparing && self.comparison_available(report) {
+                            self.matrix(ui, report, true, busy);
+                        } else if self.outputs {
+                            output_details(ui, report);
+                        } else {
+                            trace(ui, report);
+                        }
+                    });
+            },
+        );
         Some(changed)
     }
 }
@@ -221,7 +244,7 @@ fn deletion(input: &str, output: &str) -> Option<Range<usize>> {
     (input.get(end..) == output.get(start..)).then_some(start..end)
 }
 
-fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool) {
+fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool, comparing: bool) {
     if hidden(r) {
         ui.text("有禁止保存的情况，已隐藏输出正文")
             .font_medium()
@@ -234,13 +257,47 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool)
             .items_center()
             .h(33)
             .children(|ui| {
-                ui.text("输出").w(96).text_color(MUTED);
+                ui.text(if comparing {
+                    "主样本输出"
+                } else {
+                    "输出"
+                })
+                .w(96)
+                .text_color(MUTED);
                 ui.text(prefix(output, 2048))
                     .mono()
                     .text_color(TEAL)
                     .w_fill()
                     .truncate()
                     .tooltip("在「输出对照」核对完整预览");
+            });
+    } else if dense && comparing && r.history.is_some() {
+        ui.row()
+            .w_fill()
+            .h(32)
+            .items_center()
+            .rounded(7)
+            .bg(PALE)
+            .gap(18)
+            .px(12)
+            .children(|ui| {
+                ui.text(format!(
+                    "主样本历史候选 · {} 行",
+                    r.cases
+                        .first()
+                        .and_then(|row| row.history.as_ref())
+                        .map_or(0, |v| v.lines)
+                ))
+                .text_color(TEAL)
+                .font_medium();
+                ui.text(if r.system.is_some() {
+                    "主样本剪贴板候选 · 仅供模拟"
+                } else {
+                    "主样本剪贴板候选 · 不回写"
+                })
+                .text_color(INK);
+                ui.spacer();
+                ui.text("点样本名查看候选").text_color(MUTED).text_size(13);
             });
     } else if r.history.is_some() || r.system.is_some() {
         ui.row()
@@ -249,8 +306,24 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool)
             .h(if dense { 68 } else { 85 })
             .children(|ui| {
                 for (i, (label, data, absent)) in [
-                    ("历史候选", &r.history, "无历史输出"),
-                    ("剪贴板候选", &r.system, "不回写"),
+                    (
+                        if comparing {
+                            "主样本历史候选"
+                        } else {
+                            "历史候选"
+                        },
+                        &r.history,
+                        "无历史输出",
+                    ),
+                    (
+                        if comparing {
+                            "主样本剪贴板候选"
+                        } else {
+                            "剪贴板候选"
+                        },
+                        &r.system,
+                        "不回写",
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -274,6 +347,9 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool)
                         });
                 }
             });
+    }
+    if comparing {
+        return;
     }
     let stopped = r.stopped_by.and_then(|pin| {
         Some(format!(

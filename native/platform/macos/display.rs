@@ -15,6 +15,48 @@ pub(super) fn pointer_screen(
         })
 }
 
+/// AX uses logical screen coordinates with the origin at the top left of
+/// the primary display. Pick the display containing the largest visible part
+/// of the captured window, even when its geometric centre falls in a gap.
+pub(super) fn target_screen(
+    primary_top: f64,
+    (left, top, width, height): (f64, f64, f64, f64),
+    screens: impl Iterator<Item = (f64, f64, f64, f64)>,
+) -> Option<(f32, f32)> {
+    if width <= 0.
+        || height <= 0.
+        || ![
+            left,
+            top,
+            width,
+            height,
+            left + width,
+            top + height,
+            primary_top,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        return None;
+    }
+    let mut best = 0.;
+    let mut centre = None;
+    for (x, y, w, h) in screens {
+        let sy = primary_top - y - h;
+        let overlap_x = ((left + width).min(x + w) - left.max(x)).max(0.);
+        let overlap_y = ((top + height).min(sy + h) - top.max(sy)).max(0.);
+        let area = overlap_x * overlap_y;
+        if area > best && area.is_finite() {
+            let point = ((x + w / 2.) as f32, (sy + h / 2.) as f32);
+            if point.0.is_finite() && point.1.is_finite() {
+                centre = Some(point);
+                best = area;
+            }
+        }
+    }
+    centre
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -27,6 +69,22 @@ mod tests {
             (0., -1080., 1920., 1080.),
         ];
         pointer_screen(900., point, screens.into_iter())
+    }
+
+    #[test]
+    fn target_geometry_wins_over_the_pointer_only_for_an_attached_screen() {
+        let screens = [
+            (0., 0., 1440., 900.),
+            (-1920., -180., 1920., 1080.),
+            (0., 900., 1280., 720.),
+        ];
+        let target = |rect| target_screen(900., rect, screens.into_iter());
+        assert_eq!(target((-610., 40., 740., 400.)), Some((-960., 540.)));
+        assert_eq!(target((-20., 80., 1440., 810.)), Some((720., 450.)));
+        assert_eq!(target((15., -620., 1100., 730.)), Some((640., -360.)));
+        assert_eq!(target((1440., 80., 240., 240.)), None);
+        assert_eq!(target((0., f64::NAN, 10., 50.)), None);
+        assert_eq!(target((5., 20., -1., 40.)), None);
     }
 
     #[test]

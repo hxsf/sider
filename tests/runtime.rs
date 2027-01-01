@@ -402,6 +402,7 @@ fn repeated_large_text_restores_and_matches_each_event_in_frozen_order() {
         .map(|id| {
             Arc::new(Entry {
                 id,
+                committed: id,
                 data: data.clone(),
                 origin: Origin::Unknown,
                 seen: Instant::now(),

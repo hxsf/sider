@@ -11,6 +11,7 @@ use crate::{
 };
 use std::sync::Arc;
 
+mod cases;
 mod source_check;
 use source_check::Trial;
 
@@ -98,6 +99,7 @@ impl Outcome {
             output: self.output.map(text),
             missing: self.missing,
             source_check: None,
+            cases: Vec::new(),
         }
     }
 }
@@ -348,14 +350,18 @@ impl Environment {
                     continue;
                 }
                 // Evaluate every predicate against the original approved input.
-                let (match_state, target_only) = spec.conditions.evaluate_with_reason(
-                    &input.data,
-                    &input.source,
-                    input.target.as_deref(),
-                );
+                let (match_state, target_only, field) =
+                    spec.conditions
+                        .decision(&input.data, &input.source, input.target.as_deref());
                 if simulation {
                     if let Some(t) = &mut trial {
-                        t.condition(spec, proposal == Some(record.id), match_state, target_only);
+                        t.condition(
+                            spec,
+                            proposal == Some(record.id),
+                            match_state,
+                            target_only,
+                            field,
+                        );
                     }
                     job.result.trace.push(format!(
                         "{heading} · {}{}",
@@ -419,6 +425,23 @@ impl Environment {
                         let route = if copy { track.label() } else { "处理结果" };
                         match job.apply(&step, current) {
                             Ok((value, done)) => {
+                                if let Some(t) = &mut trial {
+                                    if done {
+                                        t.completed += 1;
+                                    } else {
+                                        t.skipped += 1;
+                                        if proposal == Some(record.id) && t.first_skip.is_none() {
+                                            t.first_skip = job.result.trace.last().cloned();
+                                        }
+                                    }
+                                    if proposal == Some(record.id)
+                                        && (!copy
+                                            || track != Route::System
+                                            || step.route != Route::Both)
+                                    {
+                                        t.actions.push(title.clone());
+                                    }
+                                }
                                 if simulation {
                                     job.result.trace.push(format!(
                                         "{route} · {title} · {}",
@@ -498,20 +521,7 @@ impl Environment {
         // copying their sample into an executable input. This metadata never
         // leaves the simulator or authorizes a read.
         let admits = |origin: &Origin| {
-            spec.hook == Hook::Flow
-                || self
-                    .policy
-                    .allows(&Meta {
-                        generation: 0,
-                        origin: origin.clone(),
-                        sensitive: false,
-                        own: false,
-                        text: true,
-                        html: sample.html.is_some(),
-                        image: None,
-                        complete: false,
-                    })
-                    .is_ok()
+            spec.hook == Hook::Flow || cases::admits(&self.policy, origin, sample.html.is_some())
         };
         if !admits(&source) {
             return wrong(if source == Origin::Unknown {
@@ -529,7 +539,7 @@ impl Environment {
             Err(_) => return wrong("请提供可用的隔离样本"),
         };
         let target = (!sample.target.trim().is_empty()).then(|| sample.target.trim().to_owned());
-        let mut input = Input {
+        let input = Input {
             data: protected,
             source,
             target,
@@ -556,9 +566,10 @@ impl Environment {
             if !live() {
                 return None;
             }
-            input.source = Origin::Unknown;
+            let mut unverified_input = input.clone();
+            unverified_input.source = Origin::Unknown;
             let mut other = trial.replay();
-            let unverified = run(&input, &mut other)?;
+            let unverified = run(&unverified_input, &mut other)?;
             Some(trial.compare(&result, &other, &unverified))
         };
         if !live() {
@@ -566,13 +577,22 @@ impl Environment {
         }
         // If either case excludes this sample, no candidate body may reach
         // the UI. Keep the reviewed result's qualification and fill state.
-        if comparison.as_ref().is_some_and(|c| c.hide_outputs) {
+        let hidden = comparison.as_ref().is_some_and(|c| c.hide_outputs);
+        let cases = self.compare_cases(
+            spec.hook,
+            selected.id,
+            (&input, &trial, &result),
+            hidden,
+            &live,
+        )?;
+        if hidden {
             result.history = None;
             result.system = None;
             result.output = None;
         }
         let mut report = result.report(request);
         report.source_check = comparison;
+        report.cases = cases;
         Some(report)
     }
 }

@@ -76,6 +76,7 @@ fn saved_library_reopens_with_order_settings_groups_and_shared_data() {
     let b = append(&mut db, SENTINEL);
     let mut next = db.state.clone();
     next.settings.recording = Recording::Paused;
+    next.history.set_favorite(a, true).unwrap();
     next.history
         .set_group(a, Some("private-test-group".into()))
         .unwrap();
@@ -361,7 +362,7 @@ fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_referenc
         db.db
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     db.finish().unwrap();
     tmp.check_files();
@@ -411,7 +412,7 @@ fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_referenc
         db.db
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        3
     );
     assert!(db.state.history.get(legacy).is_some());
     db.finish().unwrap();
@@ -442,3 +443,5 @@ fn incomplete_profile_is_identified_and_preserved_instead_of_reporting_disk_pres
     assert_eq!(fs::read_dir(&live).unwrap().count(), 1);
     assert_eq!(fs::read(data).unwrap(), b"incomplete fixture");
 }
+
+mod migration;

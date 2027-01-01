@@ -126,6 +126,30 @@ pub struct SourceCheck {
     pub hide_outputs: bool,
 }
 
+/// A bounded display sample of one permitted candidate, never a payload
+/// that can be passed to the clipboard, stored in history or published.
+pub struct TrialValue {
+    pub excerpt: String,
+    pub lines: usize,
+    pub changed: bool,
+}
+
+/// One dry-run row. Only Report carries the primary sample's proof.
+pub struct TrialRow {
+    pub label: &'static str,
+    pub condition: &'static str,
+    pub reason: String,
+    pub caution: bool,
+    pub history: Option<TrialValue>,
+    pub system: Option<TrialValue>,
+    pub output: Option<TrialValue>,
+    pub completed: usize,
+    pub skipped: usize,
+    /// Candidate saves, writes and paste requests if the user confirms.
+    /// A system rewrite still requires a separate opt-in.
+    pub planned: [u8; 3],
+}
+
 pub struct Report {
     pub request: u64,
     pub positive: bool,
@@ -139,6 +163,7 @@ pub struct Report {
     pub output: Option<String>,
     pub missing: Option<Missing>,
     pub source_check: Option<SourceCheck>,
+    pub cases: Vec<TrialRow>,
 }
 
 pub(crate) struct Simulation {

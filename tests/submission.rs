@@ -297,11 +297,13 @@ fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
     assert_eq!(r.app.last_receipt, Some(Receipt::Dispatched));
     assert_eq!(r.app.send_attempt_count, 1);
     assert_eq!(r.app.sent_count, 1);
+    let operation = r.app.last_paste_operation().expect("one afterPaste");
     r.app.show_pending_notice();
     r.app.show_pending_notice();
     assert_eq!(r.host.state().notices, [Notice::Dispatched]);
     r.app.open(r.host.invocation());
     assert_eq!(r.app.submit(Intent::Copy, key), Err(Fault::Expired));
+    assert_eq!(r.app.last_paste_operation(), Some(operation));
     let s = r.host.state();
     assert_eq!(s.reads, 1);
     assert_eq!(s.restores, 1);
@@ -786,6 +788,7 @@ fn zero_or_ambiguous_sends_do_not_emit_after_paste() {
         r.settled();
         assert_eq!(r.app.last_receipt, Some(expected));
         assert_eq!(r.app.send_attempt_count, attempts);
+        assert!(r.app.last_paste_operation().is_none());
         assert_eq!(r.app.sent_count, 0);
         assert_eq!(r.app.send_unknown_count, u64::from(reply == Sent::Unknown));
         assert_eq!((r.app.stats().1, r.app.verified_writes()), (1, 1));

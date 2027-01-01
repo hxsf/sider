@@ -45,7 +45,12 @@ impl Panel {
         let mut editing = false;
         let n = s.new_items();
         ui.row().w(if w >= 1200. { 12 } else { 1 });
-        if tab(ui, "历史", !s.favorites_only(), busy) {
+        if tab(
+            ui,
+            "历史",
+            !s.favorites_only() && s.current_group().is_none(),
+            busy,
+        ) {
             if s.is_saved() {
                 s.set_favorites_only(false);
             }
@@ -66,14 +71,20 @@ impl Panel {
             }
         }
         if s.is_saved() {
-            if s.favorites_only() || s.groups().len() > 1 {
+            let groups = s.groups();
+            if groups.len() > 1
+                || s.favorites_only() && !groups.is_empty()
+                || groups
+                    .first()
+                    .is_some_and(|name| matches!(name.as_str(), "历史" | "收藏" | "模板"))
+            {
                 let (filter, focus) =
                     library::filter(ui, s, if w < 1280. { 900. } else { w }, false);
                 changed |= filter;
                 editing |= focus;
-            } else if let Some(group) = s.groups().into_iter().next() {
+            } else if let Some(group) = groups.into_iter().next() {
                 let label = display_name(&group, 5);
-                if tab(ui, &label, false, busy) {
+                if tab(ui, &label, s.current_group() == Some(group.as_str()), busy) {
                     s.filter_group(Some(group));
                     changed = true;
                 }

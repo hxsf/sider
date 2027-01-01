@@ -25,6 +25,8 @@ unsafe extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> Ref;
     fn AXUIElementCreateSystemWide() -> Ref;
     fn AXUIElementGetTypeID() -> usize;
+    fn AXValueGetTypeID() -> usize;
+    fn AXValueGetValue(value: Ref, kind: u32, out: Ref) -> u8;
     fn AXUIElementSetMessagingTimeout(element: Ref, seconds: f32) -> i32;
     fn AXUIElementGetPid(element: Ref, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(element: Ref, name: Ref, out: *mut Ref) -> i32;
@@ -239,6 +241,7 @@ pub(super) struct Session {
     app: Retained<NSRunningApplication>,
     element: Element,
     window: Owned,
+    panel_center: Option<(f32, f32)>,
     control: Owned,
     watch: Watch,
     guard: Guard,
@@ -264,9 +267,52 @@ fn ax_front_pid() -> Option<i32> {
     focused.element_pid()
 }
 
-fn input_available() -> bool {
+pub(super) fn input_restricted() -> bool {
     // SAFETY: query the system's secure-input flag, without reading any keys.
-    trusted() && unsafe { IsSecureEventInputEnabled() } == 0
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+fn input_available() -> bool {
+    trusted() && !input_restricted()
+}
+
+// Geometry is optional and only taken from the already identified focused
+// window. There is no window enumeration and no request for document data.
+fn panel_center(window: &Element) -> Option<(f32, f32)> {
+    use objc2_foundation::{NSPoint, NSSize};
+    let screens = objc2_app_kit::NSScreen::screens(MainThreadMarker::new()?);
+    if screens.len() < 2 {
+        return None;
+    }
+    // SAFETY: capture checked that the value was an AX window of the live
+    // process. Limit each of the two geometry probes to a short IPC timeout.
+    if unsafe { AXUIElementSetMessagingTimeout(window.0.raw(), 0.005) } != 0 {
+        return None;
+    }
+    let pos = window.attr(ns_string!("AXPosition")).ok()?;
+    let size = window.attr(ns_string!("AXSize")).ok()?;
+    let mut p = NSPoint::new(0., 0.);
+    let mut s = NSSize::new(0., 0.);
+    // SAFETY: check the CF types before unwrapping. AXValueGetValue verifies
+    // the requested type (CGPoint = 1, CGSize = 2) before writing the result.
+    unsafe {
+        if CFGetTypeID(pos.raw()) != AXValueGetTypeID()
+            || CFGetTypeID(size.raw()) != AXValueGetTypeID()
+            || AXValueGetValue(pos.raw(), 1, (&raw mut p).cast()) == 0
+            || AXValueGetValue(size.raw(), 2, (&raw mut s).cast()) == 0
+        {
+            return None;
+        }
+    }
+    let primary = screens.firstObject()?.frame();
+    let bounds = screens.to_vec().into_iter().map(|screen| {
+        let r = screen.frame();
+        (r.origin.x, r.origin.y, r.size.width, r.size.height)
+    });
+    display::target_screen(
+        primary.origin.y + primary.size.height,
+        (p.x, p.y, s.width, s.height),
+        bounds,
+    )
 }
 
 impl Session {
@@ -288,6 +334,12 @@ impl Session {
         let element = Element::new(unsafe { AXUIElementCreateApplication(pid) })?;
         let watch = Watch::install(pid, &element)?;
         let (window, control) = element.elements(pid)?;
+        let window = Element(window);
+        let center = if binding == Binding::Panel {
+            panel_center(&window)
+        } else {
+            None
+        };
         if !front_matches(&app) || ax_front_pid() != Some(pid) {
             return None;
         }
@@ -296,13 +348,17 @@ impl Session {
             pid,
             app,
             element,
-            window,
+            window: window.0,
+            panel_center: center,
             control,
             watch,
             guard: Guard::new(binding == Binding::Panel),
         })
     }
 
+    pub(super) fn panel_point(&self) -> Option<(f32, f32)> {
+        self.guard.active().then_some(self.panel_center).flatten()
+    }
     pub(super) fn target(&self) -> Target {
         Target {
             token: self.token,

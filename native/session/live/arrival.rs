@@ -1,0 +1,253 @@
+//! §19 / T09, T15. Use actual capture jobs and a real per-session SQL store,
+//! with an in-memory source and a latch on the same single decoder as preview.
+use super::*;
+use crate::picture;
+use std::{sync::Mutex, thread};
+
+#[derive(Clone)]
+struct Device(Arc<Mutex<(u64, Payload, Sink)>>);
+impl Host for Device {
+    fn start(sink: Sink) -> Result<Self, Fault> {
+        Ok(Self(Arc::new(Mutex::new((
+            1,
+            Payload::plain("baseline"),
+            sink,
+        )))))
+    }
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::new(self.clone())
+    }
+    fn bind(&mut self, _: Binding, _: Option<Key>) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn tray_available(&self) -> bool {
+        true
+    }
+    fn current_generation(&self) -> Option<u64> {
+        Some(self.0.lock().unwrap().0)
+    }
+    fn send_available(&self) -> bool {
+        false
+    }
+    fn released(&self) -> bool {
+        true
+    }
+    fn restore(&mut self, _: &Target) -> Result<(), Fault> {
+        unreachable!()
+    }
+    fn focused(&self, _: &Target) -> bool {
+        false
+    }
+    fn focus_permit(&self, _: &Target) -> Permit {
+        unreachable!()
+    }
+    fn send(&mut self, _: &Target, _: u64, _: &Permit) -> Sent {
+        unreachable!()
+    }
+}
+
+impl Clipboard for Device {
+    fn metadata(&self) -> Result<Meta, Fault> {
+        let b = self.0.lock().unwrap();
+        Ok(Meta {
+            origin: Origin::Verified("Fixture".into()),
+            generation: b.0,
+            sensitive: false,
+            own: false,
+            complete: false,
+            html: false,
+            text: b.1.image.is_none(),
+            image: b.1.image.as_ref().map(|p| p.kind),
+        })
+    }
+    fn read(&self, meta: &Meta, permit: &Permit) -> Result<Payload, Fault> {
+        let b = self.0.lock().unwrap();
+        if !permit() || meta.generation != b.0 {
+            return Err(Fault::Expired);
+        }
+        Ok(b.1.clone())
+    }
+    fn write(&self, _: u64, _: &Payload, _: WriteMode, _: &Permit) -> Written {
+        unreachable!()
+    }
+}
+
+fn publish(s: &Session<Device>, data: Payload) {
+    let mut b = s.host.as_ref().unwrap().0.lock().unwrap();
+    b.0 += 1;
+    b.1 = data;
+    // Two notifications for one generation still admit a single event.
+    (b.2)(NativeEvent::Changed);
+    (b.2)(NativeEvent::Changed);
+}
+fn until(s: &mut Session<Device>, done: impl Fn(&Session<Device>) -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        s.pump();
+        assert!(!s.library_blocked(), "{:?}", s.library_note());
+        if done(s) {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "expected the unblocked lane to make progress"
+        );
+        thread::park_timeout(end.saturating_duration_since(Instant::now()));
+    }
+}
+fn started(persistent: bool) -> Session<Device> {
+    let main = thread::current();
+    let wake = cpui::Waker::new(move || main.unpark());
+    let mut s = if persistent {
+        let mut s = Session::start_library_fixture(wake).unwrap();
+        until(&mut s, |s| !s.is_saving() && !s.library_loading());
+        s.enable_library();
+        s
+    } else {
+        let mut s = Session::start(wake, None).unwrap();
+        s.set_recording(Recording::On);
+        s
+    };
+    until(&mut s, |s| s.primed() && !s.is_saving());
+    s.set_images(true);
+    until(&mut s, |s| s.primed() && !s.is_saving());
+    s.dismiss();
+    s.live.next_observation = 40;
+    s
+}
+
+#[test]
+fn t09_t15_slow_image_41_cannot_block_or_retarget_visible_text_42() {
+    for persistent in [false, true] {
+        let mut s = started(persistent);
+        let guard = picture::hold_decoder();
+        publish(&s, picture::fixture());
+        until(&mut s, |s| s.live.observations.contains_key(&41));
+        publish(&s, Payload::plain("usable immediately"));
+        until(&mut s, |s| s.count() == 1 && !s.is_saving());
+        s.open(Invocation {
+            generation: Some(3),
+            target: None,
+        });
+        let selected = s
+            .selected
+            .ready()
+            .expect("ready before releasing the decoder");
+        assert_eq!(selected.entry, 42);
+        assert_eq!(s.matching(), [42]);
+        assert_eq!(s.last_saved_event(), Some(42));
+        assert_eq!(s.new_items(), 0);
+        assert_eq!(s.history.get(42).unwrap().data.text, "usable immediately");
+        drop(guard);
+        until(&mut s, |s| s.count() == 2 && !s.is_saving());
+        assert!(s.history.get(41).unwrap().data.image.is_some());
+        assert!(s.history.get(41).unwrap().committed > s.history.get(42).unwrap().committed);
+        assert_eq!(s.latest, Some((3, 42)));
+        assert_eq!(s.last_saved_event(), Some(41));
+        assert_eq!(s.save_count(), 2);
+        assert_eq!(s.matching(), [42]);
+        assert_eq!(s.selected.ready(), Some(selected));
+        assert_eq!(s.new_items(), 1);
+        s.refresh();
+        assert_eq!(s.matching(), [42, 41]);
+        assert_eq!(s.new_items(), 0);
+        assert!(s.selected.entry().is_none());
+        s.delete_entry(41);
+        until(&mut s, |s| s.count() == 1 && !s.is_saving());
+        s.refresh();
+        assert_eq!(s.matching(), [42]);
+        assert_eq!(s.save_count(), 2);
+        assert_eq!(s.stats(), (2, 0, 0));
+        assert_eq!(s.send_attempt_count, 0);
+    }
+}
+
+#[test]
+fn t04_t14_t15_clearing_during_admission_blocks_the_old_image_and_does_not_reuse_its_id() {
+    let mut s = started(true);
+    let guard = picture::hold_decoder();
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.live.observations.contains_key(&41));
+    s.open(Invocation {
+        generation: Some(2),
+        target: None,
+    });
+    s.clear_unstarred();
+    until(&mut s, |s| s.primed() && !s.is_saving());
+    drop(guard);
+    publish(&s, picture::fixture());
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    s.refresh();
+    assert_eq!(s.matching(), [42]);
+    assert_eq!(s.last_saved_event(), Some(42));
+    assert_eq!(s.save_count(), 1);
+    assert!(s.history.get(41).is_none());
+    assert_eq!(s.stats(), (2, 0, 0));
+}
+
+#[test]
+fn t14_t15_an_already_committed_event_is_counted_but_never_redisplayed_after_clear() {
+    let mut s = started(true);
+    // Simulate the short gap between commit and the next UI turn with a
+    // withheld worker reply, not with a guessed storage delay.
+    s.observed_copy(
+        19,
+        Snapshot {
+            data: Payload::plain("do not restore"),
+            origin: Origin::Verified("Example".into()),
+            protected: false,
+            complete: false,
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let receipt = loop {
+        if let Some(reply) = s.local.worker.as_mut().unwrap().receive() {
+            break reply;
+        }
+        let wait = deadline
+            .checked_duration_since(Instant::now())
+            .expect("missing commit");
+        thread::park_timeout(wait);
+    };
+    assert_eq!(s.save_count(), 1);
+    assert_eq!(s.count(), 0);
+    s.clear();
+    s.receive_storage(receipt);
+    assert_eq!(s.last_saved_event(), None);
+    assert!(s.selected.ready().is_none());
+    until(&mut s, |s| s.primed() && !s.is_saving());
+    s.refresh();
+    assert_eq!(s.save_count(), 1);
+    assert_eq!(s.count(), 0);
+    assert_eq!(s.new_items(), 0);
+}
+
+#[test]
+fn a_stale_or_future_observation_cannot_emit_a_phantom_commit() {
+    for invalid in [
+        now_ms().saturating_sub(RETENTION_MS),
+        now_ms().saturating_add(86_400_000),
+    ] {
+        let mut h = History::persistent();
+        let mut stamp = RecordStamp::new(1);
+        stamp.created_ms = invalid;
+        assert_eq!(
+            h.record_at(
+                stamp,
+                Payload::plain("discard"),
+                Origin::Unknown,
+                false,
+                vec![]
+            ),
+            Err(Fault::Expired)
+        );
+        assert_eq!(
+            (h.newest(), h.committed(), h.len(), h.total_bytes()),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            h.insert(Payload::plain("received"), Origin::Unknown, false),
+            Ok(1)
+        );
+    }
+}

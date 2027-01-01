@@ -6,8 +6,13 @@ use crate::rules::{SourceCheck, Spec, conditions::Field};
 #[derive(Default)]
 pub(super) struct Trial {
     pub(super) uses_source: bool,
-    selected: Option<Truth>,
-    target_only: bool,
+    pub(super) selected: Option<Truth>,
+    pub(super) target_only: bool,
+    pub(super) field: Option<Field>,
+    pub(super) completed: usize,
+    pub(super) skipped: usize,
+    pub(super) first_skip: Option<String>,
+    pub(super) actions: Vec<String>,
     denied: bool,
     source_only_guard: bool,
     slots: Vec<(u64, usize)>,
@@ -44,6 +49,7 @@ impl Trial {
         selected: bool,
         state: Truth,
         target_only: bool,
+        field: Option<Field>,
     ) {
         self.uses_source |= spec
             .conditions
@@ -53,6 +59,7 @@ impl Trial {
         if selected {
             self.selected = Some(state);
             self.target_only = target_only;
+            self.field = field;
         }
     }
 

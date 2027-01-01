@@ -90,7 +90,7 @@ fn ready(w: f32, h: f32) -> Fixture {
     f
 }
 
-fn input(f: &mut Fixture, label: &str, text: &str) {
+pub(super) fn input(f: &mut Fixture, label: &str, text: &str) {
     f.press(f.control(Role::TextInput, label));
     f.release();
     f.ctx.input.push_shortcut(Shortcut::command('a'));
@@ -99,7 +99,7 @@ fn input(f: &mut Fixture, label: &str, text: &str) {
     f.frame();
 }
 
-fn choose_next(f: &mut Fixture, label: &str) {
+pub(super) fn choose_next(f: &mut Fixture, label: &str) {
     let picker = f.control(Role::ComboBox, label);
     assert!(f.action(picker, Action::Focus));
     f.frame();
@@ -121,16 +121,23 @@ fn manage(f: &mut Fixture, w: f32) {
 }
 
 fn group_first(f: &mut Fixture, w: f32) {
+    let stars = f.state().saved_count();
     manage(f, w);
     input(f, "分组名称", "  项目资料  ");
     f.click("加入分组");
-    f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+    f.wait(|s| !s.is_saving() && !s.groups().is_empty());
+    assert_eq!(f.state().saved_count(), stars);
     assert_eq!(f.state().groups(), ["项目资料"]);
+}
+
+fn star_first(f: &mut Fixture) {
+    f.click("收藏第 1 条");
+    f.wait(|s| !s.is_saving() && s.saved_count() == 1);
 }
 
 fn history_tab(f: &mut Fixture, w: f32, name: &str) {
     if w <= 745. {
-        f.click("历史与收藏");
+        f.click("历史、收藏与分组");
     }
     f.click(name);
 }
@@ -158,6 +165,7 @@ fn paused_masked_library() -> Fixture {
     f.publish("item synthetic-token");
     f.toggle();
     f.wait(|s| !s.is_saving() && s.matching().len() == 1);
+    star_first(&mut f);
     group_first(&mut f, 1120.);
     f.click("暂停记录");
     f.wait(|s| s.recording == Recording::Paused && !s.is_saving());
@@ -282,17 +290,30 @@ fn favorites_and_groups_follow_the_event_across_filters() {
         f.wait(|s| !s.is_saving() && s.saved_count() == 0);
         group_first(&mut f, w);
         history_tab(&mut f, w, "收藏");
-        assert_eq!(f.state().matching(), [id]);
+        assert!(f.state().matching().is_empty());
+        assert!(f.state().favorites_only() && f.state().current_group().is_none());
         assert!(f.state().selected.ready().is_none());
         if w <= 745. {
-            f.click("历史与收藏");
+            f.click("历史、收藏与分组");
         }
         choose_next(&mut f, "按组筛选");
         assert_eq!(f.state().current_group(), Some("项目资料"));
+        assert!(!f.state().favorites_only());
         assert_eq!(f.state().matching(), [id]);
+        star_first(&mut f);
+        history_tab(&mut f, w, "收藏");
+        assert_eq!(f.state().matching(), [id]);
+        f.click("取消收藏第 1 条");
+        f.wait(|s| !s.is_saving() && s.saved_count() == 0);
+        assert!(f.state().matching().is_empty());
+        assert_eq!(
+            f.state().row(id).unwrap().group.as_deref(),
+            Some("项目资料")
+        );
         history_tab(&mut f, w, "历史");
         assert!(f.state().current_group().is_none());
         assert_eq!(f.state().matching().len(), 5);
+        star_first(&mut f);
         f.click("偏好设置");
         f.click("本机历史");
         f.click("管理分组");
@@ -306,6 +327,45 @@ fn favorites_and_groups_follow_the_event_across_filters() {
         assert!(f.state().row(id).unwrap().favorite);
         assert_eq!(f.state().count(), 6);
         assert_eq!(f.state().stats(), (6, 0, 0));
+    }
+}
+
+#[test]
+fn history_groups_filter_unstarred_rows_without_changing_favorites() {
+    for (w, dark) in [(1280., false), (768., false), (1280., true), (768., true)] {
+        let mut f = ready(w, 324.);
+        let first = f.state().matching()[0];
+        group_first(&mut f, w);
+        f.shell.panel.search_mode = dark;
+        f.frame();
+        if w >= 1000. && !dark {
+            f.click("项目资料");
+        } else {
+            choose_next(&mut f, "按组筛选");
+        }
+        f.frame();
+        assert_eq!(f.state().current_group(), Some("项目资料"));
+        assert_eq!(f.state().matching(), [first]);
+        assert!(!f.state().favorites_only());
+        let star = f.button("收藏第 1 条");
+        let tree = f.ctx.accessibility();
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == star)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(bounds.width() >= 32. && bounds.height() >= 32.);
+        f.publish("其他未分组记录");
+        assert_eq!(f.state().new_items(), 0);
+        assert_eq!(f.state().saved_count(), 0);
+        f.click("历史");
+        f.frame();
+        assert!(f.state().current_group().is_none() && !f.state().favorites_only());
+        assert_eq!(f.state().matching().len(), 6);
+        assert_eq!(f.state().stats(), (7, 0, 0));
     }
 }
 
@@ -336,10 +396,20 @@ fn deletion_cannot_follow_another_selection() {
 #[test]
 fn clear_preserves_favorites_until_explicitly_included() {
     let mut f = ready(360., 300.);
+    star_first(&mut f);
     group_first(&mut f, 360.);
+    let ordinary = f.state().matching()[1];
+    f.shell
+        .session
+        .as_mut()
+        .unwrap()
+        .set_entry_group(ordinary, Some("普通分组".into()));
+    f.wait(|s| !s.is_saving() && s.groups().len() == 2);
     clear_page(&mut f);
+    assert!(f.exposed("未收藏的记录即使已分组也会删除"));
     f.click("确认清理未收藏记录");
     f.wait(|s| !s.is_saving() && s.count() == 1);
+    assert!(f.state().row(ordinary).is_none());
     assert_eq!(f.state().saved_count(), 1);
     assert_eq!(f.state().groups(), ["项目资料"]);
     clear_page(&mut f);
@@ -432,6 +502,7 @@ fn search_refresh_and_pause_leave_favorites_and_clipboard_independent() {
 #[test]
 fn stopping_requires_its_own_explicit_confirmation() {
     let mut f = ready(768., 324.);
+    star_first(&mut f);
     group_first(&mut f, 768.);
     clear_page(&mut f);
     choose_next(&mut f, "清理范围");
@@ -459,6 +530,14 @@ fn export_library_ui() {
         std::env::var_os("CLIPLOOM_M1_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    for w in [768., 1280.] {
+        let mut dark = ready(w, 324.);
+        group_first(&mut dark, w);
+        dark.shell.panel.search_mode = true;
+        dark.frame();
+        choose_next(&mut dark, "按组筛选");
+        save(&mut dark, &dir, &format!("dark-{w}-group"));
+    }
     for (name, w, h) in [
         ("wide", 1280_f32, 324.),
         ("compact", 768., 324.),
@@ -468,6 +547,7 @@ fn export_library_ui() {
         let mut setup = Fixture::new_library(w.min(1000.), if w < 600. { 300. } else { 460. });
         capture(&mut setup, "start");
         let mut f = ready(w, h);
+        star_first(&mut f);
         group_first(&mut f, w);
         f.key(InputKey::Right);
         f.key(InputKey::Right);
@@ -480,7 +560,7 @@ fn export_library_ui() {
         assert_eq!(f.state().matching().len(), 2);
         capture(&mut f, "favorites");
         if w <= 745. {
-            f.click("历史与收藏");
+            f.click("历史、收藏与分组");
         }
         choose_next(&mut f, "按组筛选");
         assert_eq!(f.state().current_group(), Some("项目资料"));

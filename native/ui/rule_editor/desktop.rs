@@ -130,7 +130,7 @@ impl Editor {
             .gap(if copy { 2 } else { 8 })
             .py(if copy { 2 } else { 12 })
             .children(|ui| {
-                self.desktop_conditions(ui, ime, reveal);
+                self.desktop_conditions(ui, s, ime, reveal);
                 line(ui);
                 if self.spec.hook == Hook::Block {
                     ui.column()
@@ -161,7 +161,13 @@ impl Editor {
             });
     }
 
-    fn desktop_conditions(&mut self, ui: &mut Ui<'_>, ime: bool, reveal: Option<Reveal>) {
+    fn desktop_conditions(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &State,
+        ime: bool,
+        reveal: Option<Reveal>,
+    ) {
         let paste = self.spec.hook == Hook::Paste;
         let group = &mut self.spec.conditions;
         let choices = [
@@ -255,6 +261,9 @@ impl Editor {
                             }
                             v
                         };
+                        if apps::pick(ui, s, test.field, &mut test.value, &label, ime || inactive) {
+                            reset = Some(i);
+                        }
                         if reveal == Some(Reveal::Condition(i)) {
                             ui.scroll_into_view(&value);
                         }

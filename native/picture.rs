@@ -149,3 +149,10 @@ impl Payload {
 pub(crate) fn fixture() -> Payload {
     Payload::picture(ImageKind::Png, portable::fixture()).unwrap()
 }
+
+/// Hold the real decoder at a deterministic point, without a special delay
+/// in the capture path or a timer-dependent oversized picture.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+pub(crate) fn hold_decoder() -> std::sync::MutexGuard<'static, ()> {
+    DECODE.lock().unwrap()
+}

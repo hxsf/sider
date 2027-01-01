@@ -489,6 +489,21 @@ impl Host for Desktop {
         self.state.suspended.get() == 0 && focus::binding_released(vk(key))
     }
 
+    fn platform_status(&self, _read_authorized: bool) -> PlatformStatus {
+        let active = self.state.suspended.get() == 0;
+        let release = active && focus::input_available();
+        let target = active && self.state.send_enabled.get() && !self.state.hook.get().is_null();
+        PlatformStatus {
+            observer: active,
+            read: ReadAccess::Unknown,
+            writer: active,
+            source: SourceEvidence::Owner,
+            target: target && release,
+            release,
+            input_restricted: !release,
+            send: target && release,
+        }
+    }
     fn tray_available(&self) -> bool {
         reliable_tray_entry(self.state.taskbar_created, self.state.tray.available())
     }

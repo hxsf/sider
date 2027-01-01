@@ -1,22 +1,24 @@
-//! One ordered, bounded lane for real approved events. A search or a form
-//! redraw may supersede a preview, never a pending history observation.
+//! Immutable input for each observed event. The image admission queue can
+//! finish later than text without inheriting a newer rule or permission.
 use super::{
     Hook,
     execute::{Environment, Input, Outcome},
 };
 use crate::{
-    model::Lease,
+    model::{Lease, RecordStamp},
     platform::{Origin, Payload},
 };
 use std::{sync::Arc, time::Instant};
 
 pub(crate) enum Purpose {
     Capture {
+        stamp: RecordStamp,
         generation: u64,
         protected: bool,
         deadline: Instant,
     },
     Save {
+        stamp: RecordStamp,
         request: u64,
         parent: Option<u64>,
         protected: bool,

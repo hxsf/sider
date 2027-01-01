@@ -7,12 +7,15 @@ mod keys;
 mod panel;
 use crate::rules::{book::Book, plan};
 use crate::{
-    model::{History, Lease, now_ms},
+    model::{History, Lease, RecordStamp, now_ms},
     platform::{Fault, Key, Origin, Payload},
     session::Recording,
 };
 use db::Database;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -47,6 +50,7 @@ pub(crate) enum Error {
     Missing,
     Invalid,
     Version,
+    Recovery,
     InUse,
     Io,
     Unavailable,
@@ -87,6 +91,7 @@ impl Error {
             Self::Missing => "找不到本机历史的钥匙。原库已保留，请先恢复原钥匙。",
             Self::Invalid => "本机历史不完整或无法核对，原库已保留。请检查原有文件后重试。",
             Self::Version => "资料库版本不兼容，请使用对应版本的 Cliploom。",
+            Self::Recovery => "本机历史升级未完成，原有文件已保留。请检查存储空间后重试。",
             Self::InUse => "本机历史正在另一个桌面中使用，请先退出另一份应用。",
             Self::Io => "本机历史读写失败，记录已暂停。请检查文件和剩余空间后重试。",
             Self::Unavailable => "暂时无法打开本机历史。请检查系统状态后重试。",
@@ -100,6 +105,7 @@ impl Error {
 
 pub(crate) enum Edit {
     Capture {
+        stamp: RecordStamp,
         data: Payload,
         origin: Origin,
         applied: Vec<crate::rules::Pin>,
@@ -108,6 +114,7 @@ pub(crate) enum Edit {
         lease: Lease,
     },
     SaveCopy {
+        stamp: RecordStamp,
         data: std::sync::Arc<Payload>,
         protected: bool,
         source: Option<u64>,
@@ -133,7 +140,7 @@ pub(crate) enum Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
     Captured { generation: u64, id: u64 },
-    SavedCopy { request: u64 },
+    SavedCopy { request: u64, id: u64 },
     Changed,
     Template,
     Rules,
@@ -153,6 +160,7 @@ impl Edit {
         h.prune(now_ms());
         match self {
             Self::Capture {
+                stamp,
                 data,
                 origin,
                 applied,
@@ -166,10 +174,11 @@ impl Edit {
                 {
                     return Err(Error::Cancelled);
                 }
-                let id = h.record(data, origin, protected, applied)?;
+                let id = h.record_at(stamp, data, origin, protected, applied)?;
                 return Ok(Effect::Captured { generation, id });
             }
             Self::SaveCopy {
+                stamp,
                 data,
                 protected,
                 source,
@@ -184,8 +193,14 @@ impl Edit {
                 {
                     return Err(Error::Refused(Fault::Expired));
                 }
-                h.insert(Payload::plain(data.text.clone()), Origin::Manual, protected)?;
-                return Ok(Effect::SavedCopy { request });
+                let id = h.record_at(
+                    stamp,
+                    Payload::plain(data.text.clone()),
+                    Origin::Manual,
+                    protected,
+                    vec![],
+                )?;
+                return Ok(Effect::SavedCopy { request, id });
             }
             Self::Rules { base, next, .. } => {
                 if state.rules.revision != base
@@ -291,7 +306,8 @@ const IN_FLIGHT: usize = 24 * 1024 * 1024;
 pub(crate) struct Library {
     sender: Option<SyncSender<Job>>,
     replies: Receiver<Reply>,
-    join: Option<JoinHandle<()>>,
+    committed_inserts: Arc<AtomicU64>,
+    join: Option<JoinHandle<Result<(), Error>>>,
     count: usize,
     bytes: usize,
     number: u64,
@@ -299,16 +315,19 @@ pub(crate) struct Library {
 
 impl Library {
     pub fn start(dir: Option<PathBuf>, wake: cpui::Waker) -> Result<Self, Error> {
-        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8);
+        // submit() caps ordinary and control jobs at MAX_PENDING + 8.
+        // Keep the last slot for an ordered, nonblocking Finish.
+        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8 + 1);
         let (done, replies) = mpsc::channel();
+        let committed_inserts = Arc::new(AtomicU64::new(0));
+        let commits = committed_inserts.clone();
         let join = thread::Builder::new()
             .name("clip-library".into())
             .spawn(move || {
                 let mut worker = Worker::new(dir);
                 while let Ok(Job { number, command }) = rx.recv() {
                     if matches!(command, Command::Finish) {
-                        worker.finish();
-                        break;
+                        return worker.finish();
                     }
                     let size = if let Command::Edit(ref edit) = command {
                         edit.size()
@@ -326,6 +345,19 @@ impl Library {
                         }
                         (_, other) => other,
                     };
+                    // A later clear or lock can retire the UI receipt. Count
+                    // actual inserts at the owner, independently of delivery.
+                    if matches!(
+                        &result,
+                        Ok(Response::Committed(
+                            _,
+                            Effect::Captured { .. } | Effect::SavedCopy { .. },
+                            _,
+                            _
+                        ))
+                    ) {
+                        commits.fetch_add(1, Ordering::Release);
+                    }
                     if let Err(e) = &result
                         && !matches!(e, Error::Cancelled | Error::Refused(_))
                     {
@@ -344,10 +376,14 @@ impl Library {
                     }
                     wake.wake();
                 }
+                // Sender loss, including a shutdown with unsettled IO, must
+                // leave the last transaction marked as interrupted.
+                Ok(())
             })?;
         Ok(Self {
             sender: Some(tx),
             replies,
+            committed_inserts,
             join: Some(join),
             count: 0,
             bytes: 0,
@@ -399,6 +435,9 @@ impl Library {
         self.bytes -= r.size;
         Some(r)
     }
+    pub fn committed_inserts(&self) -> u64 {
+        self.committed_inserts.load(Ordering::Acquire)
+    }
     pub fn pending(&self) -> bool {
         self.count != 0
     }
@@ -406,19 +445,25 @@ impl Library {
     pub fn close(&mut self) {
         // Explicit exit is distinct from a dropped or interrupted owner.
         // Drop joins only after CPUI has left the active application loop.
-        if let Some(tx) = self.sender.take() {
-            let _ = tx.try_send(Job {
-                number: 0,
-                command: Command::Finish,
-            });
+        if let Some(tx) = self.sender.take()
+            && tx
+                .try_send(Job {
+                    number: 0,
+                    command: Command::Finish,
+                })
+                .is_err()
+        {
+            eprintln!("Cliploom: history shutdown request unavailable");
         }
     }
 }
 impl Drop for Library {
     fn drop(&mut self) {
         self.sender.take();
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        if let Some(j) = self.join.take()
+            && !matches!(j.join(), Ok(Ok(())))
+        {
+            eprintln!("Cliploom: history shutdown not confirmed");
         }
     }
 }
@@ -550,12 +595,20 @@ impl Worker {
                     }
                     _ => Error::Io,
                 };
-                let db = fs::symlink_metadata(&file).map_err(required)?;
                 let id_meta = fs::symlink_metadata(&idfile).map_err(required)?;
-                if !db.is_file() || db.len() == 0 || !id_meta.is_file() || id_meta.len() != 32 {
+                if !id_meta.is_file() || id_meta.len() != 32 {
                     return Err(Error::Invalid);
                 }
+                match fs::symlink_metadata(&file) {
+                    Ok(meta) if meta.is_file() && meta.len() != 0 => {}
+                    Ok(_) => return Err(Error::Invalid),
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && db::recovery_available(&file)? => {}
+                    Err(e) => return Err(required(e)),
+                }
                 let id = fs::read_to_string(idfile).map_err(required)?;
+                db::preflight()?;
                 let key = if retry {
                     keys::load_interactive(&live, &id)
                 } else {
@@ -609,12 +662,11 @@ impl Worker {
         Ok(())
     }
 
-    fn finish(&mut self) {
-        if let Some(db) = self.database.take()
-            && self.last_error.is_none()
-        {
-            let _ = db.finish();
+    fn finish(&mut self) -> Result<(), Error> {
+        if let Some(error) = self.last_error {
+            return Err(error);
         }
+        self.deactivate()
     }
 }
 
@@ -639,6 +691,7 @@ fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
 }
 fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<Database, Error> {
     use std::fmt::Write as _;
+    db::preflight()?;
     let mut id = String::with_capacity(32);
     for b in random::<16>()?.iter() {
         write!(id, "{b:02x}").unwrap()

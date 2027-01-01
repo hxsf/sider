@@ -186,6 +186,26 @@ impl Host for Desktop {
             .binding_capture
             .set(active && self.state.suspended.get() == 0);
     }
+    fn platform_status(&self, read_authorized: bool) -> PlatformStatus {
+        let active = self.state.suspended.get() == 0;
+        let allowed = self.send_available();
+        let input_restricted = allowed && focus::input_restricted();
+        let target = allowed && !input_restricted;
+        PlatformStatus {
+            observer: active,
+            input_restricted,
+            read: if read_authorized && active {
+                self.board.read_status()
+            } else {
+                ReadAccess::Unknown
+            },
+            writer: active,
+            source: SourceEvidence::Foreground,
+            target,
+            release: active && self.state.keys.installed(),
+            send: target,
+        }
+    }
     fn tray_available(&self) -> bool {
         self.menu.available()
     }
@@ -270,8 +290,11 @@ impl Host for Desktop {
         if self.state.suspended.get() != 0 {
             return None;
         }
-        // The captured AX identity contains no geometry. Do not make a
-        // second synchronous IPC to the target or enumerate other windows.
+        // Prefer the target's display, sampled before taking focus. A
+        // copy-only invocation still never inspects any external window.
+        if let Some(center) = self.state.current().and_then(|target| target.panel_point()) {
+            return Some(center);
+        }
         let screens = objc2_app_kit::NSScreen::screens(MainThreadMarker::new()?);
         let primary = screens.firstObject()?.frame();
         let mouse = objc2_app_kit::NSEvent::mouseLocation();

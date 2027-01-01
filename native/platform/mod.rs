@@ -154,6 +154,36 @@ pub trait Clipboard: Send + Sync + 'static {
     }
 }
 
+/// This information is for display only. Each operation still has to
+/// establish its own authorization, focus and clipboard identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceEvidence {
+    #[default]
+    Unknown,
+    Foreground,
+    Owner,
+    Verified,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadAccess {
+    #[default]
+    Unknown,
+    Ask,
+    Allowed,
+    Denied,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlatformStatus {
+    pub observer: bool,
+    pub read: ReadAccess,
+    pub writer: bool,
+    pub source: SourceEvidence,
+    pub target: bool,
+    pub release: bool,
+    pub input_restricted: bool,
+    pub send: bool,
+}
+
 /// Installed once on CPUI's main thread. Native callbacks only enqueue events.
 /// Dropping the instance unregisters all shortcuts, listeners and tray resources.
 pub trait Host: Sized + 'static {
@@ -167,6 +197,19 @@ pub trait Host: Sized + 'static {
     /// This is not proof of a destination or permission to send input.
     fn binding_released(&self, _key: Key) -> bool {
         self.released()
+    }
+    /// A non-prompting status query. Never sample a body, a focused widget,
+    /// or a keyboard state just to draw a settings page.
+    fn platform_status(&self, _read_authorized: bool) -> PlatformStatus {
+        let send = self.send_available();
+        PlatformStatus {
+            observer: true,
+            writer: true,
+            target: send,
+            send,
+            release: send,
+            ..Default::default()
+        }
     }
     fn tray_available(&self) -> bool;
     /// None = no consent, true = watching, false = paused.

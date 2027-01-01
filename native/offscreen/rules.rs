@@ -426,6 +426,8 @@ fn clipboard_lane_is_a_preview_and_writeback_has_a_separate_consent() {
     draft(&mut f, spec);
     f.click("联测发布 · 整理网页链接");
     simulation(&mut f);
+    let first = &f.state().simulation().unwrap().cases[0];
+    assert!(first.system.is_some() && first.planned == [1, 0, 0]);
     f.click("输出对照");
     assert!(f.exposed("历史候选") && f.exposed("剪贴板候选"));
     applied(&mut f, "发布并启用");

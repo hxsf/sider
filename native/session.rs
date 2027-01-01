@@ -1,5 +1,7 @@
 //! Serial coordinator. All fields are owned by the main event loop, except
 //! revocable permits and immutable worker input. No system body reads here.
+mod capabilities;
+pub use capabilities::{Availability, Capabilities, Capability};
 mod actions;
 mod compose;
 pub use compose::EDIT_LIMIT;
@@ -106,6 +108,11 @@ pub struct Session<H: Host> {
     // Only a fact and the token needed to recheck a delayed "copied" result.
     pending_notice: Option<(Notice, Option<u64>)>,
     notice_board: Option<(u64, Instant)>,
+    // Only counts are exported to diagnostics. These local event identities
+    // are invalidated on session teardown and never enter logs or storage.
+    temporary_inserts: u64,
+    last_saved_event: Option<u64>,
+    last_paste_operation: Option<u64>,
     pub send_attempt_count: u64,
     pub sent_count: u64,
     pub send_unknown_count: u64,
@@ -130,7 +137,7 @@ pub struct Session<H: Host> {
     once: Option<once::Pending>,
     pub demo: bool,
     pub selected: Selection,
-    observed_at_open: u64,
+    committed_at_open: u64,
     next_id: u64,
     visible_serial: u64,
     pub scope: u64,
@@ -195,6 +202,9 @@ impl<H: Host> Session<H> {
             last_receipt: None,
             pending_notice: None,
             notice_board: None,
+            temporary_inserts: 0,
+            last_saved_event: None,
+            last_paste_operation: None,
             send_attempt_count: 0,
             sent_count: 0,
             send_unknown_count: 0,
@@ -218,7 +228,7 @@ impl<H: Host> Session<H> {
             once: None,
             demo: false,
             selected: Selection::default(),
-            observed_at_open: 0,
+            committed_at_open: 0,
             next_id: 0,
             scope: 1,
             visible_serial: 0,
@@ -478,6 +488,10 @@ impl<H: Host> Session<H> {
         }
         let id = self.history.newest();
         self.history.get(id).map(|item| (id, &item.origin))
+    }
+    /// Cutoff for the entire frozen view, including hidden search results.
+    pub fn commit_cutoff(&self) -> u64 {
+        self.committed_at_open
     }
     pub fn new_items(&self) -> usize {
         if self.demo {
@@ -760,7 +774,16 @@ impl<H: Host> Session<H> {
         self.workers.configure(None);
         self.templates = Default::default();
         self.automation = Default::default();
-        self.close_storage();
+        // An outstanding irreversible platform call can no longer be
+        // settled in this event loop. Do not mark the profile clean.
+        if !self
+            .operation
+            .as_ref()
+            .is_some_and(|o| matches!(o.step, Step::Write))
+            && !self.rewrite_in_flight()
+        {
+            self.close_storage();
+        }
         self.operation = None;
         self.history.clear();
         self.dismiss();
@@ -822,6 +845,8 @@ impl<H: Host> Session<H> {
         self.selected.begin();
     }
     fn retire_feedback(&mut self) {
+        self.last_saved_event = None;
+        self.last_paste_operation = None;
         self.dismiss_notice();
         self.last_receipt = None;
         if let Some(op) = self.operation.as_mut() {
@@ -1058,7 +1083,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn freeze(&mut self, select_first: bool) {
-        self.observed_at_open = self.history.newest();
+        self.committed_at_open = self.history.committed();
         self.ids = if self.demo {
             self.examples.iter().map(|e| e.id).collect()
         } else {
@@ -1468,6 +1493,31 @@ impl<H: Host> Session<H> {
         Ok(())
     }
 
+    /// The storage owner sends one owned receipt per committed insert.
+    /// Wakes may be coalesced, but neither the event nor its count is inferred
+    /// from window draws, favorites or clipboard generations.
+    fn on_saved(&mut self, id: u64) {
+        if !self.is_saved() {
+            self.temporary_inserts += 1;
+        }
+        self.last_saved_event = Some(id);
+        self.wake();
+    }
+    pub fn save_count(&self) -> u64 {
+        self.temporary_inserts
+            + self
+                .local
+                .worker
+                .as_ref()
+                .map_or(0, crate::storage::Library::committed_inserts)
+    }
+    pub fn last_saved_event(&self) -> Option<u64> {
+        self.last_saved_event
+    }
+    pub fn last_paste_operation(&self) -> Option<u64> {
+        self.last_paste_operation
+    }
+
     fn resolve(&mut self, verified: Verified) {
         let Some(op) = self.operation.take() else {
             return;
@@ -1481,6 +1531,7 @@ impl<H: Host> Session<H> {
         )
         .then(|| op.ticket.permit());
         self.workers.pace(false);
+        let operation_id = op.ticket.id;
         let sending = op.ticket.intent.sends();
         let remember = op.ticket.permit();
         let (r, attempted) = if let Some(host) = self.host.as_mut() {
@@ -1503,6 +1554,10 @@ impl<H: Host> Session<H> {
         self.send_attempt_count += u64::from(attempted);
         if r.after_paste() {
             self.sent_count += 1;
+            if !self.quit && !self.locked && !op.detached {
+                self.last_paste_operation = Some(operation_id);
+                self.wake();
+            }
         } else if r == Receipt::SendUnknown {
             self.send_unknown_count += 1;
         }
@@ -2043,6 +2098,7 @@ pub fn examples() -> Vec<Arc<Entry>> {
     .map(|(i, (app, text))| {
         Arc::new(Entry {
             id: i as u64 + 1,
+            committed: i as u64 + 1,
             data: Arc::new(Payload::plain(text)),
             origin: Origin::Verified(app.into()),
             seen: Instant::now() - Duration::from_secs((i * i * 33) as u64),

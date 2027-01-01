@@ -70,6 +70,8 @@ fn shelf_state(w: f32, h: f32, target: bool, rule: bool) -> Fixture {
     offer(&mut f, "设计稿", Payload::plain("#006D60"));
     f.toggle();
     let id = f.state().selected.entry().unwrap();
+    f.shell.session.as_mut().unwrap().toggle_favorite(id);
+    f.wait(|s| s.saved_count() == 1 && !s.is_saving());
     f.shell
         .session
         .as_mut()

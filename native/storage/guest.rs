@@ -188,6 +188,7 @@ fn create_media_profile() {
     for (i, data) in samples().into_iter().enumerate() {
         let id = i as u64 + 1;
         let capture = Edit::Capture {
+            stamp: crate::model::RecordStamp::new(id),
             data,
             generation: id,
             origin: Origin::Verified("synthetic.editor".into()),
@@ -224,7 +225,7 @@ fn create_media_profile() {
         ),
         Effect::Control
     );
-    worker.finish();
+    worker.finish().unwrap();
     drop(worker);
 
     let mut receipt = OpenOptions::new()
@@ -284,7 +285,7 @@ fn reopen_media_profile() {
     let rule = &state.rules.entries[0];
     assert!(state.rules.revision == 2 && rule.enabled && rule.active == Some(1));
     assert!(rule.draft.is_none() && rule.published() == Some(&Spec::default()));
-    worker.finish();
+    worker.finish().unwrap();
     println!(
         "PASS guest media reopen records=2 png=1 html=1 rules=1 paused=true interrupted=false"
     );

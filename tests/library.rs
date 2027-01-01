@@ -382,28 +382,47 @@ fn group_edits_keep_event_ids_and_unstarred_cleanup_respects_favorites() {
     assert!(r.app.is_saving());
     assert_eq!(r.app.saved_count(), 0);
     r.settle();
+    r.app.toggle_favorite(a);
+    r.settle();
     for id in [a, b] {
         r.app.set_entry_group(id, Some(" 项目 ".into()));
         r.settle();
     }
+    assert_eq!(r.app.saved_count(), 2);
+    r.app.set_favorites_only(true);
+    assert_eq!(r.app.matching(), [a, star]);
     r.app.filter_group(Some("项目".into()));
-    assert!(r.app.favorites_only());
+    assert!(!r.app.favorites_only());
     assert_eq!(r.app.matching(), [b, a]);
     r.app.rename_group("项目", "归档");
     r.settle();
     assert_eq!(r.app.groups(), ["归档"]);
     assert_eq!(r.app.current_group(), Some("归档"));
     assert_eq!(r.app.matching(), [b, a]);
+    assert!(!r.app.row(b).unwrap().favorite && r.app.row(a).unwrap().favorite);
+    r.app.toggle_favorite(a);
+    r.settle();
+    assert_eq!(r.app.matching(), [b, a]);
+    assert_eq!(r.app.row(a).unwrap().group.as_deref(), Some("归档"));
+    r.app.toggle_favorite(a);
+    r.settle();
     r.app.dissolve_group("归档");
     r.settle();
     assert!(r.app.groups().is_empty());
     assert_eq!(r.app.current_group(), None);
-    assert_eq!(r.app.matching(), [b, a, star]);
+    assert_eq!(r.app.matching(), [b, a, star, ordinary]);
+    assert!(!r.app.row(b).unwrap().favorite && r.app.row(a).unwrap().favorite);
+    r.app.set_entry_group(b, Some("临时".into()));
+    r.settle();
+    r.app.set_entry_group(a, Some("保留".into()));
+    r.settle();
     r.app.clear_unstarred();
     r.ready();
-    assert!(r.app.row(ordinary).is_none());
-    assert_eq!(r.app.saved_count(), 3);
-    assert_eq!(r.app.count(), 3);
+    assert!(r.app.row(ordinary).is_none() && r.app.row(b).is_none());
+    assert_eq!(r.app.saved_count(), 2);
+    assert_eq!(r.app.count(), 2);
+    assert_eq!(r.app.groups(), ["保留"]);
+    assert_eq!(r.app.row(a).unwrap().group.as_deref(), Some("保留"));
     r.app.set_recording(Recording::Off);
     r.settle();
     assert_eq!(r.app.screen, Screen::Start);
@@ -412,6 +431,69 @@ fn group_edits_keep_event_ids_and_unstarred_cleanup_respects_favorites() {
     assert_eq!(r.app.count(), 0);
     assert_eq!(r.app.history_bytes(), 0);
     assert_eq!(r.app.stats(), (4, 0, 0));
+}
+
+#[test]
+fn ordinary_groups_do_not_absorb_ungrouped_copies_or_change_other_events() {
+    let mut r = Rig::new();
+    r.enable();
+    r.publish("same");
+    r.publish("same");
+    r.app.open(Invocation::default());
+    let grouped = r.app.selected.ready().unwrap();
+    assert_eq!(r.app.repeat_count(grouped.entry), 2);
+    r.app.set_entry_group(grouped.entry, Some("甲".into()));
+    r.settle();
+    assert_eq!(r.app.saved_count(), 0);
+    assert_eq!(r.app.matching().len(), 2);
+    let ungrouped = r.app.matching()[1];
+    assert!(r.app.row(ungrouped).unwrap().group.is_none());
+    assert!(r.app.submit(Intent::Copy, grouped).is_err());
+    r.app.filter_group(Some("甲".into()));
+    r.publish("same");
+    assert_eq!(r.app.new_items(), 0);
+    assert_eq!(r.app.matching(), [grouped.entry]);
+    r.app.set_entry_group(grouped.entry, Some("乙".into()));
+    r.settle();
+    assert_eq!(r.app.groups(), ["乙"]);
+    assert_eq!(r.app.current_group(), None);
+    assert_eq!(r.app.new_items(), 1);
+    assert_eq!(r.app.saved_count(), 0);
+    r.app.filter_group(Some("乙".into()));
+    r.app.delete_entry(grouped.entry);
+    r.settle();
+    assert!(r.app.groups().is_empty());
+    assert!(r.app.row(ungrouped).is_some());
+    assert!(r.app.selected.entry().is_none());
+    assert_eq!(r.app.stats(), (3, 0, 0));
+}
+
+#[test]
+fn evicting_the_last_ordinary_group_member_clears_its_filter_and_preview() {
+    let mut r = Rig::new();
+    r.enable();
+    r.publish("first member");
+    r.app.open(Invocation::default());
+    let first = r.app.selected.entry().unwrap();
+    r.app.set_entry_group(first, Some("一次性".into()));
+    r.settle();
+    r.app.dismiss();
+    for _ in 1..cliploom::model::PERSISTENT_LIMIT {
+        r.publish("another event");
+    }
+    r.app.open(Invocation::default());
+    r.app.filter_group(Some("一次性".into()));
+    r.app.select(first);
+    r.app.open_preview();
+    let old = r.app.selected.ready().unwrap();
+    r.change("latest");
+    r.until(|s| s.row(first).is_none() && !s.is_saving());
+    assert_eq!(r.app.screen, Screen::Cards);
+    assert!(r.app.current_group().is_none() && !r.app.favorites_only());
+    assert!(r.app.selected.entry().is_none() && r.app.preview().is_none());
+    assert_eq!(r.app.new_items(), 1);
+    assert!(r.app.submit(Intent::Copy, old).is_err());
+    assert_eq!(r.host.0.lock().unwrap().writes, 0);
 }
 
 #[test]

@@ -569,3 +569,62 @@ fn export_editor_artbook() {
     let mut copy = copy_draft();
     super::review::save(&mut copy, &dir, "u17");
 }
+
+#[test]
+fn choosing_an_application_copies_only_its_exact_identifier_not_the_source_evidence() {
+    for (w, h) in [(360., 324.), (768., 324.), (1244., 627.)] {
+        let mut f = Fixture::new(w, h);
+        f.click("开启本次记录");
+        f.wait(Session::primed);
+        f.toggle();
+        f.board.0.lock().unwrap().origin = Origin::Inferred("Code.exe".into());
+        f.publish("fixture private body");
+        f.toggle();
+        let id = f.state().selected.entry().unwrap();
+        f.click(if w >= 1100. {
+            "资料库"
+        } else {
+            "偏好设置"
+        });
+        f.click("规则与流程");
+        f.click("新建规则");
+        choose(&mut f, "条件 1 · 字段", InputKey::Up);
+        f.frame();
+        assert!(f.exposed("来源待选择") && !f.exposed("fixture private body"));
+        let target = f.button("条件 1 · 选择应用标识");
+        let tree = f.ctx.accessibility();
+        let rect = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == target)
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        assert!(rect.x1 - rect.x0 >= 32. && rect.y1 - rect.y0 >= 32.);
+        f.click("条件 1 · 选择应用标识");
+        let choice = f.control(Role::MenuItem, "Code.exe");
+        assert!(f.exposed("来自历史") && !f.exposed("fixture private body"));
+        f.key(InputKey::Escape);
+        assert!(f.exposed("来源待选择") && !f.action(choice, Action::Click));
+        f.click("条件 1 · 选择应用标识");
+        f.press(f.control(Role::MenuItem, "Code.exe"));
+        f.release();
+        f.frame();
+        assert!(!f.exposed("来源待选择") && f.exposed("Code.exe"));
+        f.click("保存草稿");
+        f.wait(|s| s.rules().entries.len() == 1);
+        let spec = f.state().rules().entries[0].draft.as_ref().unwrap();
+        let t = &spec.conditions.tests[0];
+        assert_eq!(t.field, Field::Source);
+        assert_eq!(t.value, "Code.exe");
+        let row = f.state().row(id).unwrap();
+        assert!(matches!(row.origin, Origin::Inferred(_)));
+        assert_eq!(
+            t.evaluate(&row.data, &row.origin, None),
+            cliploom::rules::conditions::Truth::Unknown
+        );
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().sent_count, 0);
+    }
+}

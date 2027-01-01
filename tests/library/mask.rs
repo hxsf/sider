@@ -16,6 +16,8 @@ fn with_favorite() -> Rig {
     r.publish("old private note");
     r.app.open(Invocation::default());
     let first = r.app.selected.entry().unwrap();
+    r.app.toggle_favorite(first);
+    r.settle();
     r.app.set_entry_group(first, Some("kept".into()));
     r.settle();
     r.publish("private elsewhere");

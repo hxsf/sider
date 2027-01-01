@@ -308,6 +308,8 @@ pub struct Workers {
     board: Arc<dyn Clipboard>,
     writer: SyncSender<IoOrder>,
     rules: SyncSender<crate::rules::live::Job>,
+    image_admission: Option<SyncSender<crate::rules::live::Job>>,
+    results: Results,
     watch: Arc<Mutex<Config>>,
     search: Arc<Mutex<Option<Compute>>>,
     query_number: Arc<AtomicU64>,
@@ -340,6 +342,22 @@ impl Results {
         }
     }
 }
+fn evaluation_lane(
+    name: &str,
+    capacity: usize,
+    output: Results,
+) -> std::io::Result<SyncSender<crate::rules::live::Job>> {
+    let (sender, incoming) = mpsc::sync_channel::<crate::rules::live::Job>(capacity);
+    thread::Builder::new().name(name.into()).spawn(move || {
+        for item in incoming {
+            if let Some(done) = item.process() {
+                output.post(Message::Processed(Box::new(done)));
+            }
+        }
+    })?;
+    Ok(sender)
+}
+
 impl Workers {
     pub fn spawn(
         board: Arc<dyn Clipboard>,
@@ -364,17 +382,7 @@ impl Workers {
             wake: signals.wake.clone(),
             stats: stats.clone(),
         };
-        let (rules, incoming) = mpsc::sync_channel::<crate::rules::live::Job>(3);
-        let output = results.clone();
-        thread::Builder::new()
-            .name("clip-rules".into())
-            .spawn(move || {
-                for item in incoming {
-                    if let Some(done) = item.process() {
-                        output.post(Message::Processed(Box::new(done)))
-                    }
-                }
-            })?;
+        let rules = evaluation_lane("clip-rules", 3, results.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let watch = Arc::new(Mutex::new(Config::default()));
         let start_read = Arc::new(ReadTimer::default());
@@ -522,6 +530,7 @@ impl Workers {
         // A clock, not an animation loop. A hidden idle window is never woken
         // just to poll the clipboard or check a second-instance activation.
         let clock = {
+            let results = results.clone();
             let feedback_until = feedback_until.clone();
             let (stop, fast, sink, wake) = (
                 stop.clone(),
@@ -577,6 +586,8 @@ impl Workers {
             signals,
             writer,
             rules,
+            image_admission: None,
+            results,
             watch,
             search,
             query_wake,
@@ -645,8 +656,21 @@ impl Workers {
         let _ = self.query_wake.try_send(());
         token
     }
-    pub(crate) fn process(&self, job: crate::rules::live::Job) -> Result<(), Fault> {
-        self.rules.try_send(job).map_err(|_| Fault::Busy)
+    pub(crate) fn process(&mut self, job: crate::rules::live::Job) -> Result<(), Fault> {
+        let lane = if job.input.data.image.is_some() {
+            // Only one admission decode and one waiter. Picture::render also
+            // serializes these with preview decodes; text has its own queue.
+            if self.image_admission.is_none() {
+                self.image_admission = Some(
+                    evaluation_lane("clip-image-check", 1, self.results.clone())
+                        .map_err(|_| Fault::Unavailable)?,
+                );
+            }
+            self.image_admission.as_ref().unwrap()
+        } else {
+            &self.rules
+        };
+        lane.try_send(job).map_err(|_| Fault::Busy)
     }
     pub(crate) fn simulate(&self, query: crate::rules::Simulation) {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;

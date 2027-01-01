@@ -2,9 +2,11 @@
 //! output never originate in a history row and never enter the rule book.
 use super::*;
 use crate::ui::cards::prefix;
-use cliploom::rules::{Missing, Report, Sample};
+use crate::ui::rule_editor::apps;
+use cliploom::rules::{Missing, Report, Sample, conditions::Field};
 use zeroize::Zeroize;
 
+mod cases;
 mod desktop;
 mod merge;
 
@@ -25,6 +27,8 @@ pub(super) struct Lab {
     presented: Option<u64>,
     error: Option<&'static str>,
     outputs: bool,
+    comparing: bool,
+    expanded: Option<usize>,
     show_report: bool,
 }
 
@@ -65,6 +69,8 @@ impl Lab {
             presented: None,
             error: None,
             outputs: false,
+            comparing: false,
+            expanded: None,
             show_report: false,
         }
     }
@@ -93,6 +99,8 @@ impl Lab {
         self.request = None;
         self.received = None;
         self.presented = None;
+        self.comparing = false;
+        self.expanded = None;
         self.error = None;
         self.show_report = false;
     }
@@ -147,13 +155,14 @@ impl Lab {
     }
 
     // Never derive answers for a new invocation from the prior field name.
-    fn receive(&mut self, s: &State, narrow: bool) {
+    fn receive(&mut self, s: &State, narrow: bool, desktop: bool) {
         let Some(report) = self.report(s) else { return };
         if self.received == self.request {
             return;
         }
         self.received = self.request;
         self.outputs = false;
+        self.expanded = None;
         self.show_report = narrow && report.missing.is_none();
         if let Some(need) = &report.missing {
             if need.slot >= 128 || need.fields.len() > 12 {
@@ -167,6 +176,7 @@ impl Lab {
         } else {
             self.missing = None;
         }
+        self.comparing = desktop && self.comparison_available(report);
     }
 
     fn invalidate(&mut self, s: &mut State) {
@@ -175,6 +185,8 @@ impl Lab {
         self.request = None;
         self.received = None;
         self.presented = None;
+        self.comparing = false;
+        self.expanded = None;
         self.error = None;
         if self.missing.is_none() {
             self.clear_answers();
@@ -215,15 +227,16 @@ impl Lab {
         let narrow = w < 640.;
         let short = ui.window_size().1 < 352.;
         let tag = self.tag();
-        self.receive(s, narrow);
+        let (ww, hh) = ui.window_size();
+        let desktop = management::shows_rail(ww, hh);
+        self.receive(s, narrow, desktop);
         if tag != self.tag() {
             // The new invocation must start in a fresh private scope. Input
             // intended for the previous slot must not reach a new field.
             ui.request_repaint();
             return Event::Stay;
         }
-        let (ww, hh) = ui.window_size();
-        if management::shows_rail(ww, hh) && !self.filling() && !self.merging() {
+        if desktop && !self.filling() && !self.merging() {
             let Some(changed) = self.desktop(ui, s, w, busy) else {
                 return Event::Back;
             };
@@ -308,7 +321,7 @@ impl Lab {
                     changed = if let Some(need) = &self.missing {
                         fields(ui, need, &mut self.sample.answers[need.slot], busy)
                     } else {
-                        self.inputs(ui, short, busy)
+                        self.inputs(ui, s, short, busy)
                     };
                 });
                 if changed {
@@ -348,19 +361,7 @@ impl Lab {
                         .gap(6)
                         .items_center()
                         .children(|ui| {
-                            for (label, output) in [("执行轨迹", false), ("输出对照", true)]
-                            {
-                                let b = ui.button(label).small().disabled(busy || report.is_none());
-                                if (if output == self.outputs {
-                                    b.primary()
-                                } else {
-                                    b.outline()
-                                })
-                                .clicked()
-                                {
-                                    self.outputs = output;
-                                }
-                            }
+                            self.tabs(ui,report,busy,width<365.);
                             ui.spacer();
                             if let Some(r) = report {
                                 let (label, color) = if r.positive && r.source_check.is_some() {
@@ -375,7 +376,7 @@ impl Lab {
                                 ui.text(label).font_medium().text_color(color);
                             }
                         });
-                    ui.key((self.request, self.outputs), |ui| {
+                    ui.key((self.request, self.outputs,self.comparing,self.expanded), |ui| {
                         ui.scroll()
                             .fill()
                             .bg(WHITE)
@@ -385,7 +386,11 @@ impl Lab {
                             .gap(7)
                             .children(|ui| {
                                 if let Some(report) = report {
-                                    render_report(ui, report, self.outputs, self.current, s.rules());
+                                    if self.comparing && self.comparison_available(report){
+                                        self.matrix(ui,report,false,busy);
+                                    }else{
+                                        render_report(ui, report, self.outputs, self.current, s.rules());
+                                    }
                                 } else if self.request.is_some() {
                                     hint(ui, "正在试算…");
                                 } else if self.filling() {
@@ -428,9 +433,10 @@ impl Lab {
             self.error = Some("请直接输入样本，此处不读取系统剪贴板");
         }
         let (action, success) = self.action();
+        let alternate = self.comparing && self.expanded.is_some_and(|i| i != 0);
         let ready = self
             .report(s)
-            .filter(|r| !self.current && r.positive && r.missing.is_none())
+            .filter(|r| !self.current && !alternate && r.positive && r.missing.is_none())
             .map(|r| r.request);
         let offer = self
             .report(s)
@@ -446,9 +452,13 @@ impl Lab {
         if desktop {
             line(ui);
         }
-        let note = self
-            .error
-            .unwrap_or_else(|| self.status(s, offer.is_some()));
+        let note = self.error.unwrap_or_else(|| {
+            if alternate {
+                "对照仅供查看，收起后再核对主样本。"
+            } else {
+                self.status(s, offer.is_some())
+            }
+        });
         if narrow {
             ui.text(note)
                 .w_fill()
@@ -591,7 +601,7 @@ impl Lab {
         changed
     }
 
-    fn inputs(&mut self, ui: &mut Ui<'_>, short: bool, busy: bool) -> bool {
+    fn inputs(&mut self, ui: &mut Ui<'_>, s: &State, short: bool, busy: bool) -> bool {
         let mut changed = self.presets(ui, busy);
         if ui
             .textarea(&mut self.sample.text)
@@ -618,6 +628,14 @@ impl Lab {
                     .max_length(257)
                     .w_fill()
                     .changed();
+                changed |= apps::pick(
+                    ui,
+                    s,
+                    Field::Source,
+                    &mut self.sample.source,
+                    "模拟来源",
+                    busy,
+                );
                 if self.hook == Hook::Paste {
                     changed |= ui
                         .text_input(&mut self.sample.target)
@@ -627,6 +645,14 @@ impl Lab {
                         .max_length(257)
                         .w_fill()
                         .changed();
+                    changed |= apps::pick(
+                        ui,
+                        s,
+                        Field::Target,
+                        &mut self.sample.target,
+                        "模拟目标",
+                        busy,
+                    );
                 }
             });
         }

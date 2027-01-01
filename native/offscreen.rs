@@ -854,6 +854,7 @@ mod app_icons;
 mod archive;
 #[cfg(any(target_os = "macos", windows))]
 mod artboard;
+mod capabilities;
 mod compose;
 mod digits;
 mod fill;

@@ -2,7 +2,7 @@
 //! callback, owns the database. No display index crosses this boundary.
 use super::*;
 use crate::storage::{Command, Edit, Effect, Error, Library, Reply, Response, Settings, State};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -158,13 +158,17 @@ impl<H: Host> Session<H> {
             .count()
     }
     pub fn groups(&self) -> Vec<String> {
-        self.history
-            .snapshot()
-            .iter()
-            .filter_map(|e| e.group.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        self.group_counts().into_keys().collect()
+    }
+    /// Counts refer to live events, including repeats and ordinary members.
+    pub fn group_counts(&self) -> BTreeMap<String, usize> {
+        let mut groups = BTreeMap::new();
+        for row in self.history.snapshot() {
+            if let Some(name) = &row.group {
+                *groups.entry(name.clone()).or_default() += 1;
+            }
+        }
+        groups
     }
     pub fn current_group(&self) -> Option<&str> {
         self.local.group.as_deref()
@@ -332,6 +336,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn persist_capture(
         &mut self,
+        stamp: RecordStamp,
         generation: u64,
         snap: Snapshot,
         applied: Vec<crate::rules::Pin>,
@@ -341,6 +346,7 @@ impl<H: Host> Session<H> {
         };
         self.enqueue(
             Command::Edit(Edit::Capture {
+                stamp,
                 data: snap.data,
                 origin: snap.origin,
                 applied,
@@ -505,7 +511,10 @@ impl<H: Host> Session<H> {
                 self.history = history;
                 self.automation.book = rules;
                 self.templates = templates;
-                if let Effect::SavedCopy { request } = effect {
+                if let Effect::Captured { id, .. } | Effect::SavedCopy { id, .. } = effect {
+                    self.on_saved(id);
+                }
+                if let Effect::SavedCopy { request, .. } = effect {
                     self.copy_saved(request);
                 }
                 if let Effect::Captured { generation, id } = effect
@@ -519,6 +528,14 @@ impl<H: Host> Session<H> {
                     self.refresh_existing();
                 }
                 self.reconcile_history();
+                // Reconcile an expired preview before falling back to history.
+                if self.visible
+                    && self.screen == Screen::Cards
+                    && self.ids.is_empty()
+                    && self.group_disappeared()
+                {
+                    self.refresh_existing();
+                }
                 self.wake();
             }
         }
@@ -558,7 +575,7 @@ impl<H: Host> Session<H> {
         let mut previous: Option<Arc<Entry>> = None;
         self.local.repeats.clear();
         for e in self.history.snapshot() {
-            if e.id > self.observed_at_open {
+            if e.committed > self.committed_at_open {
                 continue;
             }
             if !self.active_filter(e.id) {
@@ -581,29 +598,37 @@ impl<H: Host> Session<H> {
         ids
     }
     pub(super) fn filtered_new_items(&self) -> usize {
-        if !self.local.favorites {
-            return self.history.count_after(self.observed_at_open);
+        if !self.local.favorites && self.local.group.is_none() {
+            return self.history.count_after(self.committed_at_open);
         }
         self.history
             .snapshot()
             .iter()
-            .take_while(|e| e.id > self.observed_at_open)
+            .filter(|e| e.committed > self.committed_at_open)
             .filter(|e| self.active_filter(e.id))
             .count()
+    }
+    fn group_disappeared(&self) -> bool {
+        self.current_group().is_some_and(|name| {
+            !self
+                .history
+                .snapshot()
+                .iter()
+                .any(|row| row.group.as_deref() == Some(name))
+        })
     }
     fn refresh_existing(&mut self) {
         if self.demo || !self.visible || self.screen == Screen::Start {
             return;
         }
-        let active = self.selected.entry();
-        if self.local.group.is_some()
-            && !self
-                .groups()
-                .iter()
-                .any(|g| Some(g) == self.local.group.as_ref())
-        {
-            self.local.group = None
-        }
+        // An empty group has no independent record. Go back to history
+        // without selecting the former member, or a different row in its place.
+        let active = if self.group_disappeared() {
+            self.local.group = None;
+            None
+        } else {
+            self.selected.entry()
+        };
         self.ids = self.visible_rows();
         if self.query.is_empty() {
             self.matches = self.ids.clone();
@@ -620,7 +645,7 @@ impl<H: Host> Session<H> {
         self.release_target();
         self.local.favorites = only;
         self.local.group = None;
-        self.observed_at_open = self.history.newest();
+        self.committed_at_open = self.history.committed();
         self.selected.select(None);
         self.screen = Screen::Cards;
         self.refresh_existing();
@@ -634,9 +659,9 @@ impl<H: Host> Session<H> {
             return;
         }
         self.release_target();
-        self.local.favorites = true;
+        self.local.favorites = false;
         self.local.group = group;
-        self.observed_at_open = self.history.newest();
+        self.committed_at_open = self.history.committed();
         self.selected.select(None);
         self.screen = Screen::Cards;
         self.refresh_existing();

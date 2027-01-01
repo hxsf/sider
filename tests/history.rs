@@ -11,6 +11,7 @@ use std::{sync::Arc, time::Instant};
 fn row(id: u64, created_ms: u64, favorite: bool) -> Arc<Entry> {
     Arc::new(Entry {
         id,
+        committed: id,
         data: Arc::new(Payload::plain("sample")),
         origin: Origin::Verified("Editor".into()),
         seen: Instant::now(),
@@ -109,7 +110,8 @@ fn favorites_and_groups_edit_individual_events_and_leave_snapshots_untouched() {
         assert_eq!(h.set_group(5, Some(invalid)), Err(Fault::Invalid));
     }
     assert_eq!(h.get(5).unwrap().group.as_ref(), Some(&group));
-    assert!(h.get(5).unwrap().favorite);
+    assert!(!h.get(5).unwrap().favorite);
+    assert!(!h.get(5).unwrap().same_run(h.get(2).unwrap()));
     assert!(!h.get(2).unwrap().favorite);
     assert!(!snapshot.get(5).unwrap().favorite);
     assert!(snapshot.get(5).unwrap().group.is_none());
@@ -117,17 +119,21 @@ fn favorites_and_groups_edit_individual_events_and_leave_snapshots_untouched() {
         &h.get(2).unwrap().data,
         &h.get(5).unwrap().data
     ));
+    h.set_favorite(5, true).unwrap();
     h.set_group(5, None).unwrap();
     assert!(h.get(5).unwrap().group.is_none());
     assert!(h.get(5).unwrap().favorite);
     h.set_group(5, Some("组".into())).unwrap();
     h.set_favorite(5, false).unwrap();
-    assert!(h.get(5).unwrap().group.is_none());
+    assert_eq!(h.get(5).unwrap().group.as_deref(), Some("组"));
+    h.set_group(2, Some("组".into())).unwrap();
+    assert!(h.get(5).unwrap().same_run(h.get(2).unwrap()));
     h.set_favorite(5, true).unwrap();
     h.clear_unstarred();
     assert_eq!(h.len(), 1);
     assert_eq!(h.total_bytes(), "sample".len());
-    assert!(h.get(5).is_some());
+    assert_eq!(h.get(5).unwrap().group.as_deref(), Some("组"));
+    assert!(h.get(2).is_none());
     assert_eq!(h.set_favorite(2, true), Err(Fault::Expired));
     assert!(h.remove(5));
     assert!(h.is_empty());
@@ -138,6 +144,29 @@ fn favorites_and_groups_edit_individual_events_and_leave_snapshots_untouched() {
         resumed.insert(Payload::plain("x"), Origin::Unknown, false),
         Ok(8)
     );
+}
+
+#[test]
+fn grouping_does_not_change_ordinary_expiry_or_count_limits() {
+    let now = now_ms();
+    let mut h = History::from_parts(2, vec![row(2, now, true), row(1, now, false)]).unwrap();
+    for id in [1, 2] {
+        h.set_group(id, Some("同组".into())).unwrap();
+    }
+    assert!(!h.prune(now + RETENTION_MS - 1));
+    assert!(h.prune(now + RETENTION_MS));
+    assert!(h.get(1).is_none());
+    assert_eq!(h.get(2).unwrap().group.as_deref(), Some("同组"));
+    assert!(h.get(2).unwrap().favorite);
+
+    let limit = PERSISTENT_LIMIT as u64;
+    let rows = (1..=limit).rev().map(|id| row(id, now, false)).collect();
+    let mut h = History::from_parts(limit, rows).unwrap();
+    h.set_group(1, Some("旧记录".into())).unwrap();
+    h.insert(Payload::plain("new"), Origin::Unknown, false)
+        .unwrap();
+    assert_eq!(h.len(), PERSISTENT_LIMIT);
+    assert!(h.get(1).is_none() && h.get(2).is_some());
 }
 
 #[test]
@@ -196,10 +225,9 @@ fn restore_rejects_invalid_rows_instead_of_silently_reordering_or_repairing_them
     }
     let mut unstarred = row(1, now, false);
     Arc::make_mut(&mut unstarred).group = Some("group".into());
-    assert!(matches!(
-        History::from_parts(1, vec![unstarred]),
-        Err(Fault::Invalid)
-    ));
+    let loaded = History::from_parts(1, vec![unstarred]).unwrap();
+    assert!(!loaded.get(1).unwrap().favorite);
+    assert_eq!(loaded.get(1).unwrap().group.as_deref(), Some("group"));
     let mut malformed = row(1, now, true);
     Arc::make_mut(&mut malformed).group = Some("invalid\n".into());
     assert!(matches!(

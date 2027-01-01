@@ -17,8 +17,8 @@ const NOTICE: Color = Color::hex(0xffd09f);
 #[derive(Default)]
 pub(in crate::ui) struct Shelf {
     scope: u64,
-    // Event numbers increase across copies. Compare only within this frozen
-    // query; a new query, group or session always retires the badge.
+    // Track the commit frontier of the entire frozen view. A newly arrived
+    // image may have an earlier event ID than any of the text results.
     refreshed: Option<u64>,
     entered: Option<ViewKey>,
     presented: Option<ViewKey>,
@@ -280,7 +280,11 @@ impl Panel {
         let selected = s.favorites_only();
         for (title, favorite) in [("历史记录", false), ("收藏", true)] {
             let mut style = ui.theme();
-            style.foreground = if selected == favorite { WHITE } else { SUB };
+            style.foreground = if s.current_group().is_none() && selected == favorite {
+                WHITE
+            } else {
+                SUB
+            };
             let hit = ui.with_theme(style, |ui| {
                 let button = ui
                     .button(title)
@@ -304,7 +308,11 @@ impl Panel {
             }
         }
         let ordinary = s.query.is_empty();
-        if ordinary && s.is_saved() && (n == 0 || w >= 1140.) && !s.groups().is_empty() {
+        if s.is_saved()
+            && (ordinary || s.current_group().is_some())
+            && (n == 0 || w >= 1140.)
+            && !s.groups().is_empty()
+        {
             let (changed, focused) =
                 library::filter(ui, s, if w < 1280. { 900. } else { w }, false);
             if changed {
@@ -419,7 +427,7 @@ impl Panel {
                 ui.take_key(Key::Tab);
             }
             if ready && refresh.clicked() {
-                let high = s.matching().iter().copied().max().unwrap_or(0);
+                let high = s.commit_cutoff();
                 s.refresh();
                 self.first = 0;
                 self.search_state.reset(s.scope);
@@ -481,6 +489,8 @@ impl Panel {
                     "正在搜索…"
                 } else if !s.query.is_empty() {
                     "没有匹配的记录"
+                } else if s.current_group().is_some() {
+                    "这个分组没有记录"
                 } else if s.favorites_only() {
                     "还没有收藏"
                 } else if s.mask_reset_required() {
@@ -523,7 +533,10 @@ impl Panel {
                         .as_ref()
                         .and_then(|_| self.pictures.bitmap(s, id, false)),
                 };
-                let new = self.search_state.refreshed.is_some_and(|old| id > old);
+                let new = self
+                    .search_state
+                    .refreshed
+                    .is_some_and(|old| row.committed > old);
                 let result = ui.key((id, s.scope), |ui| {
                     dark_card(
                         ui,
@@ -919,11 +932,6 @@ fn dark_card(
                                     .text_size(13);
                             }
                             if let Some(enabled) = info.star {
-                                let label = if row.favorite {
-                                    "取消收藏这条记录"
-                                } else {
-                                    "收藏这条记录"
-                                };
                                 let action = if row.favorite {
                                     "取消收藏"
                                 } else {
@@ -933,7 +941,7 @@ fn dark_card(
                                     .button("收藏")
                                     .icon(I::Star)
                                     .aria_label(format!("{action}第 {} 条", info.slot + 1))
-                                    .tooltip(label)
+                                    .tooltip(library::favorite_hint(row))
                                     .icon_only()
                                     .small()
                                     .disabled(!enabled);

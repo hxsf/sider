@@ -10,6 +10,7 @@ use cliploom::{
 };
 use std::collections::VecDeque;
 
+pub(super) mod apps;
 mod desktop;
 mod sample;
 
@@ -148,7 +149,7 @@ impl Editor {
                 .bg(WHITE)
                 .children(|ui| {
                     if self.spec.hook != Hook::Flow {
-                        self.conditions(ui, ime, reveal);
+                        self.conditions(ui, s, ime, reveal);
                     }
                     if self.spec.hook != Hook::Block {
                         self.actions(ui, s, ime, reveal);
@@ -169,7 +170,7 @@ impl Editor {
                     } else {
                         area.w((w * 0.43).min(530.))
                     };
-                    area.children(|ui| self.conditions(ui, ime, reveal));
+                    area.children(|ui| self.conditions(ui, s, ime, reveal));
                 }
                 if self.spec.hook != Hook::Block {
                     ui.scroll()
@@ -336,7 +337,7 @@ impl Editor {
         spec
     }
 
-    fn conditions(&mut self, ui: &mut Ui<'_>, ime: bool, reveal: Option<Reveal>) {
+    fn conditions(&mut self, ui: &mut Ui<'_>, s: &State, ime: bool, reveal: Option<Reveal>) {
         let group = &mut self.spec.conditions;
         let count = group.tests.len();
         let modes = [MatchMode::All, MatchMode::Any].map(|m| (m, m.label()));
@@ -426,19 +427,24 @@ impl Editor {
                     }
                     r
                 } else {
-                    let r = ui
-                        .text_input(&mut t.value)
-                        .small()
-                        .w_fill()
-                        .disabled(inactive)
-                        .placeholder(placeholder(t.field))
-                        .max_length(4097)
-                        .aria_label(format!("{label} · 值"))
-                        .response();
-                    if r.changed() {
-                        self.typing = Some(i + 1);
-                    }
-                    r
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        let r = ui
+                            .text_input(&mut t.value)
+                            .small()
+                            .w_fill()
+                            .disabled(inactive)
+                            .placeholder(placeholder(t.field))
+                            .max_length(4097)
+                            .aria_label(format!("{label} · 值"))
+                            .response();
+                        if r.changed() {
+                            self.typing = Some(i + 1);
+                        }
+                        if apps::pick(ui, s, t.field, &mut t.value, &label, ime || inactive) {
+                            reset = Some(i);
+                        }
+                        r
+                    })
                 };
                 if reveal == Some(Reveal::Condition(i)) {
                     ui.scroll_into_view(&response);

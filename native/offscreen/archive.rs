@@ -174,7 +174,8 @@ fn long_groups_and_long_single_lines_do_not_displace_the_detail_actions() {
         .as_mut()
         .unwrap()
         .set_entry_group(id, Some(group.clone()));
-    f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+    f.wait(|s| !s.is_saving() && s.row(id).unwrap().group.as_ref() == Some(&group));
+    assert_eq!(f.state().saved_count(), 0);
     f.click(&format!("筛选分组 · {group}"));
     f.click("查看第 1 条");
     f.frame();
@@ -361,6 +362,7 @@ fn star_group_filter_delete_and_clean_use_the_existing_confirmations() {
             f.key(InputKey::Down);
         }
         assert_eq!(f.state().current_group(), Some("项目资料"));
+        assert!(!f.state().favorites_only());
         assert_eq!(f.state().matching(), &[id]);
         f.click("查看第 1 条");
         f.click("删除此条");
@@ -576,6 +578,79 @@ fn starring_a_list_row_and_filtering_by_favorites_never_selects_or_submits_it() 
 }
 
 #[test]
+fn ordinary_group_and_favorites_remain_distinct_in_the_archive() {
+    for (w, h) in [(1244., 627.), (960., 580.), (768., 525.), (360., 360.)] {
+        let mut f = mixed_group(w, h);
+        let [ordinary, star] = *f.state().matching() else {
+            panic!("expected two members")
+        };
+        assert!(!f.state().favorites_only() && f.state().selected.entry().is_none());
+        assert!(f.exposed("分组 · 项目资料") && f.exposed("2 条"));
+        assert!(!f.state().row(ordinary).unwrap().favorite);
+        assert!(f.state().row(star).unwrap().favorite);
+        for name in ["管理分组", "收藏第 1 条", "取消收藏第 2 条"] {
+            let id = f.button(name);
+            let tree = f.ctx.accessibility();
+            let (_, control) = tree.nodes.iter().find(|(item, _)| *item == id).unwrap();
+            let rect = control.bounds().unwrap();
+            assert!(rect.width() >= 32. && rect.height() >= 32., "{name} at {w}");
+            assert!(rect.x0 >= 0. && rect.x1 <= w as f64 && rect.y1 <= h as f64);
+        }
+        f.click("取消收藏第 2 条");
+        f.wait(|s| !s.is_saving() && s.saved_count() == 0);
+        assert_eq!(f.state().matching(), [ordinary, star]);
+        f.click("管理分组");
+        super::library::input(&mut f, "分组名称", "周会");
+        f.click("重命名");
+        f.wait(|s| !s.is_saving() && s.current_group() == Some("周会"));
+        assert_eq!(f.state().group_counts().get("周会"), Some(&2));
+        f.click("查看第 1 条");
+        if w >= 860. {
+            assert!(f.exposed("已选中"));
+        }
+        f.click("设置分组");
+        super::library::input(&mut f, "分组名称", "计划");
+        f.click("移动到分组");
+        f.wait(|s| !s.is_saving() && s.matching() == [star]);
+        assert!(f.state().selected.entry().is_none());
+        assert_eq!(
+            f.state().row(ordinary).unwrap().group.as_deref(),
+            Some("计划")
+        );
+        assert_eq!(f.state().saved_count(), 0);
+        f.click("收藏第 1 条");
+        f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+        f.click(if w >= 1100. { "我的收藏" } else { "收藏" });
+        assert!(f.state().favorites_only() && f.state().current_group().is_none());
+        assert_eq!(f.state().matching(), [star]);
+        assert_eq!(f.state().stats(), (RECORDS.len(), 0, 0));
+    }
+}
+
+fn mixed_group(w: f32, h: f32) -> Fixture {
+    let mut f = ready(w, h);
+    let members = [f.state().matching()[0], f.state().matching()[1]];
+    for id in members {
+        f.shell
+            .session
+            .as_mut()
+            .unwrap()
+            .set_entry_group(id, Some("项目资料".into()));
+        f.wait(|s| !s.is_saving());
+    }
+    f.click("收藏第 2 条");
+    f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+    if w >= 1100. {
+        f.click("筛选分组 · 项目资料");
+    } else {
+        super::library::choose_next(&mut f, "按组筛选");
+    }
+    f.frame();
+    assert_eq!(f.state().current_group(), Some("项目资料"));
+    f
+}
+
+#[test]
 #[cfg(any(windows, target_os = "macos"))]
 #[ignore = "exports isolated archive panels into a fresh CLIPLOOM_ARCHIVE_REVIEW directory"]
 fn export_archive_ui() {
@@ -587,6 +662,20 @@ fn export_archive_ui() {
     let mut f = last_action(1244., 627.);
     wait_image(&mut f, false);
     save(&mut f, &dir, "u05");
+    for (name, w, h) in [
+        ("reference", 1244., 627.),
+        ("compact", 768., 525.),
+        ("narrow", 360., 360.),
+    ] {
+        let mut f = mixed_group(w, h);
+        f.click("查看第 1 条");
+        if w < 860. {
+            f.click("返回列表");
+        }
+        save(&mut f, &dir, &format!("{name}-group"));
+        f.click("管理分组");
+        save(&mut f, &dir, &format!("{name}-manage"));
+    }
     let mut f = last_action(360., 360.);
     save(&mut f, &dir, "narrow-action");
     f.ctx.input.pointer = Some((160., 240.));
@@ -610,7 +699,8 @@ fn export_archive_ui() {
         f.click("设置分组");
         input(&mut f, "分组名称", "项目资料");
         f.click("加入分组");
-        f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+        f.wait(|s| !s.is_saving() && s.groups() == ["项目资料"]);
+        assert_eq!(f.state().saved_count(), 0);
         capture(&mut f, "detail");
         if w < 860. {
             f.click("返回列表");
