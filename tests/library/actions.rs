@@ -408,6 +408,8 @@ fn leaving_settings_cannot_apply_a_template_while_its_deletion_is_unsettled() {
 
 #[path = "actions/empty.rs"]
 mod empty;
+#[path = "actions/revise.rs"]
+mod revise;
 
 #[test]
 fn t21_damaged_json_needs_a_specific_copy_and_never_reanchors_a_changed_clipboard() {

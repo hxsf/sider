@@ -301,6 +301,8 @@ impl Rig {
 
 #[path = "submission/digits.rs"]
 mod digits;
+#[path = "submission/manual_steps.rs"]
+mod manual_steps;
 #[test]
 fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
     let mut r = Rig::open("first");
