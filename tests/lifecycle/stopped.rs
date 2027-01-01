@@ -123,3 +123,34 @@ fn full_stop_keeps_the_temporary_mask_requirement_across_lock_and_unlock() {
     }
     assert!(!r.app.send_enabled && r.app.direct_key.is_none());
 }
+
+#[test]
+fn stopping_during_a_paused_one_use_question_retires_the_shortcut_and_any_approval() {
+    for accepted in [false, true] {
+        let mut r = Rig::ready();
+        r.app.set_recording(Recording::Paused);
+        r.app.dismiss();
+        let call = r.host.invocation();
+        r.app.native_event(NativeEvent::ConfirmDirect(call.clone()));
+        let question = r.app.direct_once_prompt().unwrap();
+        let reads = r.host.0.reads.load(SeqCst);
+        if accepted {
+            r.host.0.confirmation_held.store(true, SeqCst);
+            r.app.confirm_direct_once(question).unwrap();
+            assert!(r.app.busy());
+        }
+        (r.signal)(NativeEvent::StopAll);
+        r.host.0.confirmation_held.store(false, SeqCst);
+        r.until(|s| s.recording == Recording::Stopped && !s.busy());
+        r.app.native_event(NativeEvent::ConfirmDirect(call));
+        assert_eq!(r.app.recording, Recording::Stopped);
+        assert!(r.app.direct_once_prompt().is_none());
+        assert!(r.app.confirm_direct_once(question).is_err());
+        assert!(r.app.ask_direct_once().is_err());
+        assert!(r.app.direct_key.is_none() && !r.app.send_enabled);
+        assert_eq!(r.host.0.reads.load(SeqCst), reads);
+        assert_eq!(r.host.0.restores.load(SeqCst), 0);
+        assert_eq!(r.host.0.writes.load(SeqCst), 0);
+        assert_eq!(r.host.0.sends.load(SeqCst), 0);
+    }
+}

@@ -1726,6 +1726,17 @@ impl<H: Host> Session<H> {
             if !host.released() {
                 return;
             }
+            // Do not return focus for a choice whose destination has already
+            // changed. The writer still verifies the generation after return.
+            let current = host.current_generation();
+            if current.is_none() || current != op.ticket.generation {
+                self.resolve(Verified::Failed(if current.is_some() {
+                    Fault::Changed
+                } else {
+                    Fault::Unavailable
+                }));
+                return;
+            }
             // Native permission and release checks may run a nested event loop.
             if self.workers.events.pending_panel_close() {
                 self.cancel_panel_wait();

@@ -93,7 +93,7 @@ impl<H: Host> Session<H> {
             && match self.recording {
                 Recording::On => self.monitored_lease().is_ok(),
                 Recording::Paused => true,
-                Recording::Off => false,
+                Recording::Off | Recording::Stopped => false,
             }
     }
 

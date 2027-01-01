@@ -1469,3 +1469,29 @@ fn t14_t26_approval_cannot_follow_a_new_board_a_lost_target_or_an_old_invocation
         r.no_commit();
     }
 }
+
+#[test]
+fn a_paused_one_use_question_must_not_return_focus_if_the_board_changes_while_held() {
+    for missing in [false, true] {
+        let mut r = Rig::open("prior");
+        r.app.set_recording(Recording::Paused);
+        r.app.dismiss();
+        r.host.publish("  first  ");
+        r.app
+            .native_event(NativeEvent::ConfirmDirect(r.host.invocation()));
+        let question = r.app.direct_once_prompt().unwrap();
+        r.host.released.store(false, SeqCst);
+        r.app.confirm_direct_once(question).unwrap();
+        if missing {
+            r.host.missing_generation.store(true, SeqCst);
+        } else {
+            r.host.publish("replacement");
+        }
+        r.host.released.store(true, SeqCst);
+        r.settled();
+        assert_eq!(r.host.state().restores, 0);
+        assert_eq!(r.host.state().reads, 1);
+        assert!(r.app.visible && r.app.direct_once_prompt().is_none());
+        r.no_commit();
+    }
+}
