@@ -20,6 +20,8 @@ use std::{
 const WAIT: Duration = Duration::from_secs(10);
 const WINDOW: u64 = 17;
 
+#[path = "lifecycle/silent.rs"]
+mod silent;
 #[path = "lifecycle/stopped.rs"]
 mod stopped;
 
@@ -42,6 +44,7 @@ struct State {
     close_during_generation: Mutex<Option<Sink>>,
     hold_metadata: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     hold_body: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    silent: AtomicBool,
     hold_receipt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     authorized: AtomicBool,
     settings_opened: AtomicUsize,
@@ -127,6 +130,12 @@ impl Clipboard for Device {
         let gate = self.0.hold_body.lock().unwrap().take();
         if let Some((entered, release)) = gate {
             let _ = entered.send(());
+            if self.0.silent.load(SeqCst) {
+                // Only the isolated child in silent.rs sets this flag.
+                loop {
+                    thread::park()
+                }
+            }
             let _ = release.recv_timeout(WAIT);
         }
         Ok(snapshot)
