@@ -1,6 +1,6 @@
 # Cliploom M1 · 日用指南
 
-**B36 · 0.5.0-alpha.26 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b36/README.md)
+**B37 · 0.5.0-alpha.27 · Apple Silicon Mac 和 Windows ARM64**　[本次修补与验证范围](../acceptance/b37/README.md)
 
 **升级前**　B29 起首次打开旧资料库就会迁移。B30 首次保存规则变更会写入新版规则格式。保存「保存前整理」草稿后，B32 及更早版本无法识别新规则。请继续使用当前版或更新版本。[历史升级](media.md#打开旧资料库) · [规则升级](rules.md#从旧版升级)
 
@@ -8,14 +8,14 @@
 
 [B27 图标与配色](icons.md) · [来源与搜索](sources.md) · [B25 实拍与核对](shelf.md) · [原稿对照](design.md) · [资料库与上次手动动作](archive.md) · [静态图片与富文本](media.md) · [处理文字和编辑副本](actions.md) · [套用和自建模板](templates.md) · [规则与流程](rules.md) · [合并规则](merge.md) · [B22 实测与文件核对](input.md) · [M1 进度](progress.md)
 
-![B36 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b36/images/system-icons.png)
+![B37 离屏示例。图标来自 Mac 已安装应用，剪贴记录与目标为合成样本，示例已允许发送。](../acceptance/b37/images/mac-system-icons.png)
 
 ## 打开面板和取回内容
 
 | 平台 | 启动应用 | 默认呼出面板 | 在目标应用粘贴 |
 |---|---|---|---|
-| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B36.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
-| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B36.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
+| Apple Silicon Mac | 解压 `Cliploom-M1-Daily-arm64-B37.zip`，打开 Cliploom.app | Option + V（⌥V） | Command + V |
+| Windows ARM64 | 解压 `Cliploom-M1-Daily-ARM64-B37.zip`，运行 Cliploom.exe | Alt + V | Ctrl + V |
 
 等面板显示「正在记录」，按 Esc 收起，复制两条内容。重新呼出面板，点一张卡片，按空格预览。核对后点「复制原文」或「复制纯文本」，再回到目标窗口用系统粘贴键。窄屏可能只显示「复制」。
 
@@ -40,6 +40,8 @@ Windows 系统使用深色应用时，无粘贴目标的宽面板也会跟随。
 1. 按住修饰键，再按一个字母、数字、标点或空格。比如 Mac 可用 **⌘⇧V**，Windows 可用 **Ctrl + Shift + V**。请避开其它应用常用的组合。
 2. 松开全部按键，核对屏幕上的组合。看到「待保存」后按 Enter 或点「保存快捷键」。按 Esc 取消。组合已被占用时原设置不变。
 3. 要换回默认键，点「恢复默认」再保存。能从菜单栏或托盘打开面板时，也可点「停用快捷键」再保存。
+
+**停用后想重新打开面板**，Mac 点菜单栏 Cliploom 的「显示 / 收起」，Windows 点托盘的 Cliploom 图标。图标可能在上箭头展开的菜单里。再进入偏好设置录制新键或恢复默认。
 
 面板键按设备保存。即使不开启记录或只选「开启本次记录」，下次启动也会沿用。**改面板键不会开启记录。** 若已保存的组合暂不可用，按页面提示查看当前生效的键位。若提示本次未能保存，请稍后重试。
 
@@ -245,6 +247,8 @@ B28 会直接使用已有设置匹配之后的复制，**不需要为了升级�
 **Windows ARM64**　Tiny11 客机用 B18 新建本机历史，重开后核对遮盖并保留了两条记录和一条收藏。B16 的媒体恢复和 B17 沿用旧库的结果按各自构建记录，详见下方实测页。
 
 ## 本版范围
+
+[B37 资料库、覆盖与快捷键](../acceptance/b37/README.md) · [组合负载](../acceptance/b37/mixed.md)
 
 [B36 图片采集与双端检查](../acceptance/b36/README.md) · [B35 首开与恢复](../acceptance/b35/README.md) · [B34 三种输出、原位合并和中断恢复](../acceptance/b34/README.md)
 

@@ -46,7 +46,9 @@ def verify(path):
     require(window["same_window"] == "1"
             and re.fullmatch(r"[1-9]\d*(?:\.\d+)?x[1-9]\d*(?:\.\d+)?", window["native"]),
             "no visible window")
-    require(lines[-1] == "PASS desktop_load mode=mixed round=1 exit=1", "missing exit receipt")
+    require(lines[-1] == "PASS desktop_load mode=mixed round=1 exit=1"
+            and not any(s.startswith(("T24_FAILED", "T24_INCOMPLETE")) for s in lines),
+            "missing exit receipt or incomplete result")
     sequence = [f"T24_{event} index={i}" for i in range(1, N + 1)
                 for event in ("ATTEMPT", "ROW")]
     require([" ".join(s.split()[:2]) for s in lines
@@ -54,6 +56,7 @@ def verify(path):
     samples = {p: [] for p, _, _ in PHASES}
     concurrent = {p: 0 for p in samples}
     pending = 0
+    all_three = 0
     for row in records("T24_ROW"):
         disk = [tuple(map(int, row.pop(f"disk{i}").split("-"))) for i in range(3)]
         v = {k: int(x) for k, x in row.items()}
@@ -66,9 +69,13 @@ def verify(path):
         require(all(a < b for a, b in disk) and mark <= disk[0][0] < disk[0][1] <= commit
                 <= disk[1][0] and max(cancel, disk[1][1]) <= disk[2][0], "invalid disk intervals")
         pending += disk[0][0] < min(v["image_ready"], v["star_ready"])
+        overlap = []
         for phase, start, end in PHASES:
             samples[phase].append(v[end] - v[start])
-            concurrent[phase] += any(max(a, v[start]) < min(b, v[end]) for a, b in disk)
+            intersects = any(max(a, v[start]) < min(b, v[end]) for a, b in disk)
+            concurrent[phase] += intersects
+            overlap.append(intersects)
+        all_three += all(overlap)
 
     result = dict(os=begin["os"], arch=begin["arch"], window=window["native"])
     times = records("T24_TIME")
@@ -86,7 +93,7 @@ def verify(path):
         attempts=N, completed=N, overlap=N, sync_before_both_receipts=pending, disk_syncs=N*3,
         frames=done["frames"], missed=done["missed"], within_target=int(passes),
         board_writes=0, sends=0), "invalid coverage or completion")
-    return dict(result, **done)
+    return dict(result, disk_overlap_all_three=all_three, **done)
 
 
 if __name__ == "__main__":

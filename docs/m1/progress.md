@@ -1,6 +1,8 @@
-# Cliploom M1 进度 · 截至 B36
+# Cliploom M1 进度 · 截至 B37
 
-**可试用版本为 B36（`0.5.0-alpha.26`，应用源码 `f4ca5b4`），支持 Apple Silicon Mac 和 Windows ARM64。** 建议先用默认的仅复制模式。[日用指南](README.md)介绍安装与快捷键，[资料库](archive.md)适合连续取用记录，[规则与流程](rules.md)介绍联测和发布。
+**可试用版本为 B37（`0.5.0-alpha.27`，应用源码 `3e114e8`），支持 Apple Silicon Mac 和 Windows ARM64。** 建议先用默认的仅复制模式。[日用指南](README.md)介绍安装与快捷键，[资料库](archive.md)适合连续取用记录，[规则与流程](rules.md)介绍联测和发布。
+
+**[B37 资料库与覆盖确认](../acceptance/b37/README.md)**　代码摘要显示实际字段。共享正文在一个查询批次里只读一次。覆盖确认会等待回执再报告结果。两端另做[组合负载](../acceptance/b37/mixed.md)。
 
 **[B36 清空后的下一张图](../acceptance/b36/README.md)**　在途图片尚未开始解码就被清空时，下一条新记录可以使用已释放的位置。
 
@@ -16,13 +18,13 @@
 
 ## 怎么看证据
 
-- **套件**包括模型、临时数据库、模拟剪贴板和离屏界面。B36 开发机 814 项通过，0 失败，53 项默认忽略。两端发布优化构建的独立数字见 [B36 验收记录](../acceptance/b36/README.md)。默认忽略的原生任务和长测单独核对，不能合并为一个通过率。
-- **双端客机**指 macOS ARM64 和 Tiny11 Windows ARM64 虚拟机。下表中的构建号指实际验证该路径的版本。历史结果不自动算作 B36 重测。
+- **套件**包括模型、临时数据库、模拟剪贴板和离屏界面。B37 开发机 824 项通过，0 失败，54 项默认忽略。两端发布优化构建的独立数字见 [B37 验收记录](../acceptance/b37/README.md)。默认忽略的原生任务和长测单独核对，不能合并为一个通过率。
+- **双端客机**指 macOS ARM64 和 Tiny11 Windows ARM64 虚拟机。下表中的构建号指实际验证该路径的版本。历史结果不自动算作 B37 重测。
 - **独立 Windows 真机**尚待验证。Windows 日用包由 Mac 交叉构建，原生 MSVC 构建、真实设备上的焦点、权限、插入结果和资源占用仍需复核。
 
 ## 面板与历史
 
-| 功能 · 用例 | B36 已有 | 证据与缺口 |
+| 功能 · 用例 | B37 已有 | 证据与缺口 |
 |---|---|---|
 | F10 · T09 | 底部横排，冻结原有卡片。慢图片不阻塞新文字，晚到只提示，刷新后按观察顺序重排。 | [序号 41 与 42 的两种存储模式](../../native/session/live/arrival.rs)及 [B25 位置实测](shelf.md)。真实混合缩放多屏仍待验。 |
 | F11 · T10 | 按文字、应用名或原始来源标识搜索，支持中文单字、全半角和大小写匹配。 | [B10](validation.md) 有检索套件、Windows 客机搜索。[Mac 系统拼音](input.md)已核对首字、选词、Esc 和搜索确认。[Windows 已实测深色面板英文刷新与选卡](shelf.md)，原生中文选词与长按仍待验证。 |
@@ -34,7 +36,7 @@
 
 ## 内容处理与提交
 
-| 功能 · 用例 | B36 已有 | 证据与缺口 |
+| 功能 · 用例 | B37 已有 | 证据与缺口 |
 |---|---|---|
 | F17 · T16 | 文字、链接、代码、颜色和静态图预览。HTML 显示静态源码。 | [B16](media-validation.md) 双端 PNG 回读，另测 Mac TIFF、Windows DIB/DIBV5。[B36 Mac](../acceptance/b36/README.md)实拍清空后重新采集和展开新截图。恶意内容的网络计数和峰值内存待测。 |
 | F18 · T17 | [保留格式、纯文本和处理结果](actions.md#选择本次输出)可在同一次手动计划内切换。Shift + Enter 可跳过并恢复，显示实际核对过的步骤数。 | [B34 双端原生逐项回读](../acceptance/b34/README.md#t17--从系统剪贴板核对输出)、[跳过示例](../acceptance/b30/images/u24.png)和[遮盖对照](../../native/offscreen/artboard/bypass.rs)。跳过不能恢复遮盖前内容。 |
@@ -50,7 +52,7 @@
 
 ## 规则与顺序流程
 
-| 功能 · 用例 | B36 已有 | 证据与缺口 |
+| 功能 · 用例 | B37 已有 | 证据与缺口 |
 |---|---|---|
 | F28 · T27 | 「存为规则」和「上次手动动作」可建独立草稿。条件一致且受阻时可在原规则上联测新版。只带手动配置，不带上游动作、原文或实填值。 | [复用套件](../../native/offscreen/reuse.rs)覆盖空目标和撤权。来源和目标均可留空保存。B28 发布前须补全或明确移除，切换类型再切回保留范围。见 [B34 Mac 与 B19 Windows 合并实测](merge.md)。 |
 | F29 · T28 | 按初始输入判断条件，支持全部、任一、取反和有成本限制的正则。 | B18 套件覆盖[来源对照](rules.md#看懂来源对照)、未知取反和禁存优先。Mac 单次读取显示来源未知。模拟来源不能证明系统能识别来源。 |
@@ -63,11 +65,11 @@
 
 ## 数据保护、恢复与资料库
 
-| 功能 · 用例 | B36 已有 | 证据与缺口 |
+| 功能 · 用例 | B37 已有 | 证据与缺口 |
 |---|---|---|
 | F34 · T33 | SQLCipher 本地库，Mac 钥匙串、Windows 用户级 DPAPI。库不可用时可重试或仅在内存中临时编辑。 | B32、B33 Mac 两进程验证新库重开，另有 [B33 专用目录的原生测试包](../acceptance/b33/README.md)核对新规则和 HTML。B18 Mac 用独立空库验证临时编辑，Windows 验证新库保留遮盖历史。真实密钥故障与 Mac 换签恢复旧库仍待验。 |
 | F35 · T34 | 迁移前保留可核验副本，中断启动先暂停。新库发布后只有原创建者能继续本轮。 | [迁移](../../native/storage/db/tests/migration.rs)与[创建中断](../../native/storage/db/tests/publication.rs)使用独立临时库。[B34 Windows](../acceptance/b34/README.md#t34--windows-实包异常退出后恢复)实包验证中断后先暂停、恢复不补录。[B35](../acceptance/b35/README.md)实拍恢复提示完整可读。无真实用户库操作。 |
-| F36 · T35 | 列表使用有界摘要，长文字、HTML 和图片按需取回。全文检索分片。进入资料库释放旧目标，复制后保持打开。 | [T35](../../native/storage/db/tests/lazy/large.rs)使用千条独立内容。[B36 磁盘全文尾部检索](../acceptance/b36/README.md#自动化结果)读取 950 份正文，Mac 为 86.238 ms，Windows 为 210.759 ms。另测[迟到和删除](../../tests/library/details.rs)。真实读屏仍待验。 |
+| F36 · T35 | 列表使用有界摘要，长文字、HTML 和图片按需取回。全文检索分片，[B37 共享正文及多行标题](../acceptance/b37/README.md)已核对多来源记录、按字段选择和全文复制。进入资料库释放旧目标，复制后保持打开。 | [T35](../../native/storage/db/tests/lazy/large.rs)使用千条独立内容。[B37 磁盘全文尾部检索](../acceptance/b37/README.md#t35--多次复制同一篇长文)读取 950 份正文，Mac 为 89.787 ms，Windows 为 216.224 ms。另测[迟到和删除](../../tests/library/details.rs)。真实读屏仍待验。 |
 
 ## 选卡、联测和历史恢复
 
@@ -79,6 +81,6 @@
 ## 签收前还需验证
 
 1. 继续完成 [M0 原生余项](../m0/progress.md)，包括按键期间焦点与权限变化、Windows 中文输入、读屏与长按取消、多屏缩放、Mac 客机锁屏和两端睡眠恢复。独立 Windows 真机另列。
-2. [B32 运行基准](../acceptance/b32/performance.md)把原生窗口、内存板和临时磁盘库分开。真实热键、慢提供方、并行解码写盘和系统中文候选合并负载仍需补足。
+2. [B32 运行基准](../acceptance/b32/performance.md)把原生窗口、内存板和临时磁盘库分开。[B37](../acceptance/b37/mixed.md)补入合成组字、慢读、图片、收藏与独立写盘。真实热键、正式库落盘和系统中文选词的组合仍待补足。
 
 [B27 图标与配色](icons.md) · [B26 来源与搜索](sources.md) · [B25 实拍与复核](shelf.md) · [B23 设计与实测](design.md) · [B22 输入与搜索](input.md) · [B19 原位合并](merge.md) · [B18 选卡与遮盖恢复](quick-validation.md) · [B17 资料库实测](archive-validation.md) · [B16 图片实测](media-validation.md) · [B15 规则实测](rules-validation.md) · [B11 至 B14 日用实测](daily-validation.md) · [B10 历史实测](validation.md)
