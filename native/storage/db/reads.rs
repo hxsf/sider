@@ -1,10 +1,10 @@
 //! Detail reads and search slices execute on the owning worker. These
 //! results cannot grant a submission or cause an after-save event.
-use super::{Database, Entry, Error, HistoryBody, Origin, Payload, summary};
+use super::{Database, Entry, Error, HistoryBody, Payload, summary};
 use crate::{
     model::StoredSummary,
     platform::{Fault, Permit},
-    runtime::fold_search,
+    runtime::{fold_search, source_matches},
     storage::{Read, ReadResult},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -147,14 +147,7 @@ impl Database {
                     let Some(row) = self.current(&expected) else {
                         continue;
                     };
-                    let name = match &row.origin {
-                        Origin::Verified(s) | Origin::Inferred(s) => s.as_str(),
-                        Origin::Manual => "手动录入",
-                        _ => "",
-                    };
-                    let label = row.origin.application_name();
-                    let app_match = fold_search(name).contains(&needle)
-                        || label != name && fold_search(label).contains(&needle);
+                    let app_match = source_matches(&row.origin, &needle);
                     let hit = if app_match || row.picture_meta().is_some() {
                         app_match
                     } else {

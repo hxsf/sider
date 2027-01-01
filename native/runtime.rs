@@ -362,6 +362,18 @@ pub(crate) fn fold_search(value: &str) -> String {
     value.nfkc().default_case_fold().collect()
 }
 
+/// Both the stored identifier and its display name are searchable. The
+/// origin belongs to this event, even when other rows share its payload.
+pub(crate) fn source_matches(origin: &Origin, needle: &str) -> bool {
+    let name = match origin {
+        Origin::Inferred(s) | Origin::Verified(s) => s.as_str(),
+        Origin::Manual => "手动录入",
+        Origin::Unknown => "",
+    };
+    let label = origin.application_name();
+    fold_search(name).contains(needle) || label != name && fold_search(label).contains(needle)
+}
+
 pub struct Workers {
     pub events: NativeInbox,
     pub messages: Messages,
@@ -645,14 +657,7 @@ impl Workers {
                             if latest.load(Ordering::Acquire) != q.token {
                                 break;
                             }
-                            let name = match &row.origin {
-                                Origin::Inferred(s) | Origin::Verified(s) => s.as_str(),
-                                Origin::Manual => "手动录入",
-                                _ => "",
-                            };
-                            let label = row.origin.application_name();
-                            if fold_search(name).contains(&needle)
-                                || label != name && fold_search(label).contains(&needle)
+                            if source_matches(&row.origin, &needle)
                                 || *matches
                                     .entry((row.protected, Arc::as_ptr(&row.data)))
                                     .or_insert_with(|| {

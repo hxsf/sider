@@ -82,6 +82,9 @@ pub(super) struct Reads {
     thumbs: HashMap<u64, Miniature>,
     scan: Option<Scan>,
     refinement: Option<Refinement>,
+    // The search can finish before a queued permission change reaches the
+    // coordinator. Keep its lease, never a copy of a result or search text.
+    match_lease: Option<Lease>,
 }
 impl Reads {
     pub(super) fn clear(&mut self) {
@@ -93,6 +96,7 @@ impl Reads {
     pub(super) fn supersede_query(&mut self) {
         // Revoke a queued slice before gathering rows for the new input.
         self.scan = None;
+        self.match_lease = None;
     }
     pub(super) fn cancel_scan(&mut self) {
         self.supersede_query();
@@ -379,6 +383,52 @@ impl<H: Host> Session<H> {
         Some(text)
     }
 
+    /// Explain a confirmed match without asking for the full record. Only
+    /// the representative of a visible run is in the descending result set.
+    pub fn match_hint(&self, id: u64) -> Option<&'static str> {
+        if !self.visible
+            || self.locked
+            || self.quit
+            || self.demo
+            || self.screen != Screen::Cards
+            || self.recording == Recording::Off
+            || self.storage_busy()
+            || !self.results_ready()
+            || self.query.is_empty()
+            || !self.reads.match_lease.as_ref()?.valid()
+            || self.workers.events.pending_panel_close()
+            || self.matches.binary_search_by(|n| id.cmp(n)).is_err()
+        {
+            return None;
+        }
+        let row = self.history.get(id)?;
+        // Bound work per visible row. Oversized programmatic queries and
+        // identifiers still search normally, without an inferred reason.
+        if self.query.chars().nth(256).is_some()
+            || matches!(&row.origin, Origin::Verified(v) | Origin::Inferred(v) if v.len() > 1024)
+        {
+            return None;
+        }
+        let needle = fold_search(&self.query);
+        if needle.is_empty()
+            || self
+                .reads
+                .refinement
+                .as_ref()
+                .is_some_and(|r| r.needle != needle)
+        {
+            return None;
+        }
+        if source_matches(&row.origin, &needle) {
+            return Some("来源匹配");
+        }
+        let excerpt = row.excerpt();
+        (row.picture_meta().is_none()
+            && row.text_bytes() > excerpt.len()
+            && !fold_search(excerpt).contains(&needle))
+        .then_some("全文匹配")
+    }
+
     pub(super) fn change_search_scope(&mut self) {
         // Switching between cards and archive preserves visible results, but
         // a pending narrowed scan must be reissued in the new scope.
@@ -395,6 +445,10 @@ impl<H: Host> Session<H> {
     ) -> u64 {
         let previous = self.reads.refinement.take();
         self.reads.cancel_scan();
+        let lease = self.epoch().lease();
+        if !mask {
+            self.reads.match_lease = Some(lease.clone());
+        }
         // Small plain entries and image-only source hits require no SQL.
         // Resident jobs retain the fast shared worker path.
         if !self.is_saved()
@@ -410,7 +464,6 @@ impl<H: Host> Session<H> {
             };
         }
         let token = self.workers.reserve_scan();
-        let lease = self.epoch().lease();
         // Fold at most the editor's 256 characters on the UI thread.
         // Oversized requests still go through the SQL owner's normal limits.
         if !mask

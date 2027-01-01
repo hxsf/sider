@@ -75,6 +75,11 @@ fn t10_t35_refine_by_event_preserves_source_and_full_text_hits() {
     store(&mut s, "other", "Mail");
     let page = Replies::watch(&mut s);
     assert_eq!(page.search(&mut s, "终", &[43, 41]), 3);
+    assert_eq!(s.match_hint(41), Some("来源匹配"));
+    assert_eq!(s.match_hint(42), None);
+    assert_eq!(s.match_hint(43), Some("全文匹配"));
+    assert!(s.row(43).unwrap().inline().is_none());
+    assert!(page.0.try_recv().is_err());
     assert_eq!(page.search(&mut s, "终端", &[43, 41]), 1);
     // The application matched the shorter query. It still needs a body check now.
     assert_eq!(page.search(&mut s, "终端备", &[43]), 2);
@@ -83,7 +88,51 @@ fn t10_t35_refine_by_event_preserves_source_and_full_text_hits() {
     assert_eq!(page.search(&mut s, "终端备忘录二", &[]), 0);
     assert_eq!(page.search(&mut s, "shared", &[42, 41]), 3);
     assert_eq!(page.search(&mut s, "com.apple.Terminal", &[41]), 3);
+    assert_eq!(s.match_hint(41), Some("来源匹配"));
     assert_eq!(s.stats(), (0, 0, 0));
+}
+
+#[test]
+fn t10_match_hints_belong_to_the_current_result_and_event_on_both_search_paths() {
+    for persistent in [false, true] {
+        let mut s = started(persistent);
+        store(&mut s, "终端", "com.apple.Terminal");
+        store(&mut s, "终端", "Mail");
+        store(&mut s, "终端", "Mail");
+        s.open(Invocation::default());
+        assert!(s.match_hint(41).is_none());
+        change(&mut s, "终端");
+        assert!(s.match_hint(43).is_none());
+        until(&mut s, |s| s.results_ready());
+        assert_eq!(s.match_hint(41), Some("来源匹配"));
+        assert_eq!(s.match_hint(43), Some("全文匹配"));
+        assert_eq!(s.match_hint(42), (!persistent).then_some("全文匹配"));
+        s.open_archive();
+        assert!(s.in_archive() && s.match_hint(41) == Some("来源匹配"));
+        s.close_archive();
+        assert_eq!(s.match_hint(43), Some("全文匹配"));
+        change(&mut s, "Ｍａｉｌ");
+        assert_eq!(s.match_hint(43), None);
+        until(&mut s, |s| s.results_ready());
+        assert_eq!(s.match_hint(41), None);
+        assert_eq!(s.match_hint(43), Some("来源匹配"));
+        s.delete_entry(43);
+        assert!(s.row(43).is_none() && s.match_hint(43).is_none());
+        until(&mut s, |s| s.results_ready() && !s.is_saving());
+        assert_eq!(s.match_hint(42), Some("来源匹配"));
+        change(&mut s, "ＸＸ");
+        until(&mut s, |s| s.results_ready());
+        assert!(s.matching().contains(&42) && s.match_hint(42).is_none());
+        change(&mut s, "终端");
+        until(&mut s, |s| s.results_ready());
+        assert_eq!(s.match_hint(42), Some("全文匹配"));
+        s.epoch().revoke();
+        assert_eq!(s.match_hint(42), None);
+        s.dismiss();
+        s.open(Invocation::default());
+        assert!(s.query.is_empty() && s.match_hint(41).is_none());
+        assert_eq!(s.stats(), (0, 0, 0));
+    }
 }
 
 fn pages() -> (Session<Device>, Replies) {
@@ -110,6 +159,7 @@ fn t10_t35_refine_only_acknowledged_slices_even_with_a_late_reply() {
     page.1.send(first).unwrap();
     s.pump();
     assert!(s.searching() && s.matching().is_empty());
+    assert_eq!(s.match_hint(108), None);
     let (late, n) = page.next();
     assert_eq!(n, 32);
     change(&mut s, "Ｑ8");
@@ -146,6 +196,7 @@ fn t10_t35_refine_compares_normalized_needles_and_resets_on_failure() {
     assert!(!s.searching() && s.matching().is_empty());
     assert_eq!(s.failed_search, Some(failed_request));
     assert!(!s.results_ready() && s.query == "strasse");
+    assert_eq!(s.match_hint(43), None);
     assert_eq!(s.message, Some("在搜索框按回车可重试"));
     assert_eq!(page.search(&mut s, "strasse", &[43]), 4);
 }
