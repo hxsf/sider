@@ -655,6 +655,17 @@ impl<H: Host> Session<H> {
                 if !self.is_saved() {
                     return;
                 }
+                // Only committed membership changes invalidate a grouping
+                // receipt. Edits to another event, even a repeat, leave it alone.
+                if let Some(id) = self.live.saved_notice
+                    && self
+                        .history
+                        .get(id)
+                        .zip(history.get(id))
+                        .is_none_or(|(before, after)| before.group != after.group)
+                {
+                    self.retire_capture_notice();
+                }
                 self.history = history;
                 self.automation.book = rules;
                 self.templates = templates;
@@ -880,6 +891,9 @@ impl<H: Host> Session<H> {
         self.ids.retain(|i| *i != id);
         self.matches.retain(|i| *i != id);
         self.local.repeats.remove(&id);
+        if self.live.saved_notice == Some(id) {
+            self.retire_capture_notice();
+        }
         if self.latest.is_some_and(|(_, e)| e == id) {
             self.latest = None
         }

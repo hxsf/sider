@@ -87,6 +87,66 @@ fn save_without_copy_rules_commits_the_group_and_the_final_representation_togeth
 }
 
 #[test]
+fn feedback_tracks_the_event_even_after_its_grouped_duplicate_becomes_visible() {
+    let mut s = started(true);
+    enable(&mut s, classification(), "same");
+    for count in 1..=2 {
+        publish(&s, rich("same"));
+        until(&mut s, |s| s.count() == count && !s.is_saving());
+    }
+    s.open(Invocation::default());
+    let saved = s.capture_notice().unwrap();
+    assert!(!saved.1 && saved.0.contains("已按保存前规则归组"));
+    assert_eq!(s.repeat_count(42), 2);
+    s.toggle_favorite(42);
+    until(&mut s, |s| !s.is_saving());
+    assert_eq!(s.matching(), [42, 41]);
+    s.set_entry_group(41, None);
+    until(&mut s, |s| !s.is_saving());
+    assert!(s.row(41).unwrap().group.is_none());
+    s.delete_entry(41);
+    until(&mut s, |s| !s.is_saving());
+    assert_eq!(s.matching(), [42]);
+    assert_eq!(s.capture_notice(), Some(saved));
+    // An own-publication echo already retired the clipboard generation.
+    // The delayed write receipt cannot re-announce a deleted history row.
+    let write = queued_rewrite(&mut s);
+    s.observe(Ok(Observation::Skipped(3, Fault::Expired)));
+    assert!(s.latest.is_none() && s.capture_notice() == Some(saved));
+    s.delete_entry(42);
+    assert!(s.capture_notice().is_none());
+    s.receive(Message::Wrote(write, Verified::Written(3)));
+    assert!(!s.rewrite_in_flight());
+    until(&mut s, |s| !s.is_saving());
+    assert!(s.capture_notice().is_none() && s.groups().is_empty());
+    assert_eq!((s.count(), s.save_count()), (0, 2));
+}
+
+#[test]
+fn feedback_retires_only_on_committed_group_changes() {
+    let mut s = started(true);
+    enable(&mut s, classification(), "sample");
+    for change in 0..3 {
+        publish(&s, rich("sample"));
+        until(&mut s, |s| s.count() == change + 1 && !s.is_saving());
+        s.open(Invocation::default());
+        let saved = s.capture_notice().unwrap();
+        assert!(!saved.1 && saved.0.contains("已按保存前规则归组"));
+        let id = s.last_saved_event().unwrap();
+        match change {
+            0 => s.set_entry_group(id, Some("移动".into())),
+            1 => s.rename_group("收集", "改名"),
+            _ => s.dissolve_group("收集"),
+        }
+        assert!(s.is_saving());
+        assert_eq!(s.capture_notice(), Some(saved));
+        until(&mut s, |s| !s.is_saving());
+        assert_ne!(s.row(id).unwrap().group.as_deref(), Some("收集"));
+        assert!(s.capture_notice().is_none());
+    }
+}
+
+#[test]
 fn feedback_declined_format_cannot_announce_a_previous_save() {
     let mut s = started(true);
     enable(&mut s, classification(), "first");
@@ -171,13 +231,16 @@ fn feedback_older_image_refused_by_the_writer_cannot_override_newer_text() {
 #[test]
 fn feedback_current_writer_refusal_is_visible_until_the_next_capture() {
     let mut s = started(true);
+    publish(&s, Payload::plain("previous"));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    s.open(Invocation::default());
     let mut stamp = s.reserve_entry().unwrap();
     stamp.created_ms = now_ms().saturating_sub(RETENTION_MS);
-    s.local.capture = Some(1);
+    s.local.capture = Some(3);
     s.live.note = Some("已按复制规则处理");
     s.persist_capture(
         stamp,
-        1,
+        3,
         Snapshot {
             data: Payload::plain("expired"),
             origin: Origin::Unknown,
@@ -188,14 +251,19 @@ fn feedback_current_writer_refusal_is_visible_until_the_next_capture() {
         Default::default(),
     );
     until(&mut s, |s| !s.is_saving());
-    assert_eq!(s.save_count(), 0);
+    assert_eq!(s.save_count(), 1);
     assert_eq!(s.capture_issue, Some(Fault::Expired));
-    assert!(s.capture_notice().is_some_and(|(_, warning)| warning));
+    let refused = crate::storage::Error::Refused(Fault::Expired).message();
+    assert_eq!(s.capture_notice(), Some((refused, true)));
     assert!(s.local.capture.is_none() && s.live.pending.is_none());
+    s.delete_entry(41);
+    until(&mut s, |s| !s.is_saving());
+    assert_eq!(s.count(), 0);
+    assert_eq!(s.capture_notice(), Some((refused, true)));
     publish(&s, Payload::plain("new"));
     until(&mut s, |s| s.count() == 1 && !s.is_saving());
     assert!(s.message.is_none() && s.capture_notice().is_none());
-    assert_eq!(s.history.get(42).unwrap().excerpt(), "new");
+    assert_eq!(s.history.get(43).unwrap().excerpt(), "new");
 }
 
 #[test]

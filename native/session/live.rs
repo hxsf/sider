@@ -20,6 +20,9 @@ pub(super) struct Live {
     user_generation: Option<u64>,
     ongoing: Option<InFlight>,
     note: Option<&'static str>,
+    // Only an acknowledged capture owns this notice. Identical content and
+    // the last completed insert (possibly a delayed image) are not its ID.
+    pub(super) saved_notice: Option<u64>,
 }
 struct InFlight {
     id: u64,
@@ -53,6 +56,7 @@ impl<H: Host> Session<H> {
     }
     pub(super) fn retire_capture_notice(&mut self) {
         self.live.note = None;
+        self.live.saved_notice = None;
         if let Some(write) = &mut self.live.ongoing {
             write.notice = None;
         }
@@ -197,6 +201,7 @@ impl<H: Host> Session<H> {
                 self.on_saved(id);
                 if self.local.capture == Some(g) {
                     self.latest = Some((g, id));
+                    self.live.saved_notice = self.live.note.map(|_| id);
                 }
             }
             Err(e) if self.local.capture == Some(g) => self.capture_issue = Some(e),
@@ -444,16 +449,16 @@ impl<H: Host> Session<H> {
     /// Only the matching commit may announce the event's new group. A
     /// writeback warning, if present, still takes precedence.
     pub(super) fn note_saved_format(&mut self, id: u64, plain_text: bool) {
-        if self.live.note.is_some() {
-            return;
+        if self.live.note.is_none() {
+            let grouped = self.history.get(id).is_some_and(|row| row.group.is_some());
+            self.live.note = match (grouped, plain_text) {
+                (true, true) => Some("已按保存前规则归组，仅保留纯文本"),
+                (true, false) => Some("已按保存前规则归组"),
+                (false, true) => Some("已按保存前规则仅保留纯文本"),
+                (false, false) => None,
+            };
         }
-        let grouped = self.history.get(id).is_some_and(|row| row.group.is_some());
-        self.live.note = match (grouped, plain_text) {
-            (true, true) => Some("已按保存前规则归组，仅保留纯文本"),
-            (true, false) => Some("已按保存前规则归组"),
-            (false, true) => Some("已按保存前规则仅保留纯文本"),
-            (false, false) => None,
-        };
+        self.live.saved_notice = self.live.note.map(|_| id);
     }
 
     /// Called only after a successful commit of the same observation. There
@@ -526,8 +531,14 @@ impl<H: Host> Session<H> {
                 "历史和剪贴板已分别处理"
             }
             Verified::Failed(_) => "已保留历史，未改动剪贴板",
-            Verified::Replaced | Verified::Written(_) => "系统剪贴板已变化，未重试",
-            _ => "未能核对写入结果，本次回写已停用",
+            Verified::Replaced | Verified::Written(_) => {
+                self.live.saved_notice = None;
+                "系统剪贴板已变化，未重试"
+            }
+            _ => {
+                self.live.saved_notice = None;
+                "未能核对写入结果，本次回写已停用"
+            }
         });
     }
 }
