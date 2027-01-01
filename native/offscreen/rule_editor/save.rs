@@ -138,6 +138,40 @@ fn save_only_drafts_require_a_local_library_and_a_choice_before_trial() {
 }
 
 #[test]
+fn editor_to_live_capture_requires_a_second_confirmation_and_saves_no_trial_data() {
+    for (w, h) in [(1244., 627.), (768., 324.), (360., 300.)] {
+        let mut f = entered(w, h);
+        set_options(&mut f, "阅读清单", w >= 1100.);
+        f.click("模拟运行");
+        f.wait(|s| !s.updating_rules() && !s.is_saving());
+        f.frame();
+        assert!(disabled(&f, "发布并启用"));
+        f.click("运行联测");
+        f.wait(|s| s.simulation().is_some());
+        f.frame();
+        assert!(f.state().simulation().unwrap().positive);
+        assert_eq!(f.state().stats(), (0, 0, 0));
+        assert!(f.state().groups().is_empty());
+        let draft = f.state().rules().record(1).unwrap();
+        assert!(!draft.enabled && draft.versions.is_empty());
+        f.click("发布并启用");
+        f.wait(|s| s.primed() && !s.updating_rules() && !s.is_saving());
+        assert!(f.state().group_has_rule("阅读清单"));
+        assert!(f.state().groups().is_empty() && f.state().count() == 0);
+        f.toggle();
+        f.publish("第一条实际资料");
+        f.toggle();
+        f.wait(|s| !s.is_saving() && s.selected_row().is_some());
+        let row = f.state().selected_row().unwrap();
+        assert!(!row.favorite && !row.has_html());
+        assert_eq!(row.group.as_deref(), Some("阅读清单"));
+        assert_eq!(row.inline().unwrap().text, "第一条实际资料");
+        assert_eq!(f.state().stats(), (1, 0, 0));
+        assert_eq!(f.state().count(), 1);
+    }
+}
+
+#[test]
 fn a_format_only_rule_can_reach_the_lab_but_cannot_publish_from_the_editor() {
     let mut f = entered(1244., 627.);
     toggle(&mut f, PLAIN);

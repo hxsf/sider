@@ -399,6 +399,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             .text_size(13)
             .font_medium();
             ui.spacer();
+            order::entry(ui, s, p, false, edit);
             if ui.key(("reset", stamp), |ui| {
                 ui.button("清空步骤")
                     .small()

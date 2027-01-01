@@ -136,6 +136,7 @@ enum Surface {
     OnePaste,
     Actions,
     RuleActions,
+    ManualOrder(usize),
     Fill,
     Library,
 }
@@ -167,6 +168,12 @@ impl Surface {
             Self::ConfirmReplace => (available.min(920.), 507.),
             Self::Actions => (available.min(1146.), 586.),
             Self::RuleActions => (available.min(1170.), 610.),
+            // Use the original count so removing one item does not move a
+            // pending confirmation under the pointer.
+            Self::ManualOrder(count) => (
+                available.min(690.),
+                (206. + 54. * count.min(7) as f32).min(576.),
+            ),
             Self::Fill => (available.min(1044.), 556.),
             Self::Library => (available.min(1244.), 627.),
         };
@@ -203,6 +210,7 @@ pub struct Panel {
     first_example_scope: Option<u64>,
     actions_scope: Option<u64>,
     action_query: String,
+    order: Option<actions::Order>,
     next_pref: Option<u8>,
     workflows: bool,
     presented_action: Option<cliploom::model::ViewKey>,
@@ -245,6 +253,8 @@ impl Panel {
             3
         } else if s.screen == Screen::Preview && s.rich_output() {
             4
+        } else if self.order.is_some() && self.in_actions(s) {
+            6
         } else if self.wants_rule_shelf(s) {
             5
         } else if self.in_actions(s) {
@@ -273,6 +283,14 @@ impl Panel {
         }
     }
     fn escape(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        if self.order.take().is_some() {
+            self.presented_action = None;
+            self.editing = false;
+            ui.clear_focus();
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
         if self.fill.is_some() {
             self.cancel_fill(ui, s);
             return;
@@ -421,6 +439,8 @@ impl Panel {
             Surface::Conflict
         } else if s.screen == Screen::ConfirmReplace {
             Surface::ConfirmReplace
+        } else if let Some(order) = self.order.as_ref().filter(|o| o.current(s)) {
+            Surface::ManualOrder(order.original)
         } else if self.wants_rule_shelf(s) {
             Surface::RuleShelf
         } else if self.in_actions(s) && s.preview().is_some_and(|p| p.automatic) {
@@ -676,13 +696,26 @@ impl Panel {
             self.last = Some(screen)
         }
         let actions = self.in_actions(s);
+        if self.order.as_ref().is_some_and(|order| {
+            !actions || filling || editor || sheet.is_some() || !order.current(s)
+        }) {
+            self.order = None;
+            self.presented_action = None;
+            ui.clear_focus();
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+            ui.request_repaint();
+            s.wake();
+            return;
+        }
         if !actions {
             self.action_query.clear();
             self.actions_scope = None;
         }
         // Read the exact chord before the activation guard removes modified
         // Enter. A mixed batch must never turn a bypass into a submission.
-        let bypass = !editor && !filling && actions && self.bypass_shortcut(ui, s);
+        let bypass =
+            !editor && !filling && actions && self.order.is_none() && self.bypass_shortcut(ui, s);
         let (w, h) = ui.window_size();
         let reviewing = self.wants_rule_shelf(s)
             && !editor

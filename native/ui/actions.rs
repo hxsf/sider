@@ -6,6 +6,8 @@ use cliploom::transform::{Action, MAX_STEPS, Preview};
 mod desktop;
 mod document;
 mod menu;
+mod order;
+pub(super) use order::Order;
 
 const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
 const LINK_TEMPLATE: &str = "套用 Markdown 链接模板";
@@ -131,6 +133,7 @@ pub(super) fn bypass_label(p: &Preview) -> String {
 }
 
 enum Edit {
+    Order(cliploom::model::ViewKey),
     Add(Action),
     Keep(usize, bool),
     Undo,
@@ -248,7 +251,9 @@ impl Panel {
         ime: bool,
         bypass: bool,
     ) {
-        if w >= 880. && ui.window_size().1 >= 400. {
+        if self.order.is_some() {
+            ui.key("manual-order", |ui| self.arrange_steps(ui, s, ime));
+        } else if w >= 880. && ui.window_size().1 >= 400. {
             self.desktop_actions(ui, s, w, ime, bypass);
         } else {
             let short = ui.window_size().1 < 352.;
@@ -269,6 +274,7 @@ impl Panel {
     fn apply_edit(&mut self, ui: &mut Ui<'_>, s: &mut State, change: Edit) {
         self.presented_action = None;
         match change {
+            Edit::Order(key) => self.order = Order::new(s, key),
             Edit::Add(step) => s.apply_step(step),
             Edit::Keep(index, keep) => s.set_link_keep(index, keep),
             Edit::Undo => s.undo_step(),
@@ -383,7 +389,7 @@ impl Panel {
             });
         };
         if narrow {
-            toolbar(ui, p, row, editable, true, &mut edit);
+            toolbar(ui, s, p, row, editable, true, &mut edit);
             compact_status(ui, p);
             ui.key(("stack", p.steps.len()), |ui| {
                 ui.scroll()
@@ -447,7 +453,7 @@ impl Panel {
                     });
                 });
                 ui.column().w(content).h_fill().gap(8).children(|ui| {
-                    toolbar(ui, p, row, editable, false, &mut edit);
+                    toolbar(ui, s, p, row, editable, false, &mut edit);
                     compact_status(ui, p);
                     ui.column().fill().gap(6).children(|ui| {
                         if compare {
@@ -714,6 +720,7 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
 
 fn toolbar(
     ui: &mut Ui<'_>,
+    s: &State,
     p: &Preview,
     row: &cliploom::model::Entry,
     editable: bool,
@@ -770,6 +777,7 @@ fn toolbar(
             .truncate()
             .tooltip(&steps);
             ui.key((p.request, p.pending), |ui| {
+                order::entry(ui, s, p, true, edit);
                 let undo = ui
                     .button("撤销一步")
                     .small()
