@@ -408,3 +408,35 @@ fn leaving_settings_cannot_apply_a_template_while_its_deletion_is_unsettled() {
 
 #[path = "actions/empty.rs"]
 mod empty;
+
+#[test]
+fn t21_damaged_json_needs_a_specific_copy_and_never_reanchors_a_changed_clipboard() {
+    let mut r = Rig::new();
+    r.app.set_policy(Policy {
+        mask: Some(": ".into()),
+        ..Default::default()
+    });
+    r.enable();
+    r.publish(r#"{"a":1}"#);
+    r.app.open(Invocation::default());
+    r.app.open_preview();
+    let old = r.app.selected.ready().unwrap();
+    assert!(r.app.copy_reviewed_text(old, false).is_err());
+    r.app.apply_step(PrettyJson);
+    let view = r.computed();
+    assert!(r.app.preview().unwrap().damaged_json_text());
+    for intent in [Intent::Copy, Intent::Paste, Intent::Replace] {
+        assert!(r.app.submit(intent, view).is_err());
+    }
+    assert!(!r.app.can_save_copy() && r.app.save_copy(view).is_err());
+    assert!(r.app.manual_rule().is_err() && r.app.begin_edit(true).is_err());
+    assert!(r.app.copy_reviewed_text(old, false).is_err());
+    assert!(r.app.copy_reviewed_text(view, true).is_err());
+    r.change("new board");
+    r.app.copy_reviewed_text(view, false).unwrap();
+    r.until(|s| !s.busy());
+    assert!(!r.app.can_replace() && r.app.copy_reviewed_text(view, false).is_err());
+    assert_eq!(r.app.stats().1, 0);
+    let board = r.host.0.lock().unwrap();
+    assert!(board.last.is_none() && board.text == "new board");
+}

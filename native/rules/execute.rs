@@ -56,6 +56,7 @@ pub(crate) struct Outcome {
     pub matched_pins: Vec<Pin>,
     /// Successful expanded steps in the paste preview, excluding protection skips.
     pub paste_steps: usize,
+    pub paste_actions: Vec<transform::PasteAction>,
     pub applied: Vec<Pin>,
     pub missing: Option<Missing>,
     pub error: Option<String>,
@@ -76,6 +77,7 @@ impl Outcome {
             matched: vec![],
             matched_pins: vec![],
             paste_steps: 0,
+            paste_actions: vec![],
             applied: vec![],
             missing: None,
             error: None,
@@ -92,6 +94,8 @@ impl Outcome {
         self.history = None;
         self.system = None;
         self.output = None;
+        self.paste_steps = 0;
+        self.paste_actions.clear();
         self.first_output = None;
         self.positive = false;
         self.stopped_by = None;
@@ -142,6 +146,7 @@ impl Run<'_> {
         call: &Invocation,
         initial: &Arc<Payload>,
         trial: Option<&mut Trial>,
+        capture_steps: bool,
     ) -> Result<(Arc<Payload>, bool), String> {
         let (action, template) = match call.step.op {
             Op::Transform(a) => (a, None),
@@ -208,11 +213,24 @@ impl Run<'_> {
         if rendered.text.is_empty() {
             return Err("处理结果为空，已停止".into());
         }
+        let check_masked = rendered.json_will_change(&self.env.policy);
         let out = self
             .env
             .policy
             .protect(Payload::plain(rendered.text))
             .map_err(|_| "结果不符合当前保护设置")?;
+        if check_masked && !transform::valid_after_mask(&out.text) {
+            return Err("遮盖改变了 JSON 结构，已停止".into());
+        }
+        if capture_steps {
+            self.result.paste_actions.push(transform::PasteAction {
+                rule: call.root,
+                action,
+                removed: (action == Action::CleanLink)
+                    .then(|| rendered.params.iter().filter(|p| !p.keep).count()),
+            });
+            self.result.paste_steps = self.result.paste_actions.len();
+        }
         Ok((Arc::new(out), true))
     }
 }
@@ -458,7 +476,12 @@ impl Environment {
                         budget = left;
                         let route = track.label();
                         let invocation = planned.invocation(root, track);
-                        let result = job.apply(&invocation, current, trial.as_deref_mut());
+                        let result = job.apply(
+                            &invocation,
+                            current,
+                            trial.as_deref_mut(),
+                            hook == Hook::Paste && !simulation,
+                        );
                         if primary {
                             let status = match &result {
                                 Ok((value, true)) => Execution::Done {
@@ -486,9 +509,6 @@ impl Environment {
                                         excerpt.push('…');
                                     }
                                     job.result.first_output = Some(excerpt);
-                                }
-                                if hook == Hook::Paste && !simulation && done {
-                                    job.result.paste_steps += 1;
                                 }
                                 if let Some(t) = &mut trial {
                                     if done {

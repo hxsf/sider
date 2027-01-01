@@ -286,7 +286,11 @@ fn with_target(width: f32, height: f32, automatic: bool) -> Fixture {
         f.click("清理跟踪参数");
     }
     f.wait(|s| s.output_text() == Some(CLEAN));
-    f.click("套用模板");
+    f.click(if automatic && width >= 880. && height >= 400. {
+        "套用 Markdown 链接模板"
+    } else {
+        "套用模板"
+    });
     assert!(blocked(&f));
     type_value(&mut f, "标题", TITLE);
     f.wait(|s| s.output_text() == Some(APPLIED));

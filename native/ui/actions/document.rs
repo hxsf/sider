@@ -9,14 +9,18 @@ const LIMIT: usize = 16 * 1024;
 
 pub(super) fn draw(
     ui: &mut Ui<'_>,
-    p: &Preview,
+    s: &State,
     input: &str,
     source: &str,
     editable: bool,
     tall: bool,
     edit: &mut Option<Edit>,
 ) {
+    let Some(p) = s.preview() else { return };
     let last = p.steps.last().copied();
+    let json_check = p.checked_json();
+    let upstream = auto_caption(p);
+    let added_markdown = upstream.is_some() && markdown_title(s, p);
     let short = ui.window_size().1 < SHORT_DESKTOP;
     let json = matches!(last, Some(Action::PrettyJson | Action::CompactJson));
     let skipped = p.bypass.then(|| bypass_label(p));
@@ -38,7 +42,9 @@ pub(super) fn draw(
             ui.text(title)
                 .text_size(if tall { 23 } else { 20 })
                 .font_bold();
-            ui.spacer();
+            if json_check.is_none() {
+                ui.spacer();
+            }
             chip(
                 ui,
                 if p.automatic {
@@ -49,6 +55,13 @@ pub(super) fn draw(
                 TEAL,
                 PALE,
             );
+            if json_check.is_some() {
+                ui.spacer();
+                ui.text("格式检查通过")
+                    .text_color(TEAL)
+                    .text_size(14)
+                    .font_medium();
+            }
             if p.has_steps() {
                 let action = if p.bypass {
                     "恢复处理"
@@ -116,10 +129,15 @@ pub(super) fn draw(
     if p.error.is_some() || p.pending || p.bypass {
         status(ui, p);
     }
+    if tall && (json_check.is_some() || upstream.is_some()) {
+        ui.row().h(if upstream.is_some() { 16 } else { 6 });
+    }
     ui.key(("comparison", p.steps.len(), p.bypass), |ui| {
         ui.scroll()
             .fill()
-            .gap(if tall {
+            .gap(if tall && upstream.is_some() {
+                19
+            } else if tall {
                 12
             } else if short {
                 3
@@ -131,7 +149,11 @@ pub(super) fn draw(
                 let auto = p.automatic && !p.matched.is_empty() && !p.bypass;
                 let mut exact_removals = false;
                 if let Some(automatic) = &p.automatic_result {
-                    caption(ui, "规则处理结果");
+                    if let Some(title) = &upstream {
+                        step_label(ui, title, "规则处理结果");
+                    } else {
+                        caption(ui, "规则处理结果");
+                    }
                     block(ui, &automatic.text, WASH, tall, None);
                 } else if !auto || p.bypass {
                     let original_link = p.steps.as_slice() == [Action::CleanLink] && !p.automatic;
@@ -155,7 +177,9 @@ pub(super) fn draw(
                     && !p.bypass
                     && let Some(value) = result
                 {
-                    let label = if p.error.is_some() {
+                    let label = if p.damaged_json_text() {
+                        "遮盖后 · 纯文本"
+                    } else if p.error.is_some() {
                         if value.is_empty() {
                             "结果为空"
                         } else {
@@ -168,7 +192,22 @@ pub(super) fn draw(
                     } else {
                         "处理结果"
                     };
-                    caption(ui, label);
+                    if let Some(title) = &upstream {
+                        if let Some(n) = p.last_manual_step() {
+                            let what = if added_markdown {
+                                "标题来自本次填写"
+                            } else {
+                                "手动追加结果"
+                            };
+                            step_label(ui, &format!("第 {n} 步  ·  {what}"), "手动追加结果");
+                        } else if p.steps.is_empty() {
+                            step_label(ui, title, "规则处理结果");
+                        } else {
+                            caption(ui, label);
+                        }
+                    } else {
+                        caption(ui, label);
+                    }
                     block(ui, value, if p.ready() { RESULT } else { WASH }, tall, None);
                 }
                 if !p.pending && p.error.is_none() && !p.bypass {
@@ -185,18 +224,43 @@ pub(super) fn draw(
                                 format!("已移除 {removed} 个跟踪参数，请核对处理结果。")
                             }
                         });
-                    if let Some(note) = link_note.as_ref().or(p.notice.as_ref()) {
+                    if let Some(check) = json_check {
+                        let op = if last == Some(Action::CompactJson) {
+                            "压缩"
+                        } else {
+                            "排版"
+                        };
+                        let note = format!(
+                            "保留 {} 个字段，{} 行{op}为 {} 行。",
+                            check.fields, check.before, check.after
+                        );
+                        ui.text(note)
+                            .text_size(14)
+                            .text_color(MUTED)
+                            .w_fill()
+                            .tooltip("统计所有对象字段，包含嵌套对象。数组中的独立值不单独计数。");
+                    } else if added_markdown {
+                        ui.text("保存配置时，标题仍是必填变量。")
+                            .text_size(14)
+                            .text_color(MUTED)
+                            .w_fill();
+                    } else if !(upstream.is_some() && p.steps.is_empty())
+                        && let Some(note) = link_note.as_ref().or(p.notice.as_ref())
+                    {
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
                             glyph(ui, I::Check, 17., TEAL);
                             ui.text(note).w_fill().text_size(14).text_color(MUTED);
                         });
                     }
-                    if auto {
+                    if auto && !added_markdown && upstream.is_some() {
+                        if tall && p.steps.is_empty() {
+                            ui.row().h(12);
+                        }
                         ui.column()
                             .w_fill()
                             .rounded(10)
-                            .p(13)
-                            .gap(7)
+                            .p(if tall { 19 } else { 13 })
+                            .gap(if tall { 11 } else { 7 })
                             .bg(RESULT)
                             .children(|ui| {
                                 ui.text(if p.steps.is_empty() {
@@ -207,7 +271,7 @@ pub(super) fn draw(
                                 .font_semibold()
                                 .text_color(TEAL);
                                 ui.text(if p.steps.is_empty() {
-                                    "可在上一步的结果上继续处理，也可以跳过本次转换。"
+                                    "可以在上一步的结果上追加模板，也可以跳过本次转换。"
                                 } else {
                                     "保存草稿时保留手动配置，不保存本次填写值。"
                                 })
@@ -259,6 +323,15 @@ fn caption(ui: &mut Ui<'_>, text: &str) {
     ui.text(text).font_medium().text_color(MUTED).text_size(14);
 }
 
+fn step_label(ui: &mut Ui<'_>, text: &str, description: &str) {
+    ui.text(text)
+        .aria_description(description)
+        .font_semibold()
+        .text_size(14)
+        .text_color(MUTED)
+        .w_fill();
+}
+
 fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(&str, bool)>>) {
     let color = if bg == RESULT { TEAL } else { INK };
     let shown = prefix(text, LIMIT);
@@ -300,7 +373,7 @@ fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(
                         ui.text(i + 1)
                             .mono()
                             .w(26)
-                            .line_height(23)
+                            .line_height(if tall { 26 } else { 23 })
                             .text_size(14)
                             .text_color(MUTED);
                         ui.rich_text::<()>(|t| {
@@ -320,7 +393,7 @@ fn block(ui: &mut Ui<'_>, text: &str, bg: Color, tall: bool, marks: Option<Vec<(
                         })
                         .w_fill()
                         .text_size(if tall { 16 } else { 14 })
-                        .line_height(23);
+                        .line_height(if tall { 26 } else { 23 });
                     });
                 }
             } else {

@@ -75,7 +75,16 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
     if !p.automatic {
         return;
     }
-    ui.text("规则带入").font_bold().text_size(16);
+    let roomy = ui.window_size().1 >= 580. && p.matched.len() == 1;
+    ui.row().w_fill().items_center().children(|ui| {
+        ui.text("规则带入")
+            .font_bold()
+            .text_size(if roomy { 17 } else { 16 });
+        ui.spacer();
+        if let [pin] = p.matched_pins.as_slice() {
+            chip(ui, &format!("已启用 v{}", pin.revision), TEAL, PALE);
+        }
+    });
     if p.matched.is_empty() {
         hint(
             ui,
@@ -91,42 +100,56 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
     }
     for (i, name) in p.matched.iter().enumerate() {
         let pin = p.matched_pins.get(i).copied();
-        let title = pin
-            .and_then(|pin| s.rules().pinned(pin))
-            .map(|spec| {
-                spec.steps
-                    .iter()
-                    .filter(|step| step.enabled)
-                    .map(|step| match step.op {
-                        Op::Transform(action) => action.title(),
-                        Op::Template(_) => "套用模板",
-                        Op::Workflow(_) => "调用流程",
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" → ")
-            })
-            .unwrap_or_else(|| "自动处理".into());
+        let executed = p
+            .paste_actions()
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| Some(step.rule) == pin)
+            .map(|(index, step)| format!("{:02}    {}", index + 1, step.action.title()))
+            .collect::<Vec<_>>();
+        let title = if !executed.is_empty() {
+            executed.join("  ·  ")
+        } else if p.ready() && !p.frozen {
+            "本次未执行转换".into()
+        } else {
+            pin.and_then(|pin| s.rules().pinned(pin))
+                .map(|spec| {
+                    spec.steps
+                        .iter()
+                        .filter(|step| step.enabled)
+                        .map(|step| match step.op {
+                            Op::Transform(action) => action.title(),
+                            Op::Template(_) => "套用模板",
+                            Op::Workflow(_) => "调用流程",
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                })
+                .unwrap_or_else(|| "自动处理".into())
+        };
         ui.column()
             .w_fill()
-            .p(12)
-            .gap(7)
+            .p(if roomy { 18 } else { 12 })
+            .gap(if roomy { 13 } else { 7 })
             .bg(Color::hex(0xedf7f3))
             .rounded(10)
             .children(|ui| {
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
-                    ui.text(format!("{:02}    {title}", i + 1))
-                        .text_size(15)
+                    ui.text(&title)
+                        .text_size(if roomy { 16 } else { 15 })
                         .font_bold()
                         .text_color(TEAL)
                         .w_fill()
                         .truncate()
                         .tooltip(&title);
-                    if let Some(pin) = pin {
-                        chip(ui, &format!("v{}", pin.revision), TEAL, PALE);
+                    if let Some(pin) = pin
+                        && p.matched_pins.len() > 1
+                    {
+                        chip(ui, &format!("已启用 v{}", pin.revision), TEAL, PALE);
                     }
                 });
                 ui.text(format!("来自「{name}」"))
-                    .text_size(13)
+                    .text_size(if roomy { 15 } else { 13 })
                     .text_color(MUTED)
                     .w_fill()
                     .truncate()
@@ -137,7 +160,11 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
         .text_size(13)
         .text_color(MUTED)
         .w_fill();
-    line(ui);
+    if roomy && p.steps.is_empty() {
+        ui.row().h(22);
+    } else {
+        line(ui);
+    }
 }
 
 fn contains(query: &str, label: &str) -> bool {
@@ -161,25 +188,41 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         .as_ref()
         .is_some_and(|v| v.text.len() > cliploom::session::EDIT_LIMIT);
     let stamp = (p.request, p.view.revision, p.pending);
+    let stacked =
+        p.automatic && !p.steps.is_empty() && !p.paste_actions().is_empty() && q.is_empty();
     let controls = |ui: &mut Ui<'_>, edit: &mut Option<Edit>| {
-        if q.is_empty() {
-            rule_prefix(ui, s, p);
+        if !stacked {
+            ui.text(if !q.is_empty() {
+                "搜索结果"
+            } else if p.automatic && !p.steps.is_empty() {
+                "继续添加"
+            } else if p.automatic {
+                "手动追加"
+            } else {
+                match kind {
+                    Some(Action::CleanLink) => "链接动作",
+                    Some(Action::PrettyJson) => "JSON 动作",
+                    _ => "文本动作",
+                }
+            })
+            .text_size(if p.automatic { 16 } else { 13 })
+            .font_semibold()
+            .text_color(if p.automatic { INK } else { MUTED });
         }
-        ui.text(if !q.is_empty() {
-            "搜索结果"
-        } else if p.automatic {
-            "手动追加"
-        } else {
-            match kind {
-                Some(Action::CleanLink) => "链接动作",
-                Some(Action::PrettyJson) => "JSON 动作",
-                _ => "文本动作",
+        let quick =
+            offer_link_template(s, p) && (contains(&q, LINK_TEMPLATE) || contains(&q, "套用模板"));
+        if quick {
+            if link_template_button(ui, p, add, tall) {
+                *edit = Some(Edit::Template);
             }
-        })
-        .text_size(if p.automatic { 16 } else { 13 })
-        .font_semibold()
-        .text_color(if p.automatic { INK } else { MUTED });
-        let mut found = false;
+            if q.is_empty() {
+                ui.text("没有手动步骤，暂时不能创建新规则。")
+                    .text_size(13)
+                    .text_color(MUTED)
+                    .w_fill();
+            }
+        }
+        let mut found = quick;
         let mut item = |title: &str, active: bool, enabled: bool, event: Edit| {
             let alias = matches!(event, Edit::Compose) && contains(&q, "临时编辑");
             if !contains(&q, title) && !alias {
@@ -219,12 +262,14 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             } else {
                 "套用模板"
             };
-            item(
-                template,
-                selected == Some(Template),
-                actionable && (add || fields) && !s.updating_templates(),
-                Edit::Template,
-            );
+            if !quick {
+                item(
+                    template,
+                    selected == Some(Template) && !p.automatic,
+                    actionable && (add || fields) && !s.updating_templates(),
+                    Edit::Template,
+                );
+            }
             item("编辑副本", false, allowed && !long, Edit::Compose);
             if s.is_saved()
                 && !s.transient_output()
@@ -279,11 +324,30 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
     ui.key(("choices", &q, p.steps.len()), |ui| {
         ui.scroll()
             .fill()
-            .gap(if tall { 5 } else { 3 })
-            .children(|ui| controls(ui, edit));
+            .gap(if tall && p.automatic && p.steps.is_empty() {
+                11
+            } else if tall {
+                5
+            } else {
+                3
+            })
+            .children(|ui| {
+                if q.is_empty() {
+                    rule_prefix(ui, s, p);
+                }
+                if stacked {
+                    ui.collapsible("继续添加动作")
+                        .children(|ui| controls(ui, edit));
+                } else {
+                    controls(ui, edit);
+                }
+            });
     });
     if !p.steps.is_empty() {
         line(ui);
+        let manual_number = p
+            .last_manual_step()
+            .filter(|_| !p.paste_actions().is_empty());
         let manual = if p.steps.len() >= MAX_STEPS {
             "已达上限"
         } else {
@@ -292,6 +356,10 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
         ui.row().w_fill().h(32).items_center().children(|ui| {
             ui.text(if p.bypass {
                 "已选手动步骤".into()
+            } else if !p.automatic
+                && matches!(selected, Some(Action::PrettyJson | Action::CompactJson))
+            {
+                format!("本次处理   {} 步", p.steps.len())
             } else {
                 format!("{manual}   {} 步", p.steps.len())
             })
@@ -313,52 +381,80 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                 *edit = Some(Edit::Reset);
             }
         });
-        ui.row()
+        let step = ui
+            .row()
             .w_fill()
-            .h(32)
+            .h(if manual_number.is_some() && tall {
+                52
+            } else {
+                32
+            })
             .items_center()
-            .gap(4)
-            .children(|ui| {
-                let text = p
-                    .steps
-                    .iter()
-                    .map(|a| a.title())
-                    .collect::<Vec<_>>()
-                    .join(" → ");
-                let template = (selected == Some(Action::Template))
-                    .then(|| {
-                        let spec = s.manual_rule().ok()?;
-                        let Op::Template(pin) = spec.steps.last()?.op else {
-                            return None;
-                        };
-                        cliploom::rules::plan::definition(pin, s.templates())
-                    })
-                    .flatten();
-                ui.text(
-                    template
-                        .as_ref()
-                        .map_or_else(|| selected.unwrap().title(), |d| d.name.as_str()),
+            .gap(4);
+        let step = if manual_number.is_some() && tall {
+            step.bg(WASH).rounded(10).border(1, STROKE).px(12)
+        } else {
+            step
+        };
+        step.children(|ui| {
+            if let Some(n) = manual_number {
+                ui.text(format!("{n:02}  "))
+                    .font_semibold()
+                    .text_color(TEAL);
+            }
+            let text = p
+                .steps
+                .iter()
+                .map(|a| a.title())
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let template = (selected == Some(Action::Template))
+                .then(|| {
+                    let spec = s.manual_rule().ok()?;
+                    let Op::Template(pin) = spec.steps.last()?.op else {
+                        return None;
+                    };
+                    cliploom::rules::plan::definition(pin, s.templates())
+                })
+                .flatten();
+            ui.text(
+                template
+                    .as_ref()
+                    .map_or_else(|| selected.unwrap().title(), |d| d.name.as_str()),
+            )
+            .font_medium()
+            .w_fill()
+            .truncate()
+            .tooltip(text);
+            if ui.key(("undo", stamp), |ui| {
+                ui.button(if p.empty_cleanup() {
+                    "撤销一步"
+                } else {
+                    "移除"
+                })
+                .aria_label("撤销一步")
+                .tooltip("仅移除最后一个手动步骤")
+                .link()
+                .small()
+                .disabled(!actionable)
+                .clicked()
+            }) {
+                *edit = Some(Edit::Undo);
+            }
+        });
+        if let Some(n) = manual_number
+            && tall
+        {
+            let note = if p.steps.len() == 1 {
+                format!("只保存第 {n} 步配置，不保存本次填写值。")
+            } else {
+                format!(
+                    "只保存手动追加的 {} 步配置，不保存本次填写值。",
+                    p.steps.len()
                 )
-                .font_medium()
-                .w_fill()
-                .truncate()
-                .tooltip(text);
-                if ui.key(("undo", stamp), |ui| {
-                    ui.button(if p.empty_cleanup() {
-                        "撤销一步"
-                    } else {
-                        "移除"
-                    })
-                    .aria_label("撤销一步")
-                    .tooltip("仅移除最后一个手动步骤")
-                    .link()
-                    .small()
-                    .disabled(!actionable)
-                    .clicked()
-                }) {
-                    *edit = Some(Edit::Undo);
-                }
-            });
+            };
+            ui.text(note).w_fill().text_size(13).text_color(MUTED);
+        }
         if !s.demo && !p.frozen && !p.bypass {
             let mut skin = ui.theme();
             skin.accent = PALE;

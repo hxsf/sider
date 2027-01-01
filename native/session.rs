@@ -1450,6 +1450,21 @@ impl<H: Host> Session<H> {
         empty: bool,
         digit: Option<Permit>,
     ) -> Result<(), Fault> {
+        self.submit_reviewed(intent, view, empty, digit, false)
+    }
+    /// This action is available only on the warning for a manual JSON
+    /// conversion whose masked text is no longer valid JSON.
+    pub fn copy_reviewed_text(&mut self, view: ViewKey, empty: bool) -> Result<(), Fault> {
+        self.submit_reviewed(Intent::Copy, view, empty, None, true)
+    }
+    fn submit_reviewed(
+        &mut self,
+        intent: Intent,
+        view: ViewKey,
+        empty: bool,
+        digit: Option<Permit>,
+        reviewed_json_text: bool,
+    ) -> Result<(), Fault> {
         if self.busy()
             || self.locked
             || !self.visible
@@ -1510,7 +1525,21 @@ impl<H: Host> Session<H> {
         } else {
             None
         };
-        let data = self.output_payload(view)?;
+        let data = if reviewed_json_text {
+            if intent != Intent::Copy
+                || self.screen != Screen::Preview
+                || self.mask_reset_required
+                || self.storage_busy()
+            {
+                return Err(Fault::Denied);
+            }
+            self.preview()
+                .filter(|p| p.view == view && p.damaged_json_text())
+                .and_then(|p| p.result.clone())
+                .ok_or(Fault::Expired)?
+        } else {
+            self.output_payload(view)?
+        };
         // Pausing disables monitoring, while deliberate use of a retained
         // card remains possible. Bind even that choice before the host call.
         let lease = match self.recording {

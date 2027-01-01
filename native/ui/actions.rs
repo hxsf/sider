@@ -8,7 +8,76 @@ mod document;
 mod menu;
 
 const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
+const LINK_TEMPLATE: &str = "套用 Markdown 链接模板";
 const SHORT_DESKTOP: f32 = 430.;
+
+fn offer_link_template(s: &State, p: &Preview) -> bool {
+    // The fill page opens its preferred manual pin, otherwise the first
+    // built-in. Never promise Markdown if another pin has been requested.
+    p.steps.is_empty()
+        && p.paste_actions()
+            .last()
+            .is_some_and(|step| step.action == Action::CleanLink)
+        && p.result
+            .as_ref()
+            .is_some_and(|data| Panel::suggestion(&data.text) == Some(Action::CleanLink))
+        && s.manual_template_pin()
+            .is_none_or(|pin| pin.id == 0 && pin.revision == 1)
+        && !s.demo
+        && !s.trying_template()
+        && !s.mask_reset_required()
+        && !s.updating_templates()
+}
+
+fn link_template_button(ui: &mut Ui<'_>, p: &Preview, enabled: bool, tall: bool) -> bool {
+    let mut theme = ui.theme();
+    theme.accent = PALE;
+    theme.accent_foreground = TEAL;
+    theme.accent_hover = Color::hex(0xc9eae0);
+    theme.accent_active = Color::hex(0xb9e4d7);
+    theme.control_height = if tall { 48. } else { 36. };
+    theme.font_size = if tall { 16. } else { 13. };
+    ui.with_theme(theme, |ui| {
+        ui.key(("link-template", p.request, p.view.revision), |ui| {
+            ui.button(LINK_TEMPLATE)
+                .icon(I::Plus)
+                .primary()
+                .w_fill()
+                .aria_description("使用清理后的链接，填写标题并核对后再确认")
+                .disabled(!enabled)
+                .clicked()
+        })
+    })
+}
+
+fn auto_caption(p: &Preview) -> Option<String> {
+    let count = p.paste_actions().len();
+    if count == 0 {
+        return None;
+    }
+    let title = if count == 1 {
+        "第 1 步".to_owned()
+    } else {
+        format!("自动处理 {count} 步")
+    };
+    let effect = match p.removed_tracking() {
+        Some(0) => "未发现跟踪参数".to_owned(),
+        Some(n) => format!("已移除 {n} 个跟踪参数"),
+        None => "规则处理结果".to_owned(),
+    };
+    Some(format!("{title}  ·  {effect}"))
+}
+
+fn markdown_title(s: &State, p: &Preview) -> bool {
+    p.steps.last() == Some(&Action::Template)
+        && s.manual_rule()
+            .ok()
+            .and_then(|spec| spec.steps.last().map(|step| step.op))
+            == Some(cliploom::rules::Op::Template(cliploom::rules::Pin {
+                id: 0,
+                revision: 1,
+            }))
+}
 
 pub(super) fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
     if row.protected {
@@ -229,19 +298,34 @@ impl Panel {
         let input = &data.text;
         let source = source_label(s, row);
         let narrow = w < 640.;
-        let compare = p.has_steps() && !p.bypass;
+        let compare =
+            p.has_steps() && !p.bypass && (p.paste_actions().is_empty() || !p.steps.is_empty());
+        let shortcut = offer_link_template(s, p);
         let short = ui.window_size().1 < 352.;
         let result = p.result.as_ref().map_or("", |d| d.text.as_str());
+        let appended;
         let label = if !p.has_steps() || p.bypass {
             source
         } else if p.pending {
             "正在处理…"
+        } else if p.damaged_json_text() {
+            "遮盖后 · 纯文本"
         } else if p.error.is_some() {
             if result.is_empty() {
                 "结果为空"
             } else {
                 "上一步内容"
             }
+        } else if !p.paste_actions().is_empty()
+            && let Some(n) = p.last_manual_step()
+        {
+            let name = if markdown_title(s, p) {
+                "标题来自本次填写"
+            } else {
+                "手动追加结果"
+            };
+            appended = format!("第 {n} 步 · {name}");
+            &appended
         } else {
             "处理结果"
         };
@@ -250,6 +334,12 @@ impl Panel {
         // changes. Each control still belongs to exactly one displayed reply.
         let controls = |ui: &mut Ui<'_>, query: &str, edit: &mut Option<Edit>| {
             ui.key((p.request, p.pending), |ui| {
+                if shortcut
+                    && query.trim().is_empty()
+                    && link_template_button(ui, p, editable, false)
+                {
+                    *edit = Some(Edit::Template);
+                }
                 if query.trim().is_empty() {
                     parameters(ui, p, editable, edit);
                 }
@@ -265,7 +355,7 @@ impl Panel {
             });
         };
         if narrow {
-            toolbar(ui, p, editable, true, &mut edit);
+            toolbar(ui, p, row, editable, true, &mut edit);
             compact_status(ui, p);
             ui.key(("stack", p.steps.len()), |ui| {
                 ui.scroll()
@@ -329,11 +419,19 @@ impl Panel {
                     });
                 });
                 ui.column().w(content).h_fill().gap(8).children(|ui| {
-                    toolbar(ui, p, editable, false, &mut edit);
+                    toolbar(ui, p, row, editable, false, &mut edit);
                     compact_status(ui, p);
                     ui.column().fill().gap(6).children(|ui| {
                         if compare {
-                            pane(ui, source, input, false);
+                            if let Some(upstream) = p
+                                .automatic_result
+                                .as_ref()
+                                .filter(|_| !p.paste_actions().is_empty())
+                            {
+                                pane(ui, "规则处理结果", &upstream.text, false);
+                            } else {
+                                pane(ui, source, input, false);
+                            }
                         }
                         ui.key(p.request, |ui| {
                             pane(ui, label, result, p.has_steps() && !p.bypass)
@@ -364,30 +462,51 @@ impl Panel {
             "仅输出纯文本 · 历史内容保持不变"
         });
         let presented = (editable && p.ready()).then_some(p.view);
-        if self.empty_footer(ui, s, true, typing) {
+        if self.review_footer(ui, s, true, typing) {
             return;
         }
         self.preview_footer(ui, s, w, typing, message);
         self.presented_action = presented;
     }
 
-    /// An empty cleanup never exposes an output action. The confirmation
-    /// replaces that row and starts a separate, initially blank editor.
-    fn empty_footer(
+    /// A blank cleanup can open a private editor. Invalid JSON due to a
+    /// later mask has a separate, deliberate plain-text-only confirmation.
+    fn review_footer(
         &mut self,
         ui: &mut Ui<'_>,
         s: &mut State,
         compact: bool,
         typing: bool,
     ) -> bool {
-        let Some(p) = s.preview().filter(|_| s.can_edit_empty()) else {
+        let Some(p) = s
+            .preview()
+            .filter(|p| s.can_edit_empty() || p.damaged_json_text())
+        else {
             return false;
         };
         let view = p.view;
         let request = p.request;
         let (w, h) = ui.window_size();
         let stacked = w < 640.;
-        let note = "保留原内容，只编辑空白副本，不清空剪贴板";
+        let damaged = p.damaged_json_text();
+        let empty = s.may_fill_empty();
+        let pending = s.destination_pending();
+        let stale = s.selected.ready() != Some(view);
+        let (note, caption) = if !damaged {
+            (
+                "保留原内容，只编辑空白副本，不清空剪贴板",
+                "确认空结果并编辑",
+            )
+        } else if pending {
+            ("剪贴板状态已变化，请先核对副本", "重新确认副本")
+        } else if empty {
+            ("仅在剪贴板仍为空时复制脱敏文字", "替换剪贴板并复制纯文本")
+        } else {
+            (
+                s.message.unwrap_or("仅复制当前脱敏文字，不会粘贴或另存"),
+                "核对后复制纯文本",
+            )
+        };
         let describe = |ui: &mut Ui<'_>| {
             ui.text(note)
                 .w_fill()
@@ -421,18 +540,32 @@ impl Panel {
                 if compact {
                     back = ui.button("返回").outline().disabled(blocked).clicked();
                 }
-                start = ui.key(("empty-copy", request, view.session, view.revision), |ui| {
-                    ui.button("确认空结果并编辑")
-                        .aria_description(note)
-                        .primary()
-                        .disabled(blocked)
-                        .clicked()
-                });
+                start = ui.key(
+                    ("review-only", request, view.session, view.revision, caption),
+                    |ui| {
+                        ui.button(caption)
+                            .aria_description(note)
+                            .primary()
+                            .disabled(
+                                blocked
+                                    || s.busy()
+                                    || stale
+                                    || damaged && !empty && !pending && !s.anchor_ready(),
+                            )
+                            .clicked()
+                    },
+                );
             });
         if back || !blocked && !typing && !start && ui.key_pressed(Key::Space) {
             self.escape(ui, s);
         } else if start && !blocked {
-            self.begin_empty_compose(ui, s, view);
+            if !damaged {
+                self.begin_empty_compose(ui, s, view);
+            } else if pending {
+                s.review_destination(view);
+            } else if let Err(error) = s.copy_reviewed_text(view, empty) {
+                s.message = Some(error.message());
+            }
         }
         true
     }
@@ -481,6 +614,31 @@ fn compact_status(ui: &mut Ui<'_>, p: &Preview) {
             .text_color(WARN);
         return;
     }
+    if let Some(check) = p.checked_json() {
+        ui.text(format!(
+            "格式检查通过 · 保留 {} 个字段 · {} 行 → {} 行",
+            check.fields, check.before, check.after
+        ))
+        .w_fill()
+        .text_size(13)
+        .text_color(TEAL);
+        return;
+    }
+    // An upstream success must not hide a skipped or masked manual step.
+    if !p.steps.is_empty()
+        && (p.last_manual_step().is_none()
+            || matches!(
+                p.steps.last(),
+                Some(Action::CompactJson | Action::PrettyJson)
+            ))
+    {
+        status(ui, p);
+        return;
+    }
+    if let Some(caption) = auto_caption(p) {
+        ui.text(caption).w_fill().text_size(13).text_color(TEAL);
+        return;
+    }
     status(ui, p);
     // An unmatched paste rule can leave the original HTML available.
     // Its rule notice must never suppress the conversion warning.
@@ -526,7 +684,14 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
         .tooltip(text);
 }
 
-fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mut Option<Edit>) {
+fn toolbar(
+    ui: &mut Ui<'_>,
+    p: &Preview,
+    row: &cliploom::model::Entry,
+    editable: bool,
+    narrow: bool,
+    edit: &mut Option<Edit>,
+) {
     let steps = p
         .steps
         .iter()
@@ -545,7 +710,7 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
                 return;
             }
             let title = match p.steps.last() {
-                Some(step) if p.bypass => format!("手动 · {}", step.title()),
+                Some(step) if p.bypass || p.automatic => format!("手动 · {}", step.title()),
                 Some(step) => format!("{} 步 · {}", p.steps.len(), step.title()),
                 None => "粘贴规则".to_owned(),
             };
@@ -558,7 +723,16 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
             } else {
                 steps
             };
-            ui.text(if (p.steps.len() == 1 && !p.automatic) || narrow {
+            let compact;
+            ui.text(if !p.paste_actions().is_empty() {
+                let name = cards::source(row);
+                compact = match p.matched_pins.as_slice() {
+                    [pin] if p.steps.is_empty() => format!("{name} · 规则 v{}", pin.revision),
+                    _ if !p.steps.is_empty() => format!("{name} · 手动追加 {} 步", p.steps.len()),
+                    _ => format!("{name} · 规则带入"),
+                };
+                &compact
+            } else if (p.steps.len() == 1 && !p.automatic) || narrow {
                 &title
             } else {
                 &steps
@@ -650,6 +824,9 @@ fn tools(ui: &mut Ui<'_>, p: &Preview, editable: bool, short: bool, edit: &mut O
     let json = suggestion == Some(PrettyJson);
     if suggestion == Some(CleanLink)
         && selected != Some(CleanLink)
+        && p.paste_actions()
+            .last()
+            .is_none_or(|step| step.action != CleanLink)
         && ui
             .button(CleanLink.title())
             .icon(I::Link)

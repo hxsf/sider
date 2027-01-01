@@ -55,6 +55,20 @@ pub struct Param {
     pub value: String,
     pub keep: bool,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JsonCheck {
+    pub fields: usize,
+    pub before: usize,
+    pub after: usize,
+}
+
+/// Display facts only. Never retain URLs, parameter values or rule answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PasteAction {
+    pub rule: crate::rules::Pin,
+    pub action: Action,
+    pub removed: Option<usize>,
+}
 pub struct Preview {
     pub request: u64,
     pub view: ViewKey,
@@ -78,6 +92,9 @@ pub struct Preview {
     pub frozen: bool,
     pub matched: Vec<String>,
     pub matched_pins: Vec<crate::rules::Pin>,
+    paste_actions: Vec<PasteAction>,
+    json_check: Option<JsonCheck>,
+    damaged_json: bool,
     /// Last permitted rule output upstream of a manual edit. Never a history item.
     pub automatic_result: Option<Arc<Payload>>,
     pub missing: Option<crate::rules::Missing>,
@@ -89,6 +106,50 @@ impl Preview {
     pub fn verified_rule_steps(&self) -> Option<usize> {
         self.verified_rule_steps
             .filter(|_| self.ready() && self.automatic && !self.bypass && !self.frozen)
+    }
+    /// A failed post-mask JSON check is not a successful preview. Only the
+    /// dedicated, explicitly reviewed plain-text copy may use these bytes.
+    pub fn damaged_json_text(&self) -> bool {
+        self.damaged_json
+            && !self.pending
+            && !self.frozen
+            && !self.bypass
+            && self.error.is_some()
+            && self.missing.is_none()
+            && matches!(
+                self.steps.last(),
+                Some(Action::PrettyJson | Action::CompactJson)
+            )
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|p| !p.text.is_empty() && p.html.is_none() && p.image.is_none())
+    }
+    pub fn checked_json(&self) -> Option<JsonCheck> {
+        self.json_check
+            .filter(|_| self.ready() && !self.bypass && !self.frozen)
+    }
+    pub fn paste_actions(&self) -> &[PasteAction] {
+        if self.automatic && self.ready() && !self.bypass && !self.frozen {
+            &self.paste_actions
+        } else {
+            &[]
+        }
+    }
+    pub fn removed_tracking(&self) -> Option<usize> {
+        self.paste_actions()
+            .iter()
+            .filter_map(|s| s.removed)
+            .reduce(|n, count| n + count)
+    }
+    pub fn last_manual_step(&self) -> Option<usize> {
+        let n = self.paste_actions().len() + self.steps.len();
+        (!self.steps.is_empty()
+            && self.ready()
+            && !self.frozen
+            && !self.bypass
+            && self.verified_steps == Some(n))
+        .then_some(n)
     }
     pub fn bypassed_steps(&self) -> Option<usize> {
         self.verified_steps
@@ -133,6 +194,7 @@ pub(crate) struct Work {
     pub request: u64,
     pub view: ViewKey,
     pub input: Arc<Payload>,
+    pub protected: bool,
     pub plan: Vec<Instruction>,
     pub bypass: bool,
     pub policy: Policy,
@@ -147,6 +209,9 @@ impl Work {
             frozen: false,
             matched: vec![],
             matched_pins: vec![],
+            paste_actions: vec![],
+            json_check: None,
+            damaged_json: false,
             automatic_result: None,
             missing: None,
             transient: false,
@@ -179,6 +244,7 @@ impl Work {
             preview.matched_pins = evaluated.matched_pins;
             preview.transient = evaluated.transient;
             if let Some(output) = evaluated.output {
+                preview.paste_actions = evaluated.paste_actions;
                 completed = evaluated.paste_steps;
                 if !preview.matched.is_empty() {
                     preview.verified_rule_steps = Some(completed);
@@ -201,14 +267,29 @@ impl Work {
             }
             preview.params.clear();
             preview.notice = None;
+            let check_masked;
             let next = match render(step, &last) {
                 Err(error) => {
                     preview.error = Some(error);
                     break;
                 }
                 Ok(out) => {
+                    check_masked = out.json_will_change(&self.policy);
                     preview.params = out.params;
                     preview.notice = out.notice;
+                    if index + 1 == self.plan.len()
+                        && let Some(fields) = out.json_fields
+                    {
+                        if check_masked || self.protected {
+                            preview.notice = Some("已检查脱敏后的 JSON，请核对实际内容".into());
+                        } else {
+                            preview.json_check = Some(JsonCheck {
+                                fields,
+                                before: lines(&last.text),
+                                after: lines(&out.text),
+                            });
+                        }
+                    }
                     if out.skipped {
                         skipped = preview.notice.take();
                         continue;
@@ -243,6 +324,22 @@ impl Work {
             // each output before it becomes an input to another action.
             match self.policy.protect(Payload::plain(next)) {
                 Ok(data) => {
+                    if check_masked && !valid_after_mask(&data.text) {
+                        preview.damaged_json = index + 1 == self.plan.len();
+                        preview.notice = None;
+                        preview.error = Some(
+                            if preview.damaged_json {
+                                "遮盖改变了 JSON 结构，仅可核对后复制纯文本"
+                            } else {
+                                "遮盖改变了 JSON 结构，后续步骤已停止"
+                            }
+                            .into(),
+                        );
+                        if preview.damaged_json {
+                            last = Arc::new(data);
+                        }
+                        break;
+                    }
                     last = Arc::new(data);
                     completed += 1;
                 }
@@ -255,13 +352,19 @@ impl Work {
         if let Some(info) = skipped {
             preview.notice = Some(info)
         } else if preview.error.is_none() && preview.notice.is_none() {
-            let before = lines(&self.input.text);
-            let after = lines(&last.text);
+            let (before, after) = match preview.json_check {
+                Some(stats) if !preview.automatic && self.plan.len() == 1 => {
+                    (stats.before, stats.after)
+                }
+                _ => (lines(&self.input.text), lines(&last.text)),
+            };
             preview.notice = Some(format!("{before} 行 → {after} 行"));
         }
         if preview.automatic && preview.error.is_none() {
             let label = if preview.matched.is_empty() {
                 "未命中粘贴规则".into()
+            } else if preview.paste_actions.is_empty() {
+                "规则未执行转换".into()
             } else {
                 format!("已应用 {}", preview.matched.join(" → "))
             };
@@ -299,6 +402,21 @@ pub(crate) struct Render {
     pub skipped: bool,
     pub params: Vec<Param>,
     pub notice: Option<String>,
+    json_fields: Option<usize>,
+}
+
+impl Render {
+    pub(crate) fn json_will_change(&self, policy: &Policy) -> bool {
+        self.json_fields.is_some()
+            && policy
+                .mask
+                .as_ref()
+                .is_some_and(|mask| self.text.contains(mask))
+    }
+}
+
+pub(crate) fn valid_after_mask(text: &str) -> bool {
+    json::checked(text, false).is_ok()
 }
 /// Used by manual editing, rule previews, simulation and live execution.
 pub(crate) fn render(step: &Instruction, last: &Payload) -> Result<Render, String> {
@@ -353,7 +471,12 @@ pub(crate) fn render(step: &Instruction, last: &Payload) -> Result<Render, Strin
                 .map_err(str::to_owned)
         }
         Action::PrettyJson | Action::CompactJson => {
-            json::format(&last.text, step.action == Action::PrettyJson).map_err(|e| e.message())
+            json::checked(&last.text, step.action == Action::PrettyJson)
+                .map(|(text, fields)| {
+                    out.json_fields = Some(fields);
+                    text
+                })
+                .map_err(|e| e.message())
         }
         other => text::apply(&last.text, other).map_err(str::to_owned),
     };

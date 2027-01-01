@@ -314,6 +314,7 @@ impl<H: Host> Session<H> {
             automatic: self.actions.auto.clone(),
             request: self.serial(),
             view,
+            protected: row.protected,
             input: row
                 .inline()
                 .expect("selected_row requires a complete representation")

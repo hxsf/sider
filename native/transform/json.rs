@@ -45,6 +45,12 @@ impl Issue {
 }
 
 pub fn format(input: &str, pretty: bool) -> Result<String, Issue> {
+    checked(input, pretty).map(|(text, _)| text)
+}
+
+/// Count each member of each object (including nested objects) only in a
+/// completely validated document. Arrays themselves do not add fields.
+pub(super) fn checked(input: &str, pretty: bool) -> Result<(String, usize), Issue> {
     if input.len() > MAX_BYTES {
         return Err(Issue::at(input, MAX_BYTES, "输入超过 2 MiB"));
     }
@@ -52,6 +58,7 @@ pub fn format(input: &str, pretty: bool) -> Result<String, Issue> {
         input,
         pos: 0,
         output: String::with_capacity(input.len()),
+        fields: 0,
         pretty,
     };
     parser.value(0)?;
@@ -59,7 +66,7 @@ pub fn format(input: &str, pretty: bool) -> Result<String, Issue> {
     if parser.peek().is_some() {
         return Err(parser.error("值后有多余内容"));
     }
-    Ok(parser.output)
+    Ok((parser.output, parser.fields))
 }
 
 struct Parser<'a> {
@@ -67,6 +74,7 @@ struct Parser<'a> {
     pos: usize,
     output: String,
     pretty: bool,
+    fields: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -151,6 +159,7 @@ impl<'a> Parser<'a> {
                     self.push(if self.pretty { ": " } else { ":" })?;
                 }
                 self.value(depth + 1)?;
+                self.fields += usize::from(object);
                 self.whitespace();
                 if self.take(close) {
                     break;

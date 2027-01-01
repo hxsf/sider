@@ -70,6 +70,100 @@ fn sample(text: &str) -> Sample {
 }
 
 #[test]
+fn t21_post_mask_json_damage_never_advances_an_automatic_lane_or_a_trial() {
+    for (op, text, mask) in [
+        (Action::PrettyJson, r#"{"key":1}"#, ": "),
+        (Action::CompactJson, r#"{ "key" : 1 }"#, ":1"),
+    ] {
+        for hook in [Hook::Copy, Hook::Paste] {
+            let mut book = Book::default();
+            let pin = publish(
+                &mut book,
+                None,
+                rule("json", hook, vec![action(op, Route::Both)]),
+            );
+            let mut env = environment(book, Catalog::default());
+            env.policy.mask = Some(mask.into());
+            let result = env.run(hook, &input(text), None, || true).unwrap();
+            assert!(
+                result
+                    .error
+                    .as_ref()
+                    .is_some_and(|e| e.contains("遮盖改变了 JSON 结构"))
+            );
+            assert!(result.history.is_none() && result.system.is_none() && result.output.is_none());
+            assert!(result.paste_actions.is_empty() && result.applied.is_empty());
+            let trial = env.simulate(42, pin, &sample(text), || true).unwrap();
+            assert!(!trial.positive && trial.certified.is_none());
+            assert!(trial.history.is_none() && trial.system.is_none() && trial.output.is_none());
+        }
+    }
+}
+
+#[test]
+fn t27_automatic_steps_count_expanded_successes_and_discard_an_unusable_prefix() {
+    let mut book = Book::default();
+    let flow = publish(
+        &mut book,
+        None,
+        rule(
+            "cleanup",
+            Hook::Flow,
+            vec![
+                action(Action::Trim, Route::History),
+                action(Action::CleanLink, Route::History),
+            ],
+        ),
+    );
+    let rule_pin = publish(
+        &mut book,
+        None,
+        rule("expanded", Hook::Paste, vec![Step::new(Op::Workflow(flow))]),
+    );
+    let env = environment(book, Catalog::default());
+    for (text, removed) in [
+        (
+            "  https://example.com/a?utm_source=a&utm_source=b  ",
+            Some(2),
+        ),
+        ("https://example.com/a?id=42", Some(0)),
+        ("https://example.com/a?utm_source=a&sig=example", None),
+    ] {
+        let out = env.run(Hook::Paste, &input(text), None, || true).unwrap();
+        assert!(out.output.is_some());
+        assert_eq!(out.paste_steps, 1 + usize::from(removed.is_some()));
+        assert_eq!(out.paste_steps, out.paste_actions.len());
+        assert!(
+            out.paste_actions
+                .iter()
+                .all(|action| action.rule == rule_pin)
+        );
+        assert_eq!(out.paste_actions[0].action, Action::Trim);
+        assert_eq!(out.paste_actions.last().unwrap().removed, removed);
+    }
+    let mut broken = (*env.book).clone();
+    publish(
+        &mut broken,
+        None,
+        rule(
+            "wrong format",
+            Hook::Paste,
+            vec![action(Action::CompactJson, Route::History)],
+        ),
+    );
+    let failed = environment(broken, Catalog::default())
+        .run(
+            Hook::Paste,
+            &input("https://example.com/a?utm_source=a"),
+            None,
+            || true,
+        )
+        .unwrap();
+    assert!(failed.output.is_none() && failed.error.is_some());
+    assert!(failed.paste_actions.is_empty() && failed.paste_steps == 0);
+}
+
+#[test]
 fn t32_source_policy_precedes_body_processing_actions_guards_and_paste_prompts() {
     for hook in [Hook::Copy, Hook::Block, Hook::Paste] {
         let mut book = Book::default();

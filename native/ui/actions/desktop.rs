@@ -54,7 +54,7 @@ impl Panel {
         } else {
             category.to_owned()
         };
-        if let Some(target) = s.target_name() {
+        if let Some(target) = s.target_name().filter(|_| !p.damaged_json_text()) {
             context.push_str("    /    目标 ");
             context.push_str(&cards::app_caption(target, 24));
         } else if !s.demo {
@@ -122,7 +122,7 @@ impl Panel {
             ui.column().px(inset).fill().gap(body_gap).children(|ui| {
                 ui.row().h(if tall { 4 } else { 1 });
                 let Some(p) = s.preview() else { return };
-                document::draw(ui, p, text, source, editable, tall, &mut edit);
+                document::draw(ui, s, text, source, editable, tall, &mut edit);
                 line(ui);
                 if edit.is_some() {
                     return;
@@ -178,7 +178,7 @@ impl Panel {
         tall: bool,
         edit: &mut Option<Edit>,
     ) {
-        if self.empty_footer(ui, s, false, typing) {
+        if self.review_footer(ui, s, false, typing) {
             return;
         }
         let Some(p) = s.preview() else { return };

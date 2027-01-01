@@ -698,7 +698,7 @@ fn desktop_actions_explain_loss_and_the_edit_limit_before_selection() {
 }
 
 fn append_template(f: &mut Fixture) {
-    f.click("套用模板");
+    f.click("套用 Markdown 链接模板");
     f.press(f.control(Role::TextInput, "标题"));
     f.release();
     f.ctx.input.text.push_str("设备安装指南");
@@ -780,7 +780,7 @@ fn export_action_artbook() {
     );
     step(&mut json, Step::CompactJson);
     shot(&mut json, "u19");
-    let mut automatic = desktop(GUIDE, true);
+    let mut automatic = facts::automatic(1170., 610.);
     shot(&mut automatic, "u28");
     append_template(&mut automatic);
     shot(&mut automatic, "u31");
@@ -795,3 +795,4 @@ fn export_action_artbook() {
 }
 
 mod empty;
+mod facts;

@@ -448,7 +448,7 @@ fn opening_the_action_editor_from_the_shelf_preserves_the_verified_rule_input() 
     let stale = f.button("跳过处理");
     f.ctx.input.push_shortcut(Shortcut::command('k'));
     f.frame();
-    f.button("套用模板");
+    f.button("套用 Markdown 链接模板");
     assert_eq!(f.state().selected.ready(), active);
     assert!(!f.action(stale, Action::Click));
     assert_eq!(f.state().output_text(), Some(CLEAN));
