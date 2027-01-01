@@ -237,12 +237,26 @@ impl<H: Host> Session<H> {
         }
     }
 
+    // A control event can invalidate the reader's notice before pump sees it.
+    // Queue only the pause, after any pending settings edit and before Lock or
+    // Finish. During Enable the UI is already paused but the new store may be On.
+    pub(super) fn persist_reader_pause(&mut self) {
+        if self.epoch().pause_reason().is_some()
+            && (self.is_saved() && self.recording == Recording::On
+                || self.library_loading()
+                    && self.local.enabling.is_some()
+                    && !self.local.reload_on_unlock)
+        {
+            self.enqueue(Command::Edit(Edit::PauseIfRecording), false);
+        }
+    }
+
     pub(super) fn persist_pending_quit(&mut self) {
         if self.is_saved() || self.library_loading() {
             let edit = match self.workers.events.take_quit_preference() {
                 Some(NativeEvent::StopAll) => Edit::StopAll,
                 Some(NativeEvent::TogglePause) => Edit::PauseIfRecording,
-                _ => return,
+                _ => return self.persist_reader_pause(),
             };
             self.enqueue(Command::Edit(edit), false);
         }
@@ -409,6 +423,7 @@ impl<H: Host> Session<H> {
         );
     }
     pub(super) fn storage_lock(&mut self) {
+        self.persist_reader_pause();
         if self.local.mode == Mode::Temporary && !self.rules().entries.is_empty() {
             // An ephemeral exclusion must never silently disappear while
             // recording continues. A new session requires explicit consent.

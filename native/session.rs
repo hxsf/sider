@@ -819,6 +819,7 @@ impl<H: Host> Session<H> {
         self.baseline = Baseline::Pending;
         self.capture_issue = self.epoch().pause_reason();
         if self.capture_issue.is_some() && self.recording == Recording::On {
+            self.persist_reader_pause();
             self.recording = Recording::Paused;
             self.unbind_direct();
         }

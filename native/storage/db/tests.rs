@@ -15,6 +15,26 @@ fn settings() -> Settings {
     }
 }
 struct Fixture(PathBuf);
+
+/// Exercise the coordinator with a real disk owner and a disposable key.
+/// Reopen without accepting crash recovery as proof of a saved preference.
+pub(crate) fn reopen_after(
+    wake: crate::wake::Wake,
+    unlocking: bool,
+    exercise: impl FnOnce(crate::storage::Port),
+) -> Settings {
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut worker = crate::storage::Worker::new(None);
+    worker.database = Some(Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap());
+    exercise(worker.spawn(wake).unwrap());
+    let (db, dirty) = Database::open(&tmp.file(), &key, ID, unlocking).unwrap();
+    assert!(!dirty, "an interrupted start could mask a missing pause");
+    let saved = db.state.settings.clone();
+    db.finish().unwrap();
+    saved
+}
+
 impl Fixture {
     fn new() -> Self {
         let name = u64::from_le_bytes(*random::<8>().unwrap());

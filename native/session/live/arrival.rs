@@ -119,6 +119,132 @@ fn started(persistent: bool) -> Session<Device> {
     s
 }
 
+// The watcher retires its lease before the coordinator sees its notification.
+// A concurrent user action can supersede that notification, even before quit.
+fn reopen_after_read(
+    fault: Option<Fault>,
+    locking: bool,
+    action: impl FnOnce(&mut Session<Device>),
+) -> crate::storage::Settings {
+    let main = thread::current();
+    let wake = Wake::new(move || main.unpark());
+    crate::storage::reopen_after(wake.clone(), locking, |port| {
+        let mut s = Session::<Device>::start(wake, None).unwrap();
+        s.local.worker = Some(port);
+        s.enqueue(Command::Discover, true);
+        until(&mut s, |s| s.is_saved() && s.primed() && !s.is_saving());
+        let delayed = fault.map(|cause| {
+            let token = s
+                .watch_lease
+                .as_ref()
+                .unwrap()
+                .revoke_current(cause)
+                .unwrap();
+            match cause {
+                Fault::ReadDenied => Message::ReadDenied(token),
+                Fault::ReadStalled => Message::ReadStalled(token),
+                _ => unreachable!(),
+            }
+        });
+        action(&mut s);
+        if !s.quit {
+            if let Some(message) = delayed {
+                s.receive(message);
+            }
+            s.stop();
+        }
+        assert_eq!(s.stats(), (0, 0, 0));
+    })
+}
+
+#[test]
+fn t14_reader_pause_survives_a_send_change_and_a_clean_restart() {
+    for (fault, expected) in [
+        (None, Recording::On),
+        (Some(Fault::ReadStalled), Recording::Paused),
+        (Some(Fault::ReadDenied), Recording::Paused),
+    ] {
+        let saved = reopen_after_read(fault, false, |s| {
+            s.set_send(true);
+            s.set_send(false);
+            assert_eq!(s.recording, expected);
+            assert_eq!(s.is_saving(), fault.is_some());
+        });
+        assert_eq!(saved.recording, expected);
+        assert_eq!(saved.panel_key, Some(Key::B));
+    }
+}
+
+#[test]
+fn t14_reader_pause_is_ordered_after_a_queued_change_to_image_settings() {
+    let saved = reopen_after_read(Some(Fault::ReadDenied), false, |s| s.set_images(true));
+    assert!(saved.images);
+    assert_eq!(saved.recording, Recording::Paused);
+}
+
+#[test]
+fn t14_reader_pause_before_quit_reaches_disk_without_a_ui_turn() {
+    let saved = reopen_after_read(Some(Fault::ReadStalled), false, Session::stop);
+    assert_eq!(saved.recording, Recording::Paused);
+}
+
+#[test]
+fn t14_reader_pause_before_lock_reaches_disk_before_suspending_the_owner() {
+    let saved = reopen_after_read(Some(Fault::ReadDenied), true, |s| {
+        s.native_event(NativeEvent::Lock);
+    });
+    assert_eq!(saved.recording, Recording::Paused);
+}
+
+#[test]
+fn t14_reader_pause_cannot_downgrade_a_full_stop_or_override_explicit_resume() {
+    let stopped = reopen_after_read(Some(Fault::ReadStalled), false, |s| {
+        (s.workers.signals.native)(NativeEvent::StopAll);
+        s.stop();
+    });
+    assert_eq!(stopped.recording, Recording::Stopped);
+    let resumed = reopen_after_read(Some(Fault::ReadDenied), false, |s| {
+        s.set_send(false);
+        assert!(s.is_saving() && s.recording == Recording::Paused);
+        s.set_recording(Recording::On);
+        until(s, |s| s.primed() && !s.is_saving());
+    });
+    assert_eq!(resumed.recording, Recording::On);
+}
+
+#[test]
+fn t14_reader_pause_during_library_enable_precedes_an_immediate_quit() {
+    let main = thread::current();
+    let mut s = Session::<Device>::start_library_fixture(Wake::new(move || main.unpark())).unwrap();
+    until(&mut s, |s| !s.library_loading() && !s.is_saving());
+    s.set_recording(Recording::On);
+    until(&mut s, |s| s.primed());
+    s.watch_lease
+        .as_ref()
+        .unwrap()
+        .revoke_current(Fault::ReadDenied)
+        .unwrap();
+    let (receipts, _hold) = s.local.worker.as_mut().unwrap().intercept_replies();
+    s.enable_library();
+    assert!(s.library_loading() && !s.primed());
+    s.stop();
+    let next = || {
+        receipts
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .result
+    };
+    assert!(matches!(next(), Ok(Response::Loaded(..))));
+    assert!(matches!(
+        next(),
+        Ok(Response::Committed(_, Effect::Control, _, _))
+    ));
+    assert!(matches!(
+        receipts.recv_timeout(Duration::from_secs(5)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    ));
+}
+
 #[test]
 fn t09_t15_slow_image_41_cannot_block_or_retarget_visible_text_42() {
     for persistent in [false, true] {

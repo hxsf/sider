@@ -609,4 +609,4 @@ fn load_history(db: &Connection, serial: u64, version: i64) -> Result<(History, 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

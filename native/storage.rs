@@ -15,6 +15,8 @@ use crate::{
     wake::Wake,
 };
 use db::Database;
+#[cfg(test)]
+pub(crate) use db::tests::reopen_after;
 use port::Job;
 pub(crate) use port::Port;
 pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
