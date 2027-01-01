@@ -9,7 +9,7 @@ use crate::{
         execute::Environment,
         plan,
     },
-    storage::{Command, Edit},
+    storage::{Command, Edit, RuleReview},
     transform::Action,
 };
 
@@ -19,11 +19,20 @@ pub(super) struct Automation {
     pub(super) last: Option<Spec>,
     pub(super) last_entry: Option<u64>,
     proof: Option<Proof>,
+    pub(super) publication: Option<Publication>,
     merge: Option<Merge>,
     // A local form preference, not a live action or a stored rule. No
     // invocation fields, sample, app identity or target accompany this pin.
     manual_template: Option<(u64, Lease, Pin)>,
     pub(super) allow_writeback: bool,
+}
+pub(super) struct Publication {
+    id: u64,
+    merge_draft: Option<u64>,
+    scope: u64,
+    lease: Lease,
+    next: Arc<Book>,
+    review: RuleReview,
 }
 // Permission to *simulate* one exact pairing. It never grants publication.
 struct Merge {
@@ -142,6 +151,9 @@ impl<H: Host> Session<H> {
         Ok(())
     }
     fn check_rule_context(&self) -> Result<(), &'static str> {
+        self.check_rule_edit(false)
+    }
+    fn check_rule_edit(&self, following_draft: bool) -> Result<(), &'static str> {
         if self.screen != Screen::Settings
             || !self.visible
             || self.quit
@@ -149,9 +161,8 @@ impl<H: Host> Session<H> {
             || self.demo
             || self.storage_busy()
             || self.busy()
-            || self.updating_rules()
             || self.updating_templates()
-            || self.is_saving()
+            || !following_draft && (self.updating_rules() || self.is_saving())
         {
             return Err("请在设置中等待当前操作完成");
         }
@@ -179,17 +190,31 @@ impl<H: Host> Session<H> {
         {
             return Err("请先编辑草稿，填写来源或明确移除来源条件");
         }
-        let mut next = self.rules().clone();
-        next.apply(self.rules().revision, change)?;
+        self.candidate_from(self.rules(), change)
+    }
+    fn candidate_from(&self, base: &Book, change: Change) -> Result<Arc<Book>, &'static str> {
+        let mut next = base.clone();
+        next.apply(base.revision, change)?;
         plan::validate(&next, &self.templates)?;
         Ok(Arc::new(next))
     }
-    fn commit_rule_book(&mut self, next: Arc<Book>, activate: bool) -> Result<(), &'static str> {
+    fn commit_rule_book(
+        &mut self,
+        next: Arc<Book>,
+        activate: bool,
+        reviewed: Option<u64>,
+    ) -> Result<(), &'static str> {
         self.check_rule_context()?;
         let base = self.rules().revision;
         if base.checked_add(1) != Some(next.revision) {
             return Err("目录已变化，请重新试算");
         }
+        let merge_draft = self
+            .automation
+            .merge
+            .as_ref()
+            .filter(|m| Some(m.parent.id) == reviewed)
+            .map(|m| m.draft);
         if activate {
             self.retire_feedback();
             self.invalidate();
@@ -200,17 +225,28 @@ impl<H: Host> Session<H> {
         }
         self.message = None;
         if self.is_saved() {
+            let lease = self.epoch().lease();
+            let publication = reviewed.map(|id| Publication {
+                id,
+                merge_draft,
+                scope: self.scope,
+                lease: lease.clone(),
+                next: next.clone(),
+                review: RuleReview::default(),
+            });
             self.enqueue(
                 Command::Edit(Edit::Rules {
                     base,
                     next,
-                    lease: self.epoch().lease(),
+                    lease,
+                    review: publication.as_ref().map(|p| p.review.clone()),
                 }),
                 false,
             );
             if self.library_blocked() {
                 return Err("保存失败，已暂停记录");
             }
+            self.automation.publication = publication;
             self.local.activating = activate;
         } else {
             self.automation.book = next;
@@ -222,6 +258,39 @@ impl<H: Host> Session<H> {
         Ok(())
     }
     pub fn change_rule(&mut self, change: Change) -> Result<(), &'static str> {
+        // A single explicit save of the very same draft may follow a
+        // publication while its receipt is pending. Keep the activation
+        // barrier through both replies. Never rebase an unrelated change.
+        if let Change::Draft { id: Some(id), .. } = &change
+            && let Some(p) = self.automation.publication.as_ref()
+            && (p.id == *id || p.merge_draft == Some(*id))
+            && self.updating_rules()
+            && p.scope == self.scope
+            && p.lease.valid()
+        {
+            self.check_rule_edit(true)?;
+            let base = if p.review.withdraw() {
+                self.rules()
+            } else {
+                &p.next
+            };
+            let next = self.candidate_from(base, change)?;
+            self.enqueue(
+                Command::Edit(Edit::Rules {
+                    base: base.revision,
+                    next,
+                    lease: p.lease.clone(),
+                    review: None,
+                }),
+                false,
+            );
+            self.automation.publication = None;
+            if self.library_blocked() {
+                return Err("保存失败，已暂停记录");
+            }
+            self.wake();
+            return Ok(());
+        }
         self.check_rule_context()?;
         if matches!(
             change,
@@ -234,7 +303,7 @@ impl<H: Host> Session<H> {
         }
         let activate = !matches!(change, Change::Draft { .. });
         let next = self.candidate_rules(change)?;
-        self.commit_rule_book(next, activate)
+        self.commit_rule_book(next, activate, None)
     }
     pub fn discard_simulation(&mut self) {
         self.automation.merge = None;
@@ -243,6 +312,9 @@ impl<H: Host> Session<H> {
     /// Editing the sample or a required field retires the proof. The chosen
     /// pair remains in scope only while the same merge page is open.
     pub fn reset_rule_sample(&mut self) {
+        if let Some(p) = &self.automation.publication {
+            p.review.withdraw();
+        }
         if self
             .automation
             .proof
@@ -474,7 +546,10 @@ impl<H: Host> Session<H> {
             return Err("请先为拟发布的版本完成一次有效联测");
         }
         let proof = self.automation.proof.take().ok_or("请重新联测")?;
-        self.commit_rule_book(proof.next, true)
+        if self.workers.events.pending_panel_close() || !proof.lease.valid() {
+            return Err("联测已过期");
+        }
+        self.commit_rule_book(proof.next, true, Some(proof.selected.id))
     }
 
     /// A manual step is reusable as configuration only. Neither occurrences

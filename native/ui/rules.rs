@@ -20,8 +20,16 @@ pub(super) struct Manager {
     local: bool,
     revision: u64,
     page: Page,
-    pending: Option<(Book, &'static str, Option<u64>)>,
+    pending: Option<Pending>,
     notice: Option<(&'static str, Color)>,
+}
+
+struct Pending {
+    expected: Book,
+    notice: &'static str,
+    open: Option<u64>,
+    publication: bool,
+    edited: bool,
 }
 
 enum Page {
@@ -108,7 +116,13 @@ impl Panel {
     pub(super) fn rules_tag(&self) -> u64 {
         match self.rules.as_ref() {
             None => 0,
-            Some(m) if m.pending.is_some() => 135,
+            Some(m)
+                if m.pending
+                    .as_ref()
+                    .is_some_and(|p| !p.edited || !matches!(m.page, Page::Edit(..))) =>
+            {
+                135
+            }
             Some(m) => match &m.page {
                 Page::Index => 132,
                 Page::Versions(_) => 133,
@@ -185,7 +199,10 @@ impl Panel {
             }
             Event::Open(mut next) => {
                 s.discard_simulation();
-                m.notice = None;
+                m.notice = m
+                    .pending
+                    .as_ref()
+                    .map(|_| ("可继续编辑，确认发布状态后再保存草稿。", MUTED));
                 if let Page::Simulate(lab) = &mut next {
                     lab.seed_sample(s);
                 }
@@ -276,15 +293,24 @@ impl Manager {
         false
     }
     fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool, flow: bool) -> Event {
-        if self.pending.is_some() {
-            if s.updating_rules() {
+        if let Some(pending) = &mut self.pending {
+            if !s.updating_rules() {
+                let edited = pending.edited;
+                self.settle(s);
+                ui.request_repaint();
+                if !edited {
+                    return Event::Stay;
+                }
+            } else if pending.publication
+                && let Page::Simulate(lab) = &mut self.page
+            {
+                return lab.publishing(ui, s, ime, &mut pending.edited);
+            } else if !pending.edited {
                 ui.spacer();
                 ui.text("正在保存规则…").font_semibold();
                 ui.spacer();
                 return Event::Stay;
             }
-            self.settle(s);
-            return Event::Stay;
         }
         if self.retire_expired_editor(s) {
             return Event::Stay;
@@ -368,7 +394,13 @@ impl Manager {
         } else {
             None
         };
-        self.pending = Some((expected, notice, open));
+        self.pending = Some(Pending {
+            expected,
+            notice,
+            open,
+            publication: request.is_some(),
+            edited: false,
+        });
         self.notice = None;
         if !s.updating_rules() {
             self.settle(s);
@@ -376,9 +408,31 @@ impl Manager {
     }
 
     fn settle(&mut self, s: &mut State) {
-        let Some((expected, notice, open)) = self.pending.take() else {
+        let Some(Pending {
+            expected,
+            notice,
+            open,
+            edited,
+            ..
+        }) = self.pending.take()
+        else {
             return;
         };
+        if edited && (expected == *s.rules() || self.revision == s.rules().revision) {
+            // Do not replace the user's in-progress form with the list just
+            // because the immutable snapshot received its acknowledgement.
+            let committed = expected == *s.rules();
+            self.revision = s.rules().revision;
+            self.notice = if let Page::Simulate(lab) = &mut self.page {
+                lab.after_edit(s, committed);
+                None
+            } else if committed {
+                Some(("已发布核对过的版本，当前修改可另存为新草稿。", TEAL))
+            } else {
+                Some(("尚未发布，当前修改可保存为草稿。", WARN))
+            };
+            return;
+        }
         if expected == *s.rules() {
             self.revision = expected.revision;
             self.page = Page::Index;

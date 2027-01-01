@@ -467,6 +467,7 @@ impl<H: Host> Session<H> {
         let resume_rules = rule_ack && std::mem::take(&mut self.local.activating);
         if rule_ack {
             self.local.rule_change = None;
+            self.automation.publication = None;
         }
         if self.local.template_change == Some(reply.number) {
             self.local.template_change = None;

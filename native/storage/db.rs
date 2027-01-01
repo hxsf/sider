@@ -321,7 +321,16 @@ impl Database {
         &self.state
     }
 
-    pub(super) fn save(&mut self, mut next: State, permit: impl Fn() -> bool) -> Result<(), Error> {
+    pub(super) fn save(&mut self, next: State, permit: impl Fn() -> bool) -> Result<(), Error> {
+        self.save_reviewed(next, permit, None)
+    }
+
+    pub(super) fn save_reviewed(
+        &mut self,
+        mut next: State,
+        permit: impl Fn() -> bool,
+        review: Option<&super::RuleReview>,
+    ) -> Result<(), Error> {
         if !permit() {
             return Err(Error::Cancelled);
         }
@@ -331,6 +340,13 @@ impl Database {
         update_history(&tx, &self.state.history, &mut next.history)?;
         crate::template::catalog::save(&tx, &self.state.templates, &next.templates)?;
         if !Arc::ptr_eq(&next.rules, &self.state.rules) {
+            // book::save compares the entire prior order and definitions.
+            // Recheck pins and the new plan inside this same transaction.
+            if review.is_some() && crate::template::catalog::load(&tx)? != next.templates {
+                return Err(Error::Invalid);
+            }
+            crate::rules::plan::validate(&next.rules, &next.templates)
+                .map_err(|_| Error::Refused(crate::platform::Fault::Invalid))?;
             crate::rules::book::save(&tx, &self.state.rules, &next.rules)?;
         }
         if next.settings != self.state.settings {
@@ -343,7 +359,7 @@ impl Database {
         }
         // The last permit check orders this transaction against revocation.
         // Once admitted, finish it before a queued pause, erasure or shutdown.
-        if !permit() {
+        if !permit() || review.is_some_and(|r| !r.admit()) {
             return Err(Error::Cancelled);
         }
         tx.commit()?;

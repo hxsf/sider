@@ -7,7 +7,7 @@ mod keys;
 mod panel;
 mod port;
 mod read;
-use crate::rules::{book::Book, plan};
+use crate::rules::book::Book;
 use crate::{
     model::{History, HistoryBody, Lease, RecordStamp, now_ms},
     platform::{Fault, Key, Origin, Payload, Permit},
@@ -20,7 +20,7 @@ pub(crate) use db::tests::reopen_after;
 use port::Job;
 pub(crate) use port::Port;
 pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, OnceLock, atomic::Ordering};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -106,6 +106,28 @@ impl Error {
     }
 }
 
+// One decision per reviewed snapshot. It carries no sample, input fields
+// or output. The final transaction check and the first edit race for it.
+#[derive(Clone, Default)]
+pub(crate) struct RuleReview(Arc<OnceLock<Decision>>);
+enum Decision {
+    Withdrawn,
+    Admitted,
+}
+impl RuleReview {
+    /// True if the edit won. A later draft must otherwise be based on the
+    /// frozen publication, even if its receipt is still in the queue.
+    pub(crate) fn withdraw(&self) -> bool {
+        matches!(
+            self.0.get_or_init(|| Decision::Withdrawn),
+            Decision::Withdrawn
+        )
+    }
+    fn admit(&self) -> bool {
+        self.0.set(Decision::Admitted).is_ok()
+    }
+}
+
 pub(crate) enum Edit {
     Capture {
         stamp: RecordStamp,
@@ -130,6 +152,7 @@ pub(crate) enum Edit {
         base: u64,
         next: Arc<Book>,
         lease: Lease,
+        review: Option<RuleReview>,
     },
     Favorite(u64, bool),
     Group(u64, Option<String>),
@@ -214,8 +237,6 @@ impl Edit {
                 {
                     return Err(Error::Refused(Fault::Expired));
                 }
-                plan::validate(&next, &state.templates)
-                    .map_err(|_| Error::Refused(Fault::Invalid))?;
                 state.rules = next;
                 return Ok(Effect::Rules);
             }
@@ -436,6 +457,10 @@ impl Worker {
                     Edit::SaveCopy { lease, expires, .. } => (Some(lease.clone()), *expires),
                     _ => (None, None),
                 };
+                let review = match &change {
+                    Edit::Rules { review, .. } => review.clone(),
+                    _ => None,
+                };
                 let permit = || {
                     lease.as_ref().is_none_or(Lease::valid) && expires.is_none_or(|t| now_ms() < t)
                 };
@@ -447,7 +472,7 @@ impl Worker {
                     return Ok(Response::NoChange);
                 }
                 let effect = change.apply(&mut state, db)?;
-                db.save(state, permit)?;
+                db.save_reviewed(state, permit, review.as_ref())?;
                 let history = db.state().history.clone();
                 let templates = db.state().templates.clone();
                 let rules = db.state().rules.clone();

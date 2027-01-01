@@ -215,6 +215,7 @@ fn create_media_profile() {
             base,
             next: Arc::new(rules.clone()),
             lease: epoch.lease(),
+            review: None,
         };
         assert_eq!(edit(&mut worker, change), Effect::Rules);
     }

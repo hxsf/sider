@@ -93,6 +93,59 @@ fn published(mut book: Book) -> Book {
 }
 
 #[test]
+fn t32_sample_revoked_at_final_permission_rolls_back_on_disk_and_cannot_be_reused() {
+    use crate::storage::RuleReview;
+    let tmp = Fixture::new();
+    let key = random().unwrap();
+    let mut db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+    let mut draft = Book::default();
+    draft
+        .apply(
+            0,
+            Change::Draft {
+                id: None,
+                spec: Spec::default(),
+            },
+        )
+        .unwrap();
+    let mut state = db.state.clone();
+    state.rules = Arc::new(draft.clone());
+    db.save(state.clone(), || true).unwrap();
+    state.rules = Arc::new(published(draft.clone()));
+    let review = RuleReview::default();
+    let calls = Cell::new(0);
+    let permit = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            // The new rule row has already been staged inside the transaction.
+            assert!(review.withdraw());
+        }
+        true
+    };
+    assert_eq!(
+        db.save_reviewed(state.clone(), permit, Some(&review)),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(calls.get(), 2);
+    db.finish().unwrap();
+    let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty && *db.state.rules == draft);
+    assert_eq!(
+        db.save_reviewed(state.clone(), || true, Some(&review)),
+        Err(Error::Cancelled)
+    );
+    let fresh = RuleReview::default();
+    db.save_reviewed(state.clone(), || true, Some(&fresh))
+        .unwrap();
+    assert!(!fresh.withdraw());
+    db.finish().unwrap();
+    let (db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+    assert!(!dirty && db.state.rules == state.rules);
+    db.finish().unwrap();
+    tmp.check_files();
+}
+
+#[test]
 fn t34_exit_after_rule_commit_before_the_coordinator_can_switch_plans() {
     const CHILD: &str = "CLIPLOOM_TEST_EXIT_AFTER_RULE_COMMIT";
     const READY: &str = "reply-queued";
@@ -120,6 +173,7 @@ fn t34_exit_after_rule_commit_before_the_coordinator_can_switch_plans() {
             base: old.revision,
             next,
             lease: Epoch::default().lease(),
+            review: Some(Default::default()),
         }))
         .unwrap();
         // The owner wakes only after queuing its reply. Do not take that
@@ -196,7 +250,8 @@ fn t34_exit_after_rule_commit_before_the_coordinator_can_switch_plans() {
         worker.execute(Command::Edit(Edit::Rules {
             base: draft.revision,
             next: next.clone(),
-            lease: lease.clone()
+            lease: lease.clone(),
+            review: Some(Default::default()),
         })),
         Err(Error::Refused(Fault::Expired))
     ));

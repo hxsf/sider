@@ -400,6 +400,47 @@ fn stopped_pair() -> (Rig, Pin, u64) {
 }
 
 #[test]
+fn editing_the_independent_draft_never_changes_a_merged_snapshot_in_flight() {
+    let (mut r, parent, draft) = stopped_pair();
+    let mut input = sample(RAW_FOR_MERGE);
+    let stopped = trial(&mut r, draft, &input);
+    let merge = r.app.prepare_merge(stopped).unwrap();
+    input.answers.push(vec![Some("DetachedTitle".into())]);
+    let reviewed = r.app.simulate_rule(merge, &input).unwrap();
+    r.until(|s| s.simulation().is_some_and(|t| t.positive));
+    let mut later = r.app.rules().record(draft).unwrap().draft.clone().unwrap();
+    later.steps[0].op = Op::Transform(Action::Upper);
+    r.app.publish_rule(reviewed).unwrap();
+    r.app
+        .change_rule(Change::Draft {
+            id: Some(draft),
+            spec: later.clone(),
+        })
+        .unwrap();
+    assert!(r.app.change_rule(Change::Delete(draft)).is_err());
+    assert!(!r.watching());
+    r.ready();
+    let book = r.app.rules();
+    let independent = book.record(draft).unwrap();
+    assert!(!independent.enabled && independent.draft.as_ref() == Some(&later));
+    let a = book.record(parent.id).unwrap();
+    if a.active == Some(2) {
+        let step = &a.published().unwrap().steps[1];
+        assert_eq!(step.op, Op::Template(Pin { id: 0, revision: 1 }));
+    } else {
+        assert_eq!(a.active, Some(1));
+        assert_eq!(a.published().unwrap().steps.len(), 1);
+    }
+    assert!(
+        !serde_json::to_string(book)
+            .unwrap()
+            .contains("DetachedTitle")
+    );
+    assert!(r.app.publish_rule(reviewed).is_err() && r.watching());
+    assert_eq!(r.app.stats(), (0, 0, 0));
+}
+
+#[test]
 fn merge_needs_a_stopped_trial_explicit_choice_and_a_new_complete_result_before_commit() {
     let (mut r, parent, draft) = stopped_pair();
     let change = Change::Merge { parent, draft };

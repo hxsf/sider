@@ -234,6 +234,92 @@ impl Lab {
         }
     }
 
+    /// The snapshot no longer takes input. Editing only revokes it if the
+    /// owner has not yet admitted it. Never offer the old button again.
+    pub(super) fn publishing(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        ime: bool,
+        edited: &mut bool,
+    ) -> Event {
+        let short = ui.window_size().1 < 400.;
+        let mut edit = None;
+        ui.row()
+            .w_fill()
+            .h(36)
+            .items_center()
+            .gap(8)
+            .children(|ui| {
+                ui.text("正在确认规则变更…").font_semibold().w_fill();
+                let edit_draft = match self.change {
+                    Change::Publish(id) => Some((id, "返回编辑")),
+                    Change::Merge { draft, .. } => Some((draft, "编辑独立草稿")),
+                    _ => None,
+                };
+                if let Some((id, label)) = edit_draft
+                    && let Some(spec) = s.rules().record(id).and_then(|r| r.draft.as_ref())
+                    && ui.button(label).small().outline().disabled(ime).clicked()
+                {
+                    edit = Some(Page::editor(Some(id), spec.clone()));
+                }
+            });
+        ui.text("提交前修改会撤回本次申请。已提交的版本不会随之改变。")
+            .w_fill()
+            .text_size(13)
+            .text_color(MUTED);
+        let mut changed = false;
+        ui.scroll().fill().gap(7).children(|ui| {
+            changed = self.inputs(ui, s, short, ime);
+        });
+        if changed || edit.is_some() || ui.take_isolated_paste() {
+            self.invalidate(s);
+            *edited = true;
+        }
+        edit.map_or(Event::Stay, Event::Open)
+    }
+
+    pub(super) fn after_edit(&mut self, s: &State, committed: bool) {
+        // Publication consumes the draft. A changed sample can subsequently
+        // exercise the active version, but cannot publish it a second time.
+        let id = match self.change {
+            Change::Publish(id) | Change::Enable(id, _) => id,
+            Change::Activate(pin) => pin.id,
+            Change::Merge { parent, draft } => {
+                if committed {
+                    parent.id
+                } else {
+                    draft
+                }
+            }
+            _ => return,
+        };
+        let Some(r) = s.rules().record(id) else {
+            return;
+        };
+        let (spec, change) = if committed
+            && let Some(revision) = r.active
+            && let Some(spec) = r.published()
+        {
+            (spec, Change::Activate(Pin { id, revision }))
+        } else if self.merging()
+            && let Some(spec) = r.draft.as_ref()
+        {
+            (spec, Change::Publish(id))
+        } else {
+            self.error = Some("尚未提交，请用新样本重新联测。");
+            return;
+        };
+        let mut new = Self::new(r, spec, change);
+        new.sample = std::mem::take(&mut self.sample);
+        new.error = Some(if committed {
+            "已提交核对过的版本。新样本仅用于重新试算。"
+        } else {
+            "合并未发布，请从独立草稿重新联测。"
+        });
+        *self = new;
+    }
+
     fn run(&mut self, s: &mut State) {
         if self.merging() && !self.filling() {
             self.clear_answers();

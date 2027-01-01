@@ -1,6 +1,7 @@
 //! The production rule pages, query worker and an isolated fixture. Published
 //! here means changing a test rule book, never writing the system clipboard.
 mod lab;
+mod publication;
 mod published;
 use super::*;
 use cliploom::{
