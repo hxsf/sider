@@ -25,7 +25,9 @@ fn action_row(
         .w_fill()
         .rounded(9)
         .items_center()
-        .px(5)
+        .pl(5)
+        // Keep a selected row's checkmark clear of the overlay scrollbar.
+        .pr(if selected { 14 } else { 5 })
         .bg(shade)
         .hover(|v| v.bg(if selected || !enabled { shade } else { WASH }))
         .children_with_response(|ui| {

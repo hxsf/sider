@@ -397,10 +397,9 @@ impl Panel {
             s.message = Some(error.message());
         }
     }
-    #[cfg(test)]
     pub(crate) fn placed_size(&self, work_w: f32, work_h: f32) -> (f32, f32) {
         self.layout
-            .expect("draw the page before checking placement")
+            .expect("choose a window layout before sizing it")
             .size(work_w, work_h)
     }
     fn use_search_shelf(&self, ui: &Ui<'_>, s: &State) -> bool {
@@ -487,7 +486,7 @@ impl Panel {
             .or_else(|| displays.first().copied())
         {
             let r = m.work_area;
-            let (w, h) = layout.size(r.w, r.h);
+            let (w, h) = self.placed_size(r.w, r.h);
             let (ww, wh) = ui.window_size();
             self.expanding_shelf =
                 layout == Surface::RuleShelf && w >= 1000. && h >= 506. && wh < 506.;

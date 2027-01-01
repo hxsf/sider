@@ -273,15 +273,21 @@ fn paint(dc: HDC, size: SIZE, scale: f32, notice: Notice) -> bool {
         right: x - px(16),
         bottom: px(bottom),
     };
-    text(dc, notice.title(), line(14, 43), px(19), FW_BOLD, ink)
-        && text(
-            dc,
-            notice.detail(),
-            line(47, 91),
-            px(14),
-            FW_NORMAL,
-            0x526665,
-        )
+    text(
+        dc,
+        notice.title(),
+        line(14, 43),
+        px(19),
+        FW_BOLD,
+        notice.title_rgb(),
+    ) && text(
+        dc,
+        notice.detail(),
+        line(47, 91),
+        px(14),
+        FW_NORMAL,
+        0x526665,
+    )
 }
 
 fn present(hwnd: HWND, notice: Notice, pos: POINT, size: SIZE, scale: f32) -> bool {

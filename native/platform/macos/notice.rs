@@ -169,7 +169,6 @@ impl Card {
         let detail = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
         let badge = NSTextField::labelWithString(ns_string!("仅复制"), mtm);
         title.setFont(Some(&NSFont::boldSystemFontOfSize(18.)));
-        title.setTextColor(Some(&color(0x182E2D)));
         detail.setFont(Some(&NSFont::systemFontOfSize(14.)));
         detail.setTextColor(Some(&color(0x526665)));
         detail.setSelectable(false);
@@ -208,6 +207,7 @@ impl Card {
         self.body.setNeedsDisplay(true);
         self.title
             .setStringValue(&NSString::from_str(notice.title()));
+        self.title.setTextColor(Some(&color(notice.title_rgb())));
         self.title.setFrame(rect(71., 50., width - 93., 27.));
         self.detail
             .setStringValue(&NSString::from_str(notice.detail()));

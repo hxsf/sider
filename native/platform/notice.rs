@@ -11,6 +11,16 @@ impl Notice {
         !matches!(self, Self::Copied | Self::Dispatched)
     }
 
+    /// The title is a second visual cue. Keep the icon and full wording
+    /// as well, so a receipt never has to be identified by color alone.
+    pub fn title_rgb(self) -> u32 {
+        match self {
+            Self::Copied => 0x182e2d,
+            Self::Dispatched => 0x006d60,
+            _ => 0xac4a2b,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Copied => "已复制",
