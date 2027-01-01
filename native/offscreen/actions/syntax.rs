@@ -97,6 +97,22 @@ fn t21_bracketed_notes_are_not_code_but_can_still_be_checked() {
 }
 
 #[test]
+fn t21_numbered_notes_remain_text_across_the_excerpt_boundary() {
+    for input in [
+        "[1] 说明 [2]".to_owned(),
+        format!("[1] {}", "说明".repeat(256)),
+    ] {
+        let mut f = plain(1146., 586., &input);
+        f.key(InputKey::Space);
+        assert!(f.exposed("纯文本预览") && !f.exposed("可以排版 JSON"));
+        f.click("动作");
+        assert!(f.exposed("文本动作") && !f.exposed("JSON 动作"));
+        assert_eq!(f.state().output_text(), Some(input.as_str()));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
 fn t21_nested_arrays_keep_the_json_action_and_invalid_values_report_the_position() {
     for (w, h) in [(1146., 586.), (768., 324.), (360., 360.)] {
         let source = " \t\r\n[ [ \"x\", \"[示例](url)\", 9007199254740993 ] ] \n";

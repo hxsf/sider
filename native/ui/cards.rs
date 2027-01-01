@@ -2146,6 +2146,28 @@ fn card_kind(row: &Entry) -> (Kind, I, &'static str, Color) {
 // A hint for rendering only. Peek at the first array member without parsing
 // the document, reading an uncached body or interpreting a Markdown target.
 fn array_hint(sample: &str) -> bool {
+    // The sample is a trimmed, bounded prefix starting with '['. A completed
+    // outer array followed by more text is a note such as "[1] … [2]".
+    // A nested close, or a ']' in a quoted string, is not that boundary.
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut bytes = sample.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b'[' if !quoted => depth += 1,
+            b']' if !quoted => {
+                depth -= 1;
+                if depth == 0 && bytes.len() != 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
     let first = sample.trim_start_matches(|c: char| c == '[' || c.is_whitespace());
     if first.starts_with(['"', '{', ']']) {
         return true;
@@ -2191,11 +2213,7 @@ pub(super) fn classify(text: &str) -> (Kind, I, &'static str, Color) {
             "Markdown",
             Color::hex(0x976227),
         )
-    } else if start.starts_with('{')
-        || start.starts_with('[')
-            && (!complete || start.ends_with(']') || !start.contains(']'))
-            && array_hint(start)
-    {
+    } else if start.starts_with('{') || start.starts_with('[') && array_hint(start) {
         (Kind::Json, I::Braces, "代码片段", Color::hex(0x376c9d))
     } else if let Some(code) = text.strip_prefix('#')
         && code.len() == 6
@@ -2864,6 +2882,32 @@ mod tests {
         assert!(matches!(classify(&markdown).0, Kind::Markdown));
         let array = format!(r#"["[42](https://example.com/{long})"]"#);
         assert!(matches!(classify(&array).0, Kind::Json));
+    }
+
+    #[test]
+    fn a_closed_marker_before_notes_is_not_the_start_of_an_array() {
+        let long = "说明　".repeat(300);
+        for marker in [
+            "[1]",
+            "[true]",
+            "[false]",
+            "[null]",
+            "[ ]",
+            "[ \n -1.25e3 ]",
+        ] {
+            for suffix in [" 说明 [2]", "\t说明\n[下一步]", long.as_str()] {
+                let note = format!("{marker}{suffix}");
+                assert!(matches!(classify(&note).0, Kind::Text), "{marker}");
+            }
+        }
+        for array in [
+            format!(r#"[[1], ["{long}"]]"#),
+            format!(r#"["he said: \"] [2]\"{long}", 3]"#),
+            format!(r#"[{{"a":"[1] 说明 [2]"}}, "{long}"]"#),
+            format!("[1]{}", " ".repeat(700)),
+        ] {
+            assert!(matches!(classify(&array).0, Kind::Json));
+        }
     }
 
     #[test]
