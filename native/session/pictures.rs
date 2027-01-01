@@ -3,6 +3,7 @@
 use super::*;
 use crate::picture::{Picture, Raster};
 use crate::runtime::budget::{self, Charge, Task};
+use crate::wake::QueueSignal;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -28,11 +29,18 @@ struct Receipt {
 struct Lane {
     sender: SyncSender<Render>,
     output: Receiver<Receipt>,
+    signal: QueueSignal,
 }
 impl Lane {
+    fn try_recv(&self) -> Result<Receipt, mpsc::TryRecvError> {
+        self.signal.try_recv(|| self.output.try_recv())
+    }
+
     fn start(wake: Wake) -> Result<Self, Fault> {
         let (sender, requests) = mpsc::sync_channel::<Render>(budget::RENDER);
         let (results, output) = mpsc::sync_channel(2);
+        let signal = QueueSignal::default();
+        let notify = signal.clone();
         std::thread::Builder::new()
             .name("clip-picture".into())
             .spawn(move || {
@@ -59,11 +67,15 @@ impl Lane {
                     {
                         break;
                     }
-                    wake.wake()
+                    notify.posted(&wake)
                 }
             })
             .map_err(|_| Fault::Unavailable)?;
-        Ok(Self { sender, output })
+        Ok(Self {
+            sender,
+            output,
+            signal,
+        })
     }
 }
 #[derive(Default)]
@@ -83,7 +95,7 @@ impl Pictures {
         self.failed.clear();
         self.bytes = 0;
         if let Some(worker) = self.lane.as_ref() {
-            while worker.output.try_recv().is_ok() {}
+            while worker.try_recv().is_ok() {}
         }
     }
     pub(super) fn prune(&mut self, history: &History) {
@@ -226,7 +238,7 @@ impl<H: Host> Session<H> {
         let Some(lane) = self.images.lane.as_ref() else {
             return false;
         };
-        let message = match lane.output.try_recv() {
+        let message = match lane.try_recv() {
             Ok(item) => item,
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -350,3 +362,25 @@ impl<H: Host> Session<H> {
 }
 
 const WAITING: &str = "图片较多，正在等待预览";
+
+#[test]
+fn clearing_an_unpainted_thumbnail_rearms_the_next_window() {
+    let mut pictures = Pictures::default();
+    let budget = budget::Budget::default();
+    let (tx, rx) = mpsc::channel();
+    let wake = Wake::new(move || tx.send(()).unwrap());
+    for _ in 0..2 {
+        let charge = budget.claim(Task::Render, budget::THUMB).unwrap();
+        pictures
+            .queue(
+                (1, false),
+                crate::picture::fixture().image.unwrap(),
+                wake.clone(),
+                charge,
+            )
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        pictures.clear();
+        assert_eq!(budget.levels(), (0, 0, 0));
+    }
+}

@@ -55,6 +55,7 @@ struct Board {
     generation: AtomicU64,
     own: AtomicU64,
     inspections: AtomicUsize,
+    inspected: Mutex<Option<Sender<u64>>>,
     reads: AtomicUsize,
     writes: AtomicUsize,
     inspect_gate: Gate,
@@ -73,6 +74,9 @@ impl Clipboard for Board {
         self.inspections.fetch_add(1, SeqCst);
         self.inspect_gate.pass();
         let generation = self.generation.load(SeqCst);
+        if let Some(tx) = self.inspected.lock().unwrap().as_ref() {
+            let _ = tx.send(generation);
+        }
         Ok(Meta {
             image: None,
             generation,
@@ -310,13 +314,37 @@ fn sample_overflow_is_counted_and_resume_barrier_is_never_dropped() {
         Message::Observed(_, Ok(Observation::Baseline(1)))
     ));
     until(|| wakes.load(SeqCst) == 1);
+    assert!(matches!(
+        w.messages.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    let (tx, inspected) = mpsc::channel();
+    *board.inspected.lock().unwrap() = Some(tx);
     for generation in 2..=21 {
         board.generation.store(generation, SeqCst);
         (w.signals.native)(NativeEvent::Changed);
-        until(|| wakes.load(SeqCst) + w.stats.missed.load(SeqCst) >= generation as usize);
+        // Each snapshot reads its generation before and after the body.
+        // Advance the fixture only once the second probe has sampled it.
+        let deadline = Instant::now() + WAIT;
+        for _ in 0..2 {
+            loop {
+                let wait = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("missing snapshot");
+                if inspected.recv_timeout(wait).unwrap() == generation {
+                    break;
+                }
+            }
+        }
     }
+    *board.inspected.lock().unwrap() = None;
     assert_eq!(board.reads.load(SeqCst), 20);
-    assert!(w.stats.missed.load(SeqCst) > 0);
+    until(|| w.stats.missed.load(SeqCst) == 12);
+    assert_eq!(
+        wakes.load(SeqCst),
+        2,
+        "baseline, then one wake for eight pending samples"
+    );
     // A full result channel cannot keep a private row snapshot alive.
     let mut history = History::default();
     let id = history

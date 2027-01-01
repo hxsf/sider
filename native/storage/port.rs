@@ -4,6 +4,7 @@ use super::{Command, Edit, Error, Read, Reply, read};
 use crate::{
     platform::{Fault, Permit},
     runtime::budget::{self, Budget, Charge, Task},
+    wake::QueueSignal,
 };
 use std::{
     sync::{
@@ -27,6 +28,7 @@ pub(crate) const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub(crate) struct Port {
     sender: Option<SyncSender<Job>>,
     replies: Receiver<Reply>,
+    signal: QueueSignal,
     committed_inserts: Arc<AtomicU64>,
     finished: Option<Receiver<Result<(), Error>>>,
     closing: bool,
@@ -40,6 +42,7 @@ pub(crate) struct Port {
 
 impl Port {
     pub(super) fn spawn(
+        signal: QueueSignal,
         run: impl FnOnce(Receiver<Job>, Sender<Reply>, Arc<AtomicU64>) -> Result<(), Error>
         + Send
         + 'static,
@@ -62,6 +65,7 @@ impl Port {
         Ok(Self {
             sender: Some(tx),
             replies,
+            signal,
             committed_inserts,
             finished: Some(finished),
             closing: false,
@@ -169,7 +173,7 @@ impl Port {
         Ok(self.number)
     }
     pub fn receive(&mut self) -> Option<Reply> {
-        let r = match self.replies.try_recv() {
+        let r = match self.signal.try_recv(|| self.replies.try_recv()) {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) if self.count > 0 || !self.reads.is_empty() => {

@@ -733,13 +733,16 @@ fn t04_full_results_lane_does_not_discard_the_only_baseline() {
     board.set(metadata(10));
     let workers = Workers::spawn(board.clone(), Events::new(waker), None).unwrap();
     let lease = workers.signals.epoch.lease();
-    // Do not pump the UI. A worker wake acknowledges each queued result.
+    // The next metadata call on the same serial reader proves the previous
+    // result was posted. Leave the UI queue untouched for the whole burst.
     const CAPACITY: u64 = 8;
     for id in 0..CAPACITY {
+        let (tx, rx) = mpsc::channel();
+        *board.metadata_seen.lock().unwrap() = Some(tx);
         workers
             .read(ReadCommand::Inspect(id, lease.clone()))
             .unwrap();
-        wake.recv_timeout(TIMEOUT).unwrap();
+        rx.recv_timeout(TIMEOUT).unwrap();
     }
     let (tx, rx) = mpsc::channel();
     *board.metadata_seen.lock().unwrap() = Some(tx);
@@ -748,6 +751,15 @@ fn t04_full_results_lane_does_not_discard_the_only_baseline() {
         lease: lease.clone(),
     }));
     rx.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(
+        wake.try_iter().count(),
+        1,
+        "one wake for eight pending results"
+    );
+    (workers.signals.native)(NativeEvent::Hide);
+    wake.recv_timeout(TIMEOUT)
+        .expect("ordinary results must not mask control signals");
+    assert!(matches!(workers.events.try_recv(), Ok(NativeEvent::Hide)));
     // Queue a fence. Once the UI resumes, the baseline must arrive before
     // the fence, even though the result lane was full at consent time.
     workers.read(ReadCommand::Inspect(CAPACITY, lease)).unwrap();

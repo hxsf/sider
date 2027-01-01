@@ -12,7 +12,7 @@ use crate::{
     model::{History, HistoryBody, Lease, RecordStamp, now_ms},
     platform::{Fault, Key, Origin, Payload, Permit},
     session::Recording,
-    wake::Wake,
+    wake::{QueueSignal, Wake},
 };
 use db::Database;
 #[cfg(test)]
@@ -397,7 +397,8 @@ impl Worker {
         }
     }
     fn spawn(mut self, wake: Wake) -> Result<Port, Error> {
-        Port::spawn(move |rx, done, commits| {
+        let replies = QueueSignal::default();
+        Port::spawn(replies.clone(), move |rx, done, commits| {
             while let Ok(Job { number, command }) = rx.recv() {
                 if matches!(command, Command::Finish) {
                     return self.finish();
@@ -447,7 +448,7 @@ impl Worker {
                 {
                     break;
                 }
-                wake.wake();
+                replies.posted(&wake);
             }
             // Sender loss, including a shutdown with unsettled IO, must
             // leave the last transaction marked as interrupted.

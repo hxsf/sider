@@ -1,7 +1,13 @@
 //! Bounded worker lanes. New work never waits for an unresponsive clipboard
 //! owner, spare queue capacity, or the UI thread.
 pub(crate) mod budget;
-use crate::{engine::*, instance::Instance, model::*, platform::*, wake::Wake};
+use crate::{
+    engine::*,
+    instance::Instance,
+    model::*,
+    platform::*,
+    wake::{QueueSignal, Wake},
+};
 use budget::{Budget, Charge, Task};
 use std::{
     collections::VecDeque,
@@ -90,13 +96,23 @@ pub enum Message {
 // Consumers continue to receive only the public payload. Queue credits
 // cannot accidentally become part of a saved or retained history item.
 struct Envelope(Message, Option<Charge>);
-pub struct Messages(Receiver<Envelope>);
+/// A UI wake represents a batch. Drain until Empty, or request another
+/// update before yielding the current batch.
+pub struct Messages(Receiver<Envelope>, QueueSignal);
 impl Messages {
     pub fn try_recv(&self) -> Result<Message, mpsc::TryRecvError> {
-        self.0.try_recv().map(|Envelope(m, _charge)| m)
+        self.1
+            .try_recv(|| self.0.try_recv())
+            .map(|Envelope(m, _charge)| m)
     }
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Message, mpsc::RecvTimeoutError> {
-        self.0.recv_timeout(timeout).map(|Envelope(m, _charge)| m)
+        match self.try_recv() {
+            Ok(message) => Ok(message),
+            Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvTimeoutError::Disconnected),
+            Err(mpsc::TryRecvError::Empty) => {
+                self.0.recv_timeout(timeout).map(|Envelope(m, _charge)| m)
+            }
+        }
     }
 }
 
@@ -370,6 +386,7 @@ pub struct Workers {
 #[derive(Clone)]
 struct Results {
     channel: SyncSender<Envelope>,
+    signal: QueueSignal,
     budget: Budget,
     wake: Wake,
     stats: Arc<Stats>,
@@ -381,7 +398,7 @@ impl Results {
     fn post_reserved(&self, msg: Message, charge: Option<Charge>) {
         // Only worker threads can wait here. Control events have their own lane.
         if self.channel.send(Envelope(msg, charge)).is_ok() {
-            self.wake.wake()
+            self.signal.posted(&self.wake)
         }
     }
     fn sample(&self, mut msg: Message) {
@@ -395,7 +412,7 @@ impl Results {
             }
         }
         match self.channel.try_send(Envelope(msg, charge)) {
-            Ok(()) => self.wake.wake(),
+            Ok(()) => self.signal.posted(&self.wake),
             Err(TrySendError::Full(_)) => {
                 self.stats.missed.fetch_add(1, Ordering::Relaxed);
             }
@@ -442,6 +459,7 @@ impl Workers {
         });
         let results = Results {
             channel: tx,
+            signal: QueueSignal::default(),
             budget: budget.clone(),
             wake: signals.wake.clone(),
             stats: stats.clone(),
@@ -649,7 +667,7 @@ impl Workers {
         };
         Ok(Self {
             events: native,
-            messages: Messages(messages),
+            messages: Messages(messages, results.signal.clone()),
             budget,
             signals,
             writer,
