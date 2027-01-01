@@ -34,6 +34,7 @@ enum WriteResult {
 struct Trace {
     generation: u64,
     text: String,
+    html: Option<String>,
     own: bool,
     unexpected_html: bool,
     reads: usize,
@@ -69,9 +70,13 @@ impl Fake {
     }
 
     fn publish(&self, text: &str) -> u64 {
+        self.publish_formats(text, None)
+    }
+    fn publish_formats(&self, text: &str, html: Option<&str>) -> u64 {
         let mut s = self.state();
         s.generation += 1;
         s.text = text.into();
+        s.html = html.map(str::to_owned);
         s.own = false;
         s.generation
     }
@@ -97,7 +102,7 @@ impl Clipboard for Fake {
             sensitive: false,
             own: s.own,
             text: true,
-            html: s.own && s.unexpected_html,
+            html: s.html.is_some() || s.own && s.unexpected_html,
             complete: !self.incomplete_formats.load(SeqCst),
         })
     }
@@ -111,7 +116,11 @@ impl Clipboard for Fake {
             return Err(Fault::Changed);
         }
         s.reads += 1;
-        Ok(Payload::plain(&s.text))
+        Ok(Payload {
+            text: s.text.clone(),
+            html: s.html.clone(),
+            image: None,
+        })
     }
 
     fn can_replace(&self) -> bool {
@@ -135,6 +144,7 @@ impl Clipboard for Fake {
         s.writes.push((expected, mode));
         s.generation += 1;
         s.text.clone_from(&data.text);
+        s.html.clone_from(&data.html);
         s.own = true;
         let written = s.generation;
         match s.write_result {
@@ -303,6 +313,9 @@ impl Rig {
 mod digits;
 #[path = "submission/manual_steps.rs"]
 mod manual_steps;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "submission/outputs.rs"]
+mod outputs;
 #[test]
 fn duplicate_confirmations_and_shortcuts_spend_one_preview_once() {
     let mut r = Rig::open("first");
