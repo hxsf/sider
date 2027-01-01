@@ -903,8 +903,14 @@ fn dark_card(
                     } else {
                         icon
                     };
-                    app_mark(ui, info.application.as_ref(), fallback, paint.text);
-                    card_source(ui, row, paint.text, info.slot, on, info.numbered);
+                    app_mark(
+                        ui,
+                        info.application.as_ref(),
+                        fallback,
+                        paint.text,
+                        &card_position(info.slot, on),
+                    );
+                    card_source(ui, row, paint.text);
                     if row.protected {
                         glyph(ui, I::ShieldCheck, 16., paint.text);
                     }
@@ -1019,7 +1025,6 @@ fn dark_card(
                             }
                             if info.numbered {
                                 ui.text(format!("{} 选中", digit(info.slot)))
-                                    .aria_label(card_position(info.slot, on))
                                     .text_size(13)
                                     .text_color(LIGHT);
                             } else if ordinary && info.star.is_some() {

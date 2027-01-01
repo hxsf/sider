@@ -69,9 +69,25 @@ fn position(f: &Fixture, label: &str) -> NodeId {
         .filter(|(_, n)| n.role() == Role::Label && n.label() == Some(label));
     let (id, node) = nodes.next().unwrap_or_else(|| panic!("missing {label}"));
     assert!(nodes.next().is_none(), "duplicate {label}");
+    // AppKit and UI Automation can choose different properties as a
+    // static label's spoken text. Neither may be the application name.
+    assert_eq!(node.value(), Some(label));
     let rect = node.bounds().unwrap();
     assert!(rect.width() > 0. && rect.height() > 0.);
     *id
+}
+
+fn distinct_source(f: &Fixture, name: &str) {
+    assert!(
+        f.ctx.accessibility().nodes.iter().any(|(_, n)| {
+            n.role() == Role::Label
+                && n.value() == Some(name)
+                && n.label().is_none_or(|label| label == name)
+                && n.bounds()
+                    .is_some_and(|b| b.width() > 0. && b.height() > 0.)
+        }),
+        "no independently readable source for {name}"
+    );
 }
 
 #[test]
@@ -94,11 +110,13 @@ fn unfocused_shelf_keeps_live_card_ordinals_without_promising_shortcuts() {
         assert_eq!(f.state().selected.entry(), Some(ids[0]));
         let other = position(&f, "本屏第 2 张");
         position(&f, "本屏第 1 张，已选中");
+        distinct_source(&f, "TextEdit");
+        distinct_source(&f, "Notes");
         assert!(!f.exposed(&format!("{} 选中", Shortcut::command('2'))));
         assert!(!f.exposed("只选中，不复制或粘贴") && !f.exposed("松开后粘贴到原窗口"));
         let tree = f.ctx.accessibility();
         let (_, node) = tree.nodes.iter().find(|(id, _)| *id == other).unwrap();
-        assert_eq!(node.value(), Some("TextEdit"));
+        assert_eq!(node.value(), Some("本屏第 2 张"));
         let rect = node.bounds().unwrap();
         f.ctx.input.pointer = Some((
             ((rect.x0 + rect.x1) / 2.) as f32,
@@ -116,6 +134,7 @@ fn unfocused_shelf_keeps_live_card_ordinals_without_promising_shortcuts() {
         f.frame();
         position(&f, "本屏第 2 张，已选中");
         assert!(f.exposed(&format!("{} 选中", Shortcut::command('1'))));
+        distinct_source(&f, "TextEdit");
         chord(&mut f, '1');
         assert_eq!(f.state().selected.entry(), Some(ids[0]));
         let mods = if cfg!(target_os = "macos") {

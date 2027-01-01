@@ -77,6 +77,30 @@ fn one_icon_is_shared_between_types_and_the_target_and_does_not_change_the_selec
         Some([25, 106, 200, 255].repeat((size * size) as usize))
     });
     wait_icons(&mut f, &["Example"]);
+    // A resolved bitmap and the fallback glyph must expose the same
+    // position metadata without replacing the visible source text.
+    let tree = f.ctx.accessibility();
+    for position in ["本屏第 1 张，已选中", "本屏第 2 张", "本屏第 3 张"] {
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| {
+                    n.role() == Role::Label
+                        && n.label() == Some(position)
+                        && n.value() == Some(position)
+                        && n.bounds()
+                            .is_some_and(|b| b.width() > 0. && b.height() > 0.)
+                })
+                .count(),
+            1,
+            "{position}"
+        );
+    }
+    for name in ["Example", "未知"] {
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Label
+            && n.value() == Some(name)
+            && n.label().is_none_or(|label| label == name)));
+    }
     let image = f.surface.snapshot();
     let pixel = |x: usize, y: usize| image.pixels[y * image.width as usize + x] & 0xff_ffff;
     // Flat portions of the bar and body. No text or antialiasing here.

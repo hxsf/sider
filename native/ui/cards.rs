@@ -135,23 +135,15 @@ fn card_position(slot: usize, selected: bool) -> String {
     )
 }
 
-// Keep one real, hit-testable label for every visible card. When there
-// is no local chord the source text still has its own value and tooltip.
-fn card_source(ui: &mut Ui<'_>, row: &Entry, color: Color, slot: usize, on: bool, numbered: bool) {
+fn card_source(ui: &mut Ui<'_>, row: &Entry, color: Color) {
     let label = source(row);
-    let text = ui
-        .text(&label)
+    ui.text(&label)
         .w_fill()
         .truncate()
         .font_semibold()
         .text_size(14)
-        .text_color(color);
-    (if numbered {
-        text
-    } else {
-        text.aria_label(card_position(slot, on))
-    })
-    .tooltip(&label);
+        .text_color(color)
+        .tooltip(&label);
 }
 
 // A click on the star takes focus out of Search. Keep the star under
@@ -2522,7 +2514,10 @@ fn target_caption(app: &str, max: usize) -> String {
 
 // The app icon is independent of the copied representation. Missing icons
 // use a type glyph with the same footprint, so late arrivals never shift text.
-fn app_mark(ui: &mut Ui<'_>, art: Option<&Artwork>, fallback: I, color: Color) {
+fn app_mark(ui: &mut Ui<'_>, art: Option<&Artwork>, fallback: I, color: Color, position: &str) {
+    // Announce the card's position on its visible leading mark. A label's
+    // name can override its text on macOS, so keep the application name
+    // and any current shortcut in separate, independently readable nodes.
     if let Some(art) = art {
         // A small translucent backing separates an icon from its own hue,
         // particularly for monochrome artwork on a matching dark bar.
@@ -2536,13 +2531,21 @@ fn app_mark(ui: &mut Ui<'_>, art: Option<&Artwork>, fallback: I, color: Color) {
                 0.24
             }))
             .children(|ui| {
-                ui.image(&art.bitmap).size(30, 30);
+                ui.image(&art.bitmap)
+                    .size(30, 30)
+                    .aria_role(cpui::accesskit::Role::Label)
+                    .aria_label(position)
+                    .aria_value(position);
             });
     } else {
-        ui.row()
-            .size(30, 30)
-            .center()
-            .children(|ui| glyph(ui, fallback, 20., color));
+        ui.row().size(30, 30).center().children(|ui| {
+            ui.icon(fallback)
+                .size(20)
+                .text_color(color)
+                .aria_role(cpui::accesskit::Role::Label)
+                .aria_label(position)
+                .aria_value(position);
+        });
     }
 }
 
@@ -2848,8 +2851,14 @@ fn card(
                         .bg(paint.bar)
                         .rounded_t(11)
                         .children(|ui| {
-                            app_mark(ui, application.as_ref(), icon, tint);
-                            card_source(ui, row, paint.text, slot, on, numbered);
+                            app_mark(
+                                ui,
+                                application.as_ref(),
+                                icon,
+                                tint,
+                                &card_position(slot, on),
+                            );
+                            card_source(ui, row, paint.text);
                             if row.protected {
                                 glyph(ui, I::ShieldCheck, 16., paint.text);
                             }
@@ -3088,7 +3097,6 @@ fn card(
                                             let shortcut = digit(slot);
                                             let label = if direct { "直贴" } else { "选中" };
                                             ui.text(format!("{shortcut} {label}"))
-                                                .aria_label(card_position(slot, on))
                                                 .aria_description(if direct {
                                                     format!("{shortcut} 松开后粘贴到原窗口")
                                                 } else {
