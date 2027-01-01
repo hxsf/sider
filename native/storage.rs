@@ -7,7 +7,7 @@ mod keys;
 mod panel;
 mod port;
 mod read;
-use crate::rules::book::Book;
+use crate::rules::{SaveOptions, book::Book};
 use crate::{
     model::{History, HistoryBody, Lease, RecordStamp, now_ms},
     platform::{Fault, Key, Origin, Payload, Permit},
@@ -128,12 +128,30 @@ impl RuleReview {
     }
 }
 
+// The evaluator owns the transformation. Never silently fix an inconsistent
+// payload here: its original representation must not enter the content table.
+fn approved_group(
+    save: SaveOptions,
+    data: &Payload,
+    paused: bool,
+) -> Result<Option<String>, Error> {
+    if paused && !save.is_empty() {
+        return Err(Error::Cancelled);
+    }
+    if save.plain_text && (data.html.is_some() || data.image.is_some()) {
+        return Err(Error::Refused(Fault::Invalid));
+    }
+    // record_body validates the canonical group before retention or interning.
+    Ok((!save.group.is_empty()).then_some(save.group))
+}
+
 pub(crate) enum Edit {
     Capture {
         stamp: RecordStamp,
         data: Payload,
         origin: Origin,
         applied: Vec<crate::rules::Pin>,
+        save: SaveOptions,
         protected: bool,
         generation: u64,
         lease: Lease,
@@ -141,6 +159,7 @@ pub(crate) enum Edit {
     SaveCopy {
         stamp: RecordStamp,
         data: std::sync::Arc<Payload>,
+        save: SaveOptions,
         protected: bool,
         source: Option<u64>,
         expires: Option<u64>,
@@ -168,8 +187,15 @@ pub(crate) enum Edit {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    Captured { generation: u64, id: u64 },
-    SavedCopy { request: u64, id: u64 },
+    Captured {
+        generation: u64,
+        id: u64,
+        plain_text: bool,
+    },
+    SavedCopy {
+        request: u64,
+        id: u64,
+    },
     Changed,
     Template,
     Rules,
@@ -193,25 +219,34 @@ impl Edit {
                 data,
                 origin,
                 applied,
+                save,
                 protected,
                 generation,
                 ..
             } => {
                 if state.settings.recording != Recording::On
+                    || state.settings.mask && !protected
                     || data.image.is_some()
                         && (!state.settings.images || state.settings.mask || protected)
                 {
                     return Err(Error::Cancelled);
                 }
+                let plain_text = save.plain_text;
+                let group = approved_group(save, &data, state.rules.paused)?;
                 let body = db
                     .existing(&data, protected)?
                     .unwrap_or_else(|| HistoryBody::resident(data));
-                let id = h.record_body(stamp, body, origin, protected, applied)?;
-                return Ok(Effect::Captured { generation, id });
+                let id = h.record_body(stamp, body, origin, protected, applied, group)?;
+                return Ok(Effect::Captured {
+                    generation,
+                    id,
+                    plain_text,
+                });
             }
             Self::SaveCopy {
                 stamp,
                 data,
+                save,
                 protected,
                 source,
                 request,
@@ -225,10 +260,11 @@ impl Edit {
                 {
                     return Err(Error::Refused(Fault::Expired));
                 }
+                let group = approved_group(save, &data, state.rules.paused)?;
                 let body = db
                     .existing(&data, protected)?
                     .unwrap_or_else(|| Arc::new(HistoryBody::Resident(data)));
-                let id = h.record_body(stamp, body, Origin::Manual, protected, vec![])?;
+                let id = h.record_body(stamp, body, Origin::Manual, protected, vec![], group)?;
                 return Ok(Effect::SavedCopy { request, id });
             }
             Self::Rules { base, next, .. } => {

@@ -396,6 +396,7 @@ fn capture(id: u64, data: Payload) -> Command {
         origin: Origin::Manual,
         protected: false,
         applied: vec![],
+        save: Default::default(),
         generation: id,
         lease: Epoch::default().lease(),
     })

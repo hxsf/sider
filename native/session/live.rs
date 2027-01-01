@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     rules::{
-        Hook, Processed,
+        Hook, Processed, SaveOptions,
         execute::Input,
         live::{Job, Purpose},
     },
@@ -102,7 +102,11 @@ impl<H: Host> Session<H> {
         let image = snap.data.image.is_some();
         if image || !self.rules().entries.is_empty() {
             let mut env = self.environment();
-            if image || env.enabled(Hook::Copy) || env.enabled(Hook::Block) {
+            if image
+                || env.enabled(Hook::Copy)
+                || env.enabled(Hook::Save)
+                || env.enabled(Hook::Block)
+            {
                 let size = snap.data.size();
                 if !self.is_saved() && size > HISTORY_BYTES {
                     self.capture_issue = Some(Fault::TooLarge);
@@ -151,7 +155,7 @@ impl<H: Host> Session<H> {
                 return;
             }
         }
-        self.commit_capture(stamp, generation, snap, vec![]);
+        self.commit_capture(stamp, generation, snap, vec![], SaveOptions::default());
     }
 
     fn commit_capture(
@@ -160,9 +164,10 @@ impl<H: Host> Session<H> {
         g: u64,
         snap: Snapshot,
         applied: Vec<crate::rules::Pin>,
+        save: SaveOptions,
     ) {
         if self.is_saved() {
-            self.persist_capture(stamp, g, snap, applied);
+            self.persist_capture(stamp, g, snap, applied, save);
             return;
         }
         match self
@@ -191,7 +196,7 @@ impl<H: Host> Session<H> {
         lease: Lease,
     ) -> Result<bool, Fault> {
         let env = self.environment();
-        if !env.enabled(Hook::Block) {
+        if !env.enabled(Hook::Block) && !env.enabled(Hook::Save) {
             return Ok(false);
         }
         let input = Input {
@@ -262,6 +267,13 @@ impl<H: Host> Session<H> {
             return;
         }
         let out = done.outcome;
+        // Both capture and explicit SaveCopy consume only a final decision.
+        // A stale, invalid or temporary classification cannot grant a write.
+        let accepted = !out.blocked
+            && out.error.is_none()
+            && out.missing.is_none()
+            && !out.transient
+            && (out.save.is_empty() || self.is_saved() && !self.rules().paused);
         match done.purpose {
             Purpose::Capture {
                 stamp,
@@ -275,12 +287,12 @@ impl<H: Host> Session<H> {
                     return;
                 }
                 let latest = self.local.capture == Some(generation);
-                let Some(history) = out.history else {
+                let Some(history) = out.history.filter(|_| accepted) else {
                     if latest {
                         self.live.note =
                             Some(if out.error.as_deref() == Some("未能解码图片") {
                                 "图片格式不支持或数据不完整，已跳过"
-                            } else if out.blocked {
+                            } else if out.blocked || !out.save.is_empty() {
                                 "已按规则跳过保存"
                             } else {
                                 "规则没有完成，这一条未保存"
@@ -288,11 +300,20 @@ impl<H: Host> Session<H> {
                     }
                     return;
                 };
-                if latest && !out.matched.is_empty() {
-                    self.live.note = Some("已按复制规则处理");
+                if latest
+                    && out.matched_pins.iter().any(|pin| {
+                        self.rules()
+                            .pinned(*pin)
+                            .is_some_and(|rule| rule.hook == Hook::Copy)
+                    })
+                {
+                    if out.save.is_empty() {
+                        self.live.note = Some("已按复制规则处理");
+                    }
                     if let Some(data) = out.system {
                         if self.writeback_enabled()
                             && data.html.is_none()
+                            && data.image.is_none()
                             && Instant::now() < deadline
                         {
                             self.live.pending = Some(Rewrite {
@@ -316,6 +337,7 @@ impl<H: Host> Session<H> {
                         complete: false,
                     },
                     out.applied,
+                    out.save,
                 );
             }
             Purpose::Save {
@@ -329,11 +351,15 @@ impl<H: Host> Session<H> {
                     return;
                 }
                 self.live.checking = None;
-                if let Some(data) = out.history {
+                if let Some(data) = out
+                    .history
+                    .filter(|_| accepted && self.is_saved() && out.system.is_none())
+                {
                     if let Err(Fault::Busy) = self.try_enqueue(
                         Command::Edit(Edit::SaveCopy {
                             stamp,
                             data,
+                            save: out.save,
                             source: parent,
                             protected,
                             expires,
@@ -394,6 +420,21 @@ impl<H: Host> Session<H> {
             }
         }
         self.wake();
+    }
+
+    /// Only the matching commit may announce the event's new group. A
+    /// writeback warning, if present, still takes precedence.
+    pub(super) fn note_saved_format(&mut self, id: u64, plain_text: bool) {
+        if self.live.note.is_some() {
+            return;
+        }
+        let grouped = self.history.get(id).is_some_and(|row| row.group.is_some());
+        self.live.note = match (grouped, plain_text) {
+            (true, true) => Some("已按保存前规则归组，仅保留纯文本"),
+            (true, false) => Some("已按保存前规则归组"),
+            (false, true) => Some("已按保存前规则仅保留纯文本"),
+            (false, false) => None,
+        };
     }
 
     /// Called only after a successful commit of the same observation. There

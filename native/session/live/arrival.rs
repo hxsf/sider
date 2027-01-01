@@ -6,6 +6,7 @@ use crate::{
     storage::{Effect, ReadResult, Response},
 };
 use std::{sync::Mutex, thread};
+mod before_save;
 
 mod publication;
 mod recovery;
@@ -62,7 +63,7 @@ impl Clipboard for Device {
             sensitive: false,
             own: false,
             complete: false,
-            html: false,
+            html: b.1.html.is_some(),
             text: b.1.image.is_none(),
             image: b.1.image.as_ref().map(|p| p.kind),
         })
@@ -507,6 +508,7 @@ fn pressure_skips_only_one_capture_and_never_arms_a_writeback() {
             complete: false,
         },
         vec![],
+        Default::default(),
     );
     assert!(s.live.pending.is_none() && s.local.capture.is_none());
     assert_eq!(s.capture_notice(), Some(("处理繁忙，这一条未保存", true)));

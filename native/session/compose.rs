@@ -290,6 +290,7 @@ impl<H: Host> Session<H> {
             Command::Edit(Edit::SaveCopy {
                 stamp,
                 data,
+                save: Default::default(),
                 source: parent,
                 protected,
                 expires,
@@ -302,11 +303,17 @@ impl<H: Host> Session<H> {
         self.wake();
         Ok(())
     }
-    pub(super) fn copy_saved(&mut self, request: u64) {
+    pub(super) fn copy_saved(&mut self, request: u64, id: u64) {
         if self.preview().is_some_and(|p| p.request == request) {
             self.draft.saved = Some(request);
             if !self.busy() {
-                self.message = Some("已另存到历史 · 系统剪贴板未改变");
+                self.message = Some(
+                    if self.history.get(id).is_some_and(|row| row.group.is_some()) {
+                        "已另存到历史并归组 · 系统剪贴板未改变"
+                    } else {
+                        "已另存到历史 · 系统剪贴板未改变"
+                    },
+                );
             }
         }
     }

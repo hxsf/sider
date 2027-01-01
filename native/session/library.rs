@@ -459,6 +459,7 @@ impl<H: Host> Session<H> {
         generation: u64,
         snap: Snapshot,
         applied: Vec<crate::rules::Pin>,
+        save: crate::rules::SaveOptions,
     ) {
         let Ok(lease) = self.monitored_lease() else {
             return;
@@ -469,6 +470,7 @@ impl<H: Host> Session<H> {
                 data: snap.data,
                 origin: snap.origin,
                 applied,
+                save,
                 protected: snap.protected,
                 generation,
                 lease,
@@ -643,14 +645,19 @@ impl<H: Host> Session<H> {
                 if let Effect::Captured { id, .. } | Effect::SavedCopy { id, .. } = effect {
                     self.on_saved(id);
                 }
-                if let Effect::SavedCopy { request, .. } = effect {
-                    self.copy_saved(request);
+                if let Effect::SavedCopy { request, id } = effect {
+                    self.copy_saved(request, id);
                 }
-                if let Effect::Captured { generation, id } = effect
+                if let Effect::Captured {
+                    generation,
+                    id,
+                    plain_text,
+                } = effect
                     && self.local.capture == Some(generation)
                     && self.recording == Recording::On
                 {
                     self.latest = Some((generation, id));
+                    self.note_saved_format(id, plain_text);
                     self.dispatch_rewrite(generation);
                 }
                 if let Effect::Changed = effect {

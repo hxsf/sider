@@ -305,6 +305,7 @@ fn t34_exit_after_rule_commit_before_the_coordinator_can_switch_plans() {
             protected: false,
             generation: 88,
             applied: vec![],
+            save: Default::default(),
             lease
         })),
         Err(Error::Cancelled)

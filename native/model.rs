@@ -424,6 +424,7 @@ impl History {
             origin,
             protected,
             applied,
+            None,
         )
     }
 
@@ -434,7 +435,11 @@ impl History {
         origin: Origin,
         protected: bool,
         applied: Vec<crate::rules::Pin>,
+        group: Option<String>,
     ) -> Result<u64, Fault> {
+        if group.is_some() && !self.persistent {
+            return Err(Fault::Denied);
+        }
         let id = stamp.id;
         let committed = self.committed.checked_add(1).ok_or(Fault::TooLarge)?;
         let high = self.serial.max(id);
@@ -450,7 +455,7 @@ impl History {
             seen: stamp.seen,
             created_ms: stamp.created_ms,
             favorite: false,
-            group: None,
+            group,
             applied,
         };
         row.data.validate()?;

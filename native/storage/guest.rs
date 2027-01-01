@@ -194,11 +194,16 @@ fn create_media_profile() {
             origin: Origin::Verified("synthetic.editor".into()),
             protected: false,
             applied: vec![],
+            save: Default::default(),
             lease: epoch.lease(),
         };
         assert_eq!(
             edit(&mut worker, capture),
-            Effect::Captured { generation: id, id }
+            Effect::Captured {
+                generation: id,
+                id,
+                plain_text: false
+            }
         );
     }
     let mut rules = Book::default();

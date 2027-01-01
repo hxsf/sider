@@ -476,6 +476,7 @@ fn incomplete_profile_is_identified_and_preserved_instead_of_reporting_disk_pres
     assert_eq!(fs::read(data).unwrap(), b"incomplete fixture");
 }
 
+mod before_save;
 mod lazy;
 mod migration;
 mod publication;
