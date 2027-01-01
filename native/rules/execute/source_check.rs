@@ -72,13 +72,13 @@ impl Trial {
         }
     }
 
-    pub(super) fn guard(&mut self, spec: &Spec, selected: bool, before: Truth, after: Truth) {
+    pub(super) fn guard(&mut self, spec: &Spec, selected: bool, states: [Truth; 3]) {
         let tests = &spec.conditions.tests;
-        if selected && before == Truth::No && after == Truth::No {
+        if selected && states == [Truth::No; 3] {
             self.selected = Some(Truth::No);
         }
         self.uses_source |= tests.iter().any(|t| t.field == Field::Source);
-        self.denied |= before == Truth::Yes || after == Truth::Yes;
+        self.denied |= states.contains(&Truth::Yes);
         self.source_only_guard |=
             !tests.is_empty() && tests.iter().all(|t| t.field == Field::Source);
     }
@@ -124,7 +124,7 @@ impl Trial {
         let hide_outputs = a.blocked || b.blocked;
         let history = a.history != b.history;
         let system = a.system != b.system;
-        let different = history || system || a.output != b.output;
+        let different = history || system || a.output != b.output || a.save != b.save;
         let reason = if b.blocked && other.source_only_guard {
             "有禁存规则只看来源。来源未核实的复制一律不保存、不回写。"
         } else if b.blocked && !other.denied {
@@ -135,6 +135,8 @@ impl Trial {
             "命中顺序改变，新到达的模板需要单独补填。"
         } else if other.selected == Some(Truth::Unknown) {
             "未核实的来源按未知处理，取反仍是未知。普通规则只在明确命中时执行。"
+        } else if a.save != b.save {
+            "未核实的来源会改变历史分组或保留格式。清空模拟来源可查看详情。"
         } else if history && system {
             "命中的规则有变化，历史和剪贴板候选都不同。清空模拟来源可查看详情。"
         } else if history {

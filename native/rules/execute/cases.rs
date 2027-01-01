@@ -118,11 +118,15 @@ fn row(label: &'static str, input: &Input, t: &Trial, out: &Outcome, hide: bool)
         output: candidate(&out.output),
         completed: t.completed,
         skipped: t.skipped,
-        planned: [
-            out.history.is_some() as u8,
-            (paste || rewrite) as u8,
-            paste as u8,
-        ],
+        planned: if hide || out.blocked {
+            [0; 3]
+        } else {
+            [
+                out.history.is_some() as u8,
+                (paste || rewrite) as u8,
+                paste as u8,
+            ]
+        },
     }
 }
 
@@ -147,7 +151,7 @@ impl Environment {
         hidden: bool,
         live: &impl Fn() -> bool,
     ) -> Option<Vec<TrialRow>> {
-        if !matches!(hook, Hook::Copy | Hook::Paste) {
+        if !matches!(hook, Hook::Copy | Hook::Paste | Hook::Save) {
             return Some(vec![]);
         }
         let (primary, t, r) = original;

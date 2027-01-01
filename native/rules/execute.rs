@@ -14,6 +14,7 @@ use std::sync::Arc;
 use zeroize::Zeroize;
 
 mod cases;
+mod save;
 mod source_check;
 use source_check::Trial;
 
@@ -94,6 +95,7 @@ impl Outcome {
     fn fail(&mut self, e: impl Into<String>) {
         // No partial output is usable even when an earlier step succeeded.
         self.save = Default::default();
+        self.applied.clear();
         self.history = None;
         self.system = None;
         self.output = None;
@@ -254,10 +256,12 @@ impl Environment {
     fn exclusions(
         &self,
         input: &Input,
+        candidate: &Arc<Payload>,
         proposal: Option<u64>,
         result: &mut Outcome,
         mut trial: Option<&mut Trial>,
-    ) {
+        live: &impl Fn() -> bool,
+    ) -> Option<()> {
         for record in self
             .book
             .entries
@@ -267,30 +271,38 @@ impl Environment {
             let Some(spec) = record.published().filter(|s| s.hook == Hook::Block) else {
                 continue;
             };
-            let verdict = spec.conditions.evaluate(&input.data, &input.source, None);
-            let after = if let Some(h) = result
-                .history
-                .as_ref()
-                .filter(|h| !Arc::ptr_eq(h, &input.data))
-            {
-                spec.conditions.evaluate(h, &input.source, None)
+            if !live() {
+                return None;
+            }
+            let check = |data: &Payload| spec.conditions.evaluate(data, &input.source, None);
+            let before = check(&input.data);
+            let entering = if Arc::ptr_eq(candidate, &input.data) {
+                before
             } else {
-                verdict
+                check(candidate)
             };
+            let final_value = result.history.as_ref()?;
+            let after = if Arc::ptr_eq(final_value, candidate) {
+                entering
+            } else {
+                check(final_value)
+            };
+            let states = [before, entering, after];
             if proposal.is_some() {
                 if let Some(t) = &mut trial {
-                    t.guard(spec, proposal == Some(record.id), verdict, after);
+                    t.guard(spec, proposal == Some(record.id), states);
                 }
                 result.trace.push(format!(
-                    "{} · 禁止保存 · {} / {}",
+                    "{} · 禁止保存 · 初始{} / 保存前{} / 最终{}",
                     spec.name,
-                    verdict.label(),
+                    before.label(),
+                    entering.label(),
                     after.label()
                 ));
             }
-            if verdict != Truth::No || after != Truth::No {
+            if states != [Truth::No; 3] {
                 result.blocked = true;
-                if proposal == Some(record.id) && (verdict == Truth::Yes || after == Truth::Yes) {
+                if proposal == Some(record.id) && states.contains(&Truth::Yes) {
                     result.positive = true
                 }
             }
@@ -298,6 +310,8 @@ impl Environment {
         if result.blocked {
             result.history = None;
             result.system = None;
+            result.save = Default::default();
+            result.applied.clear();
             if proposal
                 .and_then(|id| self.book.record(id))
                 .and_then(|r| r.published())
@@ -306,6 +320,7 @@ impl Environment {
                 result.positive = false;
             }
         }
+        live().then_some(())
     }
 
     pub fn run(
@@ -339,10 +354,7 @@ impl Environment {
                 job.result.fail("当前不接受图片");
             } else {
                 job.result.history = Some(input.data.clone());
-                self.exclusions(input, proposal, &mut job.result, trial);
-                if !live() {
-                    return None;
-                }
+                self.finish_save(input, proposal, &mut job.result, trial, &live)?;
                 if !job.result.blocked && image.render(320).is_err() {
                     job.result.fail("未能解码图片")
                 }
@@ -356,13 +368,15 @@ impl Environment {
         let mut budget = 32 * 1024 * 1024usize;
         let simulation = proposal.is_some();
         let primary = trial.as_ref().is_some_and(|t| t.primary);
-        let copy = matches!(hook, Hook::Copy | Hook::Block);
+        let copy = matches!(hook, Hook::Copy | Hook::Block | Hook::Save);
         if simulation && self.book.paused {
             job.result
                 .trace
                 .push("普通规则已暂停，本次按恢复后的顺序试算".into());
         }
-        if (simulation || !self.book.paused) && !(hook == Hook::Block && !simulation) {
+        // Only simulation replays the upstream Copy rules for a Save or
+        // Block proposal. An explicit manual save starts at the save phase.
+        if simulation || !self.book.paused && !matches!(hook, Hook::Block | Hook::Save) {
             for record in &self.book.entries {
                 if !live() {
                     return None;
@@ -583,7 +597,7 @@ impl Environment {
             if wants_system && system != input.data {
                 job.result.system = Some(system);
             }
-            self.exclusions(input, proposal, &mut job.result, trial);
+            self.finish_save(input, proposal, &mut job.result, trial, &live)?;
         } else {
             job.result.output = Some(system);
         }
@@ -662,7 +676,17 @@ impl Environment {
         // Reconcile the selected immutable plan with the actual completed
         // calls before deriving any other sample. A skipped route cannot
         // stand in for its sibling or another invocation of a pinned flow.
-        if result.positive && spec.hook != Hook::Block {
+        if result.positive && spec.hook == Hook::Save {
+            if !result.matched_pins.contains(&selected)
+                || !result.history.as_ref().is_some_and(|data| {
+                    !data.text.is_empty()
+                        && (!spec.save.plain_text || result.save.plain_text && data.html.is_none())
+                        && (spec.save.group.is_empty() || !result.save.group.is_empty())
+                })
+            {
+                result.fail("未能核对保存前整理结果，请重新联测");
+            }
+        } else if result.positive && spec.hook != Hook::Block {
             let verified = plan::resolve(spec, &self.book, &self.templates).is_ok_and(|steps| {
                 let expected = steps.iter().flat_map(|p| {
                     p.step
@@ -714,6 +738,7 @@ impl Environment {
             &live,
         )?;
         if hidden {
+            result.save = Default::default();
             result.history = None;
             result.system = None;
             result.output = None;
