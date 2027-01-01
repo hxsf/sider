@@ -83,6 +83,26 @@ fn group_and_format_follow_this_sample_only_at_all_widths() {
 }
 
 #[test]
+fn expanding_a_save_case_explains_only_the_system_effect_for_that_row() {
+    for (w, h) in [(1244., 627.), (1100., 540.), (768., 528.), (360., 300.)] {
+        let mut f = preview(w, h);
+        f.click("验证样本");
+        f.click("查看01  主样本候选");
+        f.frame();
+        assert!(f.exposed("按此结果只存历史，不回写剪贴板"));
+        assert!(!f.exposed("获准才可回写"));
+        assert!(f.exposed("仅保留纯文本"));
+        f.click("收起样本候选");
+        f.click("查看03  假设已排除来源候选");
+        f.frame();
+        assert!(f.exposed("本次不保存，也不回写剪贴板"));
+        assert!(!f.exposed("按此结果只存历史"));
+        assert!(disabled(&f, "发布并启用"));
+        untouched(&f);
+    }
+}
+
+#[test]
 fn publishing_while_paused_keeps_the_actual_pause_visible_including_current_version_trials() {
     let mut f = manager(768., 324., true);
     draft(&mut f, rule());
@@ -193,13 +213,19 @@ fn export_saving_previews() {
     std::fs::create_dir(&dir).unwrap();
     for (tag, w, h) in [
         ("wide", 1244., 627.),
+        ("short", 1100., 540.),
         ("compact", 768., 324.),
         ("narrow", 360., 324.),
+        ("min", 360., 300.),
     ] {
         let mut f = preview(w, h);
         super::super::review::save(&mut f, &dir, &format!("summary-{tag}"));
         f.click("输出对照");
         super::super::review::save(&mut f, &dir, &format!("details-{tag}"));
+        f.click("验证样本");
+        super::super::review::save(&mut f, &dir, &format!("matrix-{tag}"));
+        f.click("查看01  主样本候选");
+        super::super::review::save(&mut f, &dir, &format!("expanded-{tag}"));
         untouched(&f);
     }
 }

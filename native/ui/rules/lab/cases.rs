@@ -67,7 +67,19 @@ impl Lab {
                         .text_size(13);
                 });
         } else {
-            note(ui, "仅主样本用于发布。点样本名核对候选。");
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(4)
+                .px(5)
+                .children(|ui| {
+                    ui.text("仅主样本用于发布")
+                        .text_color(MUTED)
+                        .text_size(13)
+                        .w_fill()
+                        .truncate();
+                    ui.text("拟存 / 写 / 发").text_color(MUTED).text_size(13);
+                });
         }
         for (i, row) in r.cases.iter().enumerate() {
             if expanded.is_some_and(|selected| selected != i) {
@@ -94,8 +106,8 @@ impl Lab {
                 .row()
                 .w_fill()
                 .h(32)
-                .px(8)
-                .gap(10)
+                .px(if wide { 8 } else { 5 })
+                .gap(if wide { 10 } else { 4 })
                 .items_center()
                 .bg(bg)
                 .rounded(7)
@@ -116,9 +128,12 @@ impl Lab {
                         .small()
                         .ghost()
                         .disabled(busy);
-                    let clicked = (if wide { b.w(174) } else { b.w_fill() }).clicked();
+                    let clicked = (if wide { b.w(174) } else { b }).clicked();
+                    if !wide {
+                        ui.spacer();
+                    }
                     ui.text(row.condition)
-                        .w(76)
+                        .w(if wide { 76 } else { 66 })
                         .text_color(tone)
                         .text_size(14)
                         .font_medium();
@@ -144,6 +159,8 @@ impl Lab {
                             value(ui, &row.output, "无输出");
                         }
                         ui.text(&totals).text_size(13).w(98);
+                    } else {
+                        ui.text(&totals).text_size(13).w(69);
                     }
                     clicked
                 });
@@ -151,10 +168,6 @@ impl Lab {
                 self.expanded = (!open).then_some(i);
                 self.presented = None;
                 ui.request_repaint();
-            }
-            if !wide {
-                ui.text(&row.reason).w_fill().text_size(13);
-                note(ui, format!("拟存 / 写 / 发   {totals}"));
             }
             if open {
                 ui.column()
@@ -164,19 +177,22 @@ impl Lab {
                     .bg(WASH)
                     .rounded(8)
                     .children(|ui| {
-                        if wide {
-                            ui.text(&row.reason).text_size(14).w_fill();
-                        }
+                        ui.text(&row.reason)
+                            .text_size(if wide { 14 } else { 13 })
+                            .w_fill();
                         note(
                             ui,
                             format!(
                                 "本链已执行 {} 次动作，跳过 {} 次。{}",
                                 row.completed,
                                 row.skipped,
-                                if copy {
-                                    "保存成功且获准才可回写。"
-                                } else {
-                                    "按确认粘贴估算，实际仍须核对目标。"
+                                match (copy, saves, writes) {
+                                    (false, _, _) => "按确认粘贴估算，实际仍须核对目标。",
+                                    (true, 0, _) => "本次不保存，也不回写剪贴板。",
+                                    (true, _, 0) if row.system.is_some() =>
+                                        "剪贴板候选仅供模拟，不回写。",
+                                    (true, _, 0) => "按此结果只存历史，不回写剪贴板。",
+                                    (true, _, _) => "保存成功且获准才可回写。",
                                 }
                             ),
                         );

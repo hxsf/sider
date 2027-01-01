@@ -17,7 +17,7 @@ fn save_caption(options: &SaveOptions) -> String {
     match (options.group.is_empty(), options.plain_text) {
         (true, true) => "历史仅保留纯文本".to_owned(),
         (true, false) => String::new(),
-        (false, true) => format!("历史分组「{}」 · 仅保留纯文本", options.group),
+        (false, true) => format!("仅保留纯文本 · 历史分组「{}」", options.group),
         (false, false) => format!("历史分组「{}」", options.group),
     }
 }
@@ -584,7 +584,7 @@ impl Lab {
                             .rounded(12)
                             .border(1, STROKE)
                             .p(10)
-                            .gap(7)
+                            .gap(if self.comparing && short { 2 } else { 7 })
                             .children(|ui| {
                                 if let Some(report) = report {
                                     if self.comparing && self.comparison_available(report){

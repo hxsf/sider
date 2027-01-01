@@ -127,7 +127,14 @@ impl Lab {
             ui.request_repaint();
         }
         if self.sample.html.is_some() {
-            hint(ui, "含示例 HTML，修改文字后仅测纯文本");
+            ui.row()
+                .h(if dense { 20 } else { 24 })
+                .w_fill()
+                .items_center()
+                .children(|ui| {
+                    ui.row().w(104);
+                    hint(ui, "含示例 HTML，修改文字后仅测纯文本");
+                });
         }
         let Some(report) = self.report(s) else {
             ui.column().fill().center().gap(12).children(|ui| {
@@ -300,8 +307,12 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool,
                     "主样本剪贴板候选 · 不回写"
                 })
                 .text_color(INK);
-                ui.spacer();
-                ui.text("点样本名查看候选").text_color(MUTED).text_size(13);
+                if r.save.is_empty() {
+                    ui.spacer();
+                    ui.text("点样本名查看候选").text_color(MUTED).text_size(13);
+                } else {
+                    destination(ui, &r.save);
+                }
             });
     } else if r.history.is_some() || r.system.is_some() {
         ui.row()
@@ -340,7 +351,14 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool,
                         .bg(if i == 0 { SAMPLE } else { WASH })
                         .gap(4)
                         .children(|ui| {
-                            ui.text(label).text_size(13).text_color(MUTED).font_medium();
+                            if i == 0 && data.is_some() && !r.save.is_empty() {
+                                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                                    ui.text(label).text_size(13).text_color(MUTED).font_medium();
+                                    destination(ui, &r.save);
+                                });
+                            } else {
+                                ui.text(label).text_size(13).text_color(MUTED).font_medium();
+                            }
                             let value = data.as_deref().unwrap_or(absent);
                             ui.text(prefix(value, 2048))
                                 .text_color(if i == 0 { TEAL } else { INK })
@@ -351,9 +369,6 @@ fn summary(ui: &mut Ui<'_>, r: &Report, current: bool, book: &Book, dense: bool,
                         });
                 }
             });
-    }
-    if !hidden(r) && r.history.is_some() {
-        destination(ui, &r.save);
     }
     if comparing {
         return;
