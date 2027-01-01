@@ -285,7 +285,16 @@ impl<H: Host> Session<H> {
         {
             return;
         }
-        self.rebuild_preview(skip)
+        // Retain only the count of this particular, verified result. A new
+        // plan, failed step or unresolved rule must never inherit this count.
+        let count = self
+            .preview()
+            .filter(|p| skip && p.ready())
+            .and_then(|p| p.verified_steps);
+        self.rebuild_preview(skip);
+        if let Some(bypass) = self.actions.shown.as_mut().filter(|p| p.bypass) {
+            bypass.verified_steps = count;
+        }
     }
     pub(super) fn rebuild_preview(&mut self, bypass: bool) {
         let Some(row) = self.selected_row().cloned() else {

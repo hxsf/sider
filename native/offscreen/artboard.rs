@@ -3,6 +3,7 @@
 use super::review::save;
 use super::*;
 use std::path::Path;
+mod bypass;
 
 fn offer(f: &mut Fixture, name: &str, data: Payload) {
     let before = f.state().count();
@@ -301,13 +302,21 @@ fn the_review_strip_never_writes_on_bypass_or_reuses_a_submission_between_states
     let mut f = review(1312., 519., 1.);
     let processed = f.button("复制结果");
     let before = f.state().selected.ready();
+    let request = f.state().preview().unwrap().request;
     skip(&mut f);
     assert_eq!(f.state().output_text(), Some(ORIGINAL));
+    let p = f.state().preview().unwrap();
+    assert_eq!(p.bypassed_steps(), Some(1));
+    assert!(p.request > request && p.matched.is_empty() && p.matched_pins.is_empty());
+    let skipped = p.request;
+    assert!(f.exposed("本次跳过 1 步") && f.exposed("本次使用原文"));
     assert_ne!(f.state().selected.ready(), before);
     assert!(!f.action(processed, Action::Click));
     let old = f.button("复制纯文本");
     f.click("恢复处理");
     f.wait(|s| s.output_text() == Some(CLEAN));
+    let restored = f.state().preview().unwrap();
+    assert!(restored.request > skipped && restored.bypassed_steps().is_none());
     assert!(!f.action(old, Action::Click));
     assert_eq!(f.state().stats(), (5, 0, 0));
     f.click("复制结果");

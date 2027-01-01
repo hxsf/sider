@@ -93,6 +93,7 @@ fn target_rules_wait_for_review_and_copy_the_visible_result_without_asking_the_h
         LINK
     );
     f.click("跳过处理");
+    assert_eq!(f.state().preview().unwrap().bypassed_steps(), Some(1));
     assert_eq!(f.state().output_text(), Some(LINK));
     f.click("恢复处理");
     f.wait(|s| s.output_text() == Some(CLEAN));
@@ -139,6 +140,15 @@ fn two_invocations_of_the_same_pinned_template_cannot_reuse_a_field_or_submit_a_
         s.preview()
             .is_some_and(|p| p.missing.as_ref().is_some_and(|m| m.slot == 0))
     });
+    f.click("跳过处理");
+    f.frame();
+    assert!(f.exposed("步数未核对") && !f.exposed("本次跳过 1 步"));
+    assert_eq!(f.state().output_text(), Some(LINK));
+    f.click("恢复处理");
+    f.wait(|s| {
+        s.preview()
+            .is_some_and(|p| p.missing.as_ref().is_some_and(|m| m.slot == 0))
+    });
     f.click("填写必填项");
     f.click("取消");
     f.wait(|s| s.preview().is_some_and(|p| p.missing.is_some()));
@@ -157,6 +167,14 @@ fn two_invocations_of_the_same_pinned_template_cannot_reuse_a_field_or_submit_a_
         Some(format!("second · first · {CLEAN}").as_str())
     );
     assert!(f.state().transient_output() && !f.state().can_save_copy());
+    f.click("跳过处理");
+    f.frame();
+    assert!(f.exposed("本次跳过 3 步") && !f.exposed("second") && !f.exposed("first"));
+    assert_eq!(f.state().output_text(), Some(LINK));
+    f.click("恢复处理");
+    f.wait(|s| s.preview().is_some_and(|p| p.ready()));
+    assert!(f.state().transient_output() && !f.state().can_save_copy());
+    assert_eq!(f.state().stats(), (1, 0, 0));
     f.click("复制结果");
     f.wait(|s| !s.visible);
     assert_eq!(
@@ -174,9 +192,12 @@ fn entering_rule_review_respects_a_deliberate_manual_bypass() {
     f.wait(|s| s.preview().is_some_and(|p| p.ready()));
     f.click("跳过处理");
     assert_eq!(f.state().output_text(), Some(LINK));
+    assert_eq!(f.state().preview().unwrap().bypassed_steps(), Some(1));
     f.click("预览粘贴规则");
     f.wait(|s| s.preview().is_some_and(|p| p.automatic));
     assert!(f.state().preview().unwrap().bypass);
+    assert_eq!(f.state().preview().unwrap().bypassed_steps(), None);
+    assert!(f.exposed("步数未核对"));
     assert_eq!(f.state().output_text(), Some(LINK));
     assert_eq!(f.state().stats(), (1, 0, 0));
 }

@@ -10,7 +10,7 @@ mod menu;
 const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
 const SHORT_DESKTOP: f32 = 430.;
 
-fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
+pub(super) fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
     if row.protected {
         "脱敏内容"
     } else if s.is_draft() {
@@ -23,6 +23,14 @@ fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
         "纯文本备选"
     } else {
         "原文"
+    }
+}
+
+pub(super) fn bypass_label(p: &Preview) -> String {
+    match p.bypassed_steps() {
+        Some(0) => "本次未执行转换".into(),
+        Some(n) => format!("本次跳过 {n} 步"),
+        None => "本次跳过处理 · 步数未核对".into(),
     }
 }
 
@@ -466,6 +474,13 @@ fn body(ui: &mut Ui<'_>, label: &str, text: &str, active: bool) {
 }
 
 fn compact_status(ui: &mut Ui<'_>, p: &Preview) {
+    if p.bypass && !p.frozen {
+        ui.text(bypass_label(p))
+            .w_fill()
+            .text_size(13)
+            .text_color(WARN);
+        return;
+    }
     status(ui, p);
     // An unmatched paste rule can leave the original HTML available.
     // Its rule notice must never suppress the conversion warning.
@@ -487,7 +502,7 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
             error.as_str(),
             if p.empty_cleanup() { WARN } else { DANGER },
         )
-    } else if p.bypass {
+    } else if p.bypass && !p.frozen {
         ("已跳过处理，恢复后可继续添加动作", WARN)
     } else if p.pending {
         ("正在生成预览…", MUTED)
@@ -530,6 +545,7 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
                 return;
             }
             let title = match p.steps.last() {
+                Some(step) if p.bypass => format!("手动 · {}", step.title()),
                 Some(step) => format!("{} 步 · {}", p.steps.len(), step.title()),
                 None => "粘贴规则".to_owned(),
             };
@@ -582,7 +598,12 @@ fn toolbar(ui: &mut Ui<'_>, p: &Preview, editable: bool, narrow: bool, edit: &mu
                     "跳过处理"
                 };
                 if ui
-                    .button(label)
+                    .button(if p.bypass {
+                        "恢复处理结果"
+                    } else {
+                        label
+                    })
+                    .aria_label(label)
                     .outline()
                     .small()
                     .tooltip(format!("{label}  Shift+Enter"))

@@ -290,10 +290,14 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             "手动追加"
         };
         ui.row().w_fill().h(32).items_center().children(|ui| {
-            ui.text(format!("{manual}   {} 步", p.steps.len()))
-                .text_color(MUTED)
-                .text_size(13)
-                .font_medium();
+            ui.text(if p.bypass {
+                "已选手动步骤".into()
+            } else {
+                format!("{manual}   {} 步", p.steps.len())
+            })
+            .text_color(MUTED)
+            .text_size(13)
+            .font_medium();
             ui.spacer();
             if ui.key(("reset", stamp), |ui| {
                 ui.button("清空步骤")

@@ -1,6 +1,7 @@
 //! U11 and U24 are presentations of a single coordinator-owned preview. The
 //! strip never evaluates a rule or issues a second read to populate its label.
 use super::*;
+use crate::ui::actions::{bypass_label, source_label};
 use cliploom::{
     rules::{Op, Pin},
     transform::{Action, Preview, links},
@@ -10,6 +11,11 @@ enum Change {
     Skip(bool),
     Inspect(Pin),
     Expand,
+}
+
+fn source_name(s: &State) -> &'static str {
+    s.selected_row()
+        .map_or("获准内容", |row| source_label(s, row))
 }
 
 fn rule_action(s: &State, p: &Preview) -> Option<Op> {
@@ -57,12 +63,12 @@ pub(super) fn effect(s: &State, p: &Preview) -> String {
         return "仅此项跳过处理".into();
     }
     if !p.processed() {
-        return "保留原文".into();
+        return format!("保留{}", source_name(s));
     }
     if let Some(data) = s.selected_row().and_then(|row| row.inline()) {
         let before = &data.text;
         if Some(before.as_str()) == s.output_text() {
-            return "与原文相同".into();
+            return format!("与{}相同", source_name(s));
         }
         if let Some(n) = removed(s, p) {
             return format!("将移除 {n} 个跟踪参数");
@@ -213,7 +219,7 @@ fn strip(
     let label = if p.pending {
         "正在核对粘贴规则".to_owned()
     } else if skip {
-        "本次已跳过处理".to_owned()
+        bypass_label(p)
     } else if let Some(name) = p.matched.first() {
         if p.matched.len() > 1 {
             format!("{} 等 {} 条规则", name, p.matched.len())
@@ -230,10 +236,10 @@ fn strip(
     } else if p.pending {
         "处理中".into()
     } else {
-        "原文".into()
+        source_name(s).into()
     };
     let explain = if skip {
-        "本次使用原文。切换卡片后恢复正常处理。".into()
+        format!("本次使用{}。切换卡片后恢复正常处理。", source_name(s))
     } else if p.pending {
         "核对完成后再选择动作".into()
     } else if !p.processed() {

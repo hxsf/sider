@@ -60,6 +60,9 @@ pub struct Preview {
     pub view: ViewKey,
     pub steps: Vec<Action>,
     pub bypass: bool,
+    /// Only a complete result can provide a count. No old text, matched
+    /// definition or form value is copied into a bypass for its label.
+    pub(crate) verified_steps: Option<usize>,
     pub result: Option<Arc<Payload>>,
     pub params: Vec<Param>,
     pub notice: Option<String>,
@@ -78,6 +81,10 @@ pub struct Preview {
     pub transient: bool,
 }
 impl Preview {
+    pub fn bypassed_steps(&self) -> Option<usize> {
+        self.verified_steps
+            .filter(|_| self.bypass && self.ready() && !self.frozen)
+    }
     pub fn empty_cleanup(&self) -> bool {
         self.empty_cleanup
             && !self.pending
@@ -138,6 +145,7 @@ impl Work {
             view: self.view,
             steps: self.plan.iter().map(|s| s.action).collect(),
             bypass: self.bypass,
+            verified_steps: None,
             result: (!pending).then(|| self.input.clone()),
             params: Vec::new(),
             notice: None,
@@ -152,6 +160,7 @@ impl Work {
             return Some(preview);
         }
         let mut last = self.input.clone();
+        let mut completed = 0;
         if let Some(auto) = &self.automatic {
             let evaluated = auto
                 .env
@@ -160,6 +169,7 @@ impl Work {
             preview.matched_pins = evaluated.matched_pins;
             preview.transient = evaluated.transient;
             if let Some(output) = evaluated.output {
+                completed = evaluated.paste_steps;
                 if !self.plan.is_empty() && !preview.matched.is_empty() {
                     preview.automatic_result = Some(output.clone());
                 }
@@ -219,7 +229,10 @@ impl Work {
             // A transform can itself introduce a protected literal. Check
             // each output before it becomes an input to another action.
             match self.policy.protect(Payload::plain(next)) {
-                Ok(data) => last = Arc::new(data),
+                Ok(data) => {
+                    last = Arc::new(data);
+                    completed += 1;
+                }
                 Err(f) => {
                     preview.error = Some(f.message().to_owned());
                     break;
@@ -246,6 +259,9 @@ impl Work {
         }
         preview.pending = false;
         preview.result = Some(last);
+        if preview.ready() {
+            preview.verified_steps = Some(completed);
+        }
         live().then_some(preview)
     }
 }

@@ -19,12 +19,13 @@ pub(super) fn draw(
     let last = p.steps.last().copied();
     let short = ui.window_size().1 < SHORT_DESKTOP;
     let json = matches!(last, Some(Action::PrettyJson | Action::CompactJson));
+    let skipped = p.bypass.then(|| bypass_label(p));
     let title = if p.frozen {
         "仅复制当前结果"
     } else if p.automatic && !p.bypass {
         "将要粘贴的内容"
-    } else if p.bypass {
-        "本次跳过处理"
+    } else if let Some(label) = skipped.as_deref() {
+        label
     } else {
         last.map_or("选择动作", Action::title)
     };
@@ -55,13 +56,17 @@ pub(super) fn draw(
                     "跳过处理"
                 };
                 if ui.key(("bypass", p.request, p.pending), |ui| {
-                    ui.button(action)
-                        .aria_label(action)
-                        .tooltip(format!("{action}  Shift+Enter"))
-                        .small()
-                        .ghost()
-                        .disabled(!editable)
-                        .clicked()
+                    ui.button(if p.bypass {
+                        "恢复处理结果"
+                    } else {
+                        action
+                    })
+                    .aria_label(action)
+                    .tooltip(format!("{action}  Shift+Enter"))
+                    .small()
+                    .ghost()
+                    .disabled(!editable)
+                    .clicked()
                 }) {
                     *edit = Some(Edit::Bypass(!p.bypass));
                 }

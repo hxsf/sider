@@ -54,6 +54,8 @@ pub(crate) struct Outcome {
     pub trace: Vec<String>,
     pub matched: Vec<String>,
     pub matched_pins: Vec<Pin>,
+    /// Successful expanded steps in the paste preview, excluding protection skips.
+    pub paste_steps: usize,
     pub applied: Vec<Pin>,
     pub missing: Option<Missing>,
     pub error: Option<String>,
@@ -73,6 +75,7 @@ impl Outcome {
             trace: vec![],
             matched: vec![],
             matched_pins: vec![],
+            paste_steps: 0,
             applied: vec![],
             missing: None,
             error: None,
@@ -483,6 +486,9 @@ impl Environment {
                                         excerpt.push('…');
                                     }
                                     job.result.first_output = Some(excerpt);
+                                }
+                                if hook == Hook::Paste && !simulation && done {
+                                    job.result.paste_steps += 1;
                                 }
                                 if let Some(t) = &mut trial {
                                     if done {

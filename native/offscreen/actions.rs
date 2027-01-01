@@ -357,6 +357,9 @@ fn signed_link_and_demo_never_trigger_an_implicit_commit() {
     step(&mut f, Step::CleanLink);
     assert!(f.exposed("疑似签名链接"));
     assert_eq!(f.state().output_text(), Some(signed));
+    f.click("跳过处理");
+    assert_eq!(f.state().preview().unwrap().bypassed_steps(), Some(0));
+    assert!(f.exposed("本次未执行转换") && !f.exposed("本次跳过 1 步"));
     assert_eq!(f.state().stats(), (1, 0, 0));
     let mut demo = Fixture::new(768., 324.);
     demo.click("试用示例");

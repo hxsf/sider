@@ -55,7 +55,7 @@ fn t20_empty_editor_is_explicit_and_cancelling_preserves_the_preview_not_its_tar
         f.click(CONFIRM);
         assert!(f.state().editing_copy() && !f.state().target_available());
         f.control(Role::MultilineTextInput, "副本文本");
-        f.ctx.input.text.push_str("　");
+        f.ctx.input.text.push('　');
         f.frame();
         assert!(f.exposed("请输入非空白文字"));
         assert!(
