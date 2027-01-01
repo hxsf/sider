@@ -124,7 +124,7 @@ impl Panel {
                 }
             });
         }
-        if !s.query.is_empty() && !s.searching() && n == 0 && w >= 1190. {
+        if !s.query.is_empty() && s.results_ready() && n == 0 && w >= 1190. {
             hint(ui, format!("匹配 {} 条", s.matching().len()));
         }
         if s.library_blocked() {

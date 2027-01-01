@@ -408,8 +408,9 @@ impl<H: Host> Session<H> {
         } else if self.filter == Some(scan.token) {
             self.filter = None;
             self.matches.clear();
-            if self.visible && scan.lease.valid() {
-                self.message = Some("未能完成检索，请重新搜索");
+            if self.visible && scan.lease.valid() && self.query == scan.query {
+                self.failed_search = Some(scan.token);
+                self.message = Some("在搜索框按回车可重试");
             }
         }
     }

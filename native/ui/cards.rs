@@ -117,6 +117,25 @@ fn digit(slot: usize) -> Shortcut {
     Shortcut::command(char::from(b'1' + slot as u8))
 }
 
+/// Retry the same frozen view. Refresh is a separate, explicit action.
+pub(super) fn retry_search(ui: &mut Ui<'_>, s: &mut State, ime: bool) {
+    let Some(attempt) = s.failed_search else {
+        return;
+    };
+    // A queued click must never reach the next empty state's Clear button.
+    if ui.key(("retry-search", s.scope, attempt), |ui| {
+        ui.button("重试搜索")
+            .small()
+            .primary()
+            .icon(I::Refresh)
+            .disabled(ime || s.busy() || s.library_blocked())
+            .clicked()
+    }) {
+        s.apply_filter();
+        ui.request_repaint();
+    }
+}
+
 /// U01 scrolls in complete card positions, keeping digit labels attached to
 /// visible records. Accumulate precise trackpad motion only within a gesture.
 #[derive(Default)]
@@ -281,7 +300,10 @@ impl Panel {
                         ui.focus(&query);
                         in_search = true;
                     } else if query.submitted() && !ime {
-                        if !s.searching() && !s.matching().is_empty() {
+                        if s.failed_search.is_some() {
+                            s.apply_filter();
+                            ui.focus(&query);
+                        } else if !s.searching() && !s.matching().is_empty() {
                             ui.clear_focus();
                             s.move_selection(0);
                             self.editing = false;
@@ -349,7 +371,7 @@ impl Panel {
                             filtered |= changed;
                             in_search |= focused;
                             self.editing |= focused;
-                            if w >= 1100. && !s.searching() {
+                            if w >= 1100. && s.results_ready() {
                                 let n = s.matching().len();
                                 hint(
                                     ui,
@@ -564,7 +586,7 @@ impl Panel {
         let separate = note.filter(|_| s.target_name().is_some() && s.send_enabled);
         let mut over_cards = false;
         if count == 0 {
-            self.empty(ui, s, n)
+            self.empty(ui, s, n, ime)
         } else {
             let mut picked = None;
             let mut starred = None;
@@ -885,7 +907,7 @@ impl Panel {
         } else if let Some((note, warning)) = s.capture_notice() {
             (note.into(), if warning { WARN } else { MUTED })
         } else if w <= 745.
-            && !s.searching()
+            && s.results_ready()
             && let Some(group) = s.current_group()
         {
             (
@@ -900,7 +922,7 @@ impl Panel {
             (pictures::copy_note(s).into(), MUTED)
         } else if s.recording == Recording::Paused {
             ("记录已暂停".into(), WARN)
-        } else if w <= 745. && s.favorites_only() {
+        } else if w <= 745. && s.results_ready() && s.favorites_only() {
             (format!("收藏 · {count} 条"), TEAL)
         } else if count == 0 && s.primed() && s.query.is_empty() && !s.anchor_ready() {
             ("正在记录 · 等待新复制".into(), MUTED)
@@ -1308,7 +1330,7 @@ impl Panel {
         }
     }
 
-    fn empty(&mut self, ui: &mut Ui<'_>, s: &mut State, n: usize) {
+    fn empty(&mut self, ui: &mut Ui<'_>, s: &mut State, n: usize, ime: bool) {
         let filtered = !s.demo && (s.current_group().is_some() || s.favorites_only());
         let (icon, title, caption) = if !s.demo && s.library_blocked() {
             (
@@ -1318,6 +1340,12 @@ impl Panel {
             )
         } else if s.searching() {
             (I::Search, "正在搜索", "")
+        } else if s.failed_search.is_some() {
+            (
+                I::FileSearch,
+                "搜索未完成",
+                "关键词已保留，可以重试或修改。",
+            )
         } else if n > 0 && s.query.is_empty() {
             (
                 I::Inbox,
@@ -1366,6 +1394,8 @@ impl Panel {
                     if ui.button("试用示例").outline().small().clicked() {
                         s.show_demo()
                     }
+                } else if s.failed_search.is_some() {
+                    retry_search(ui, s, ime);
                 } else if n > 0 && s.query.is_empty() {
                     if ui
                         .button(format!("显示 {n} 条新记录"))

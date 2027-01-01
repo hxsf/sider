@@ -190,6 +190,8 @@ impl Panel {
                 if !s.query.is_empty() {
                     let count = if s.searching() {
                         "搜索中".to_owned()
+                    } else if s.failed_search.is_some() {
+                        "待重试".to_owned()
                     } else {
                         format!("匹配 {} 条", s.matching().len())
                     };
@@ -231,7 +233,10 @@ impl Panel {
                 ui.focus(&query);
                 self.editing = true;
             } else if query.submitted() && !ime {
-                if !s.searching() && !s.matching().is_empty() && s.new_items() == 0 {
+                if s.failed_search.is_some() {
+                    s.apply_filter();
+                    ui.focus(&query);
+                } else if !s.searching() && !s.matching().is_empty() && s.new_items() == 0 {
                     self.enter_results(ui, s);
                 } else {
                     ui.focus(&query);
@@ -440,7 +445,7 @@ impl Panel {
                 return true;
             }
         } else if !s.query.is_empty() {
-            let refreshed = !s.searching()
+            let refreshed = s.results_ready()
                 && self.search_state.refreshed.is_some()
                 && s.selected.entry().is_none();
             ui.text(if refreshed {
@@ -487,6 +492,11 @@ impl Panel {
         }
         if count == 0 {
             ui.column().fill().center().gap(12).children(|ui| {
+                if s.failed_search.is_some() {
+                    ui.text("搜索未完成").text_size(19).font_semibold();
+                    retry_search(ui, s, ime);
+                    return;
+                }
                 let hint = if s.searching() {
                     "正在搜索…"
                 } else if !s.query.is_empty() {

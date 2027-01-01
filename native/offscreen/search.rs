@@ -1,6 +1,8 @@
 //! U12, U25 and U37 in an isolated CPUI window. Only the operating system,
 //! the sources of the event payloads and the forced appearance are fixtures.
 use super::*;
+#[cfg(any(windows, target_os = "macos"))]
+mod retry;
 
 const NOTES: &str = "项目交接要点\n整理工单、材料与交付记录。";
 const COPY: &str = "复制纯文本";

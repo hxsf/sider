@@ -132,6 +132,9 @@ pub struct Session<H: Host> {
     pub sent_count: u64,
     pub send_unknown_count: u64,
     pub query: String,
+    /// A failed history scan is distinct from a completed, empty result.
+    /// This state survives unrelated footer notices until a new search.
+    pub failed_search: Option<u64>,
     pub examples: Vec<Arc<Entry>>,
     history: History,
     local: Local,
@@ -229,6 +232,7 @@ impl<H: Host> Session<H> {
             sent_count: 0,
             send_unknown_count: 0,
             query: String::new(),
+            failed_search: None,
             examples: examples(),
             history: History::default(),
             local: Local::default(),
@@ -495,6 +499,10 @@ impl<H: Host> Session<H> {
     pub fn searching(&self) -> bool {
         self.filter.is_some()
     }
+    /// Counts are meaningful only after the whole query has completed.
+    pub fn results_ready(&self) -> bool {
+        !self.searching() && self.failed_search.is_none()
+    }
     pub fn count(&self) -> usize {
         self.history.len()
     }
@@ -688,6 +696,7 @@ impl<H: Host> Session<H> {
         self.date = crate::template::local_date();
         self.selected.begin();
         self.query = String::new();
+        self.failed_search = None;
         self.cancel_field_paste();
         self.filter = None;
         self.workers.cancel_search();
@@ -853,6 +862,7 @@ impl<H: Host> Session<H> {
         }
     }
     fn invalidate(&mut self) {
+        self.failed_search = None;
         self.end_recording_key();
         self.cancel_once();
         self.prompt = None;
@@ -1344,6 +1354,7 @@ impl<H: Host> Session<H> {
         if self.checking_mask() {
             return;
         }
+        self.failed_search = None;
         self.discard_simulation();
         self.discard_draft();
         self.discard_preview();

@@ -496,7 +496,10 @@ impl Panel {
                 ui.focus(&query);
                 *keyboard = false;
             } else if query.submitted() && !ime && !s.busy() {
-                if !s.searching()
+                if s.failed_search.is_some() {
+                    s.apply_filter();
+                    ui.focus(&query);
+                } else if !s.searching()
                     && let Some(&first) = s.matching().first()
                 {
                     s.select(first);
@@ -671,7 +674,8 @@ impl Panel {
                             .text_size(if l.compact { 17 } else { 23 })
                             .tooltip(&label)
                             .truncate();
-                        if !s.searching() && (s.current_group().is_some() || s.favorites_only()) {
+                        if s.results_ready() && (s.current_group().is_some() || s.favorites_only())
+                        {
                             let total = s
                                 .matching()
                                 .iter()
@@ -725,6 +729,13 @@ impl Panel {
                 let busy = s.busy() || s.searching();
                 ui.column().fill().overflow_hidden().children(|ui| {
                     if count == 0 {
+                        if s.failed_search.is_some() {
+                            ui.column().fill().center().gap(6).children(|ui| {
+                                ui.text("搜索未完成").font_semibold();
+                                cards::retry_search(ui, s, ime);
+                            });
+                            return;
+                        }
                         ui.spacer();
                         let note = if s.searching() {
                             "正在搜索…"
@@ -859,6 +870,8 @@ impl Panel {
                     glyph(ui, I::FileSearch, 28., TEAL);
                     ui.text(if s.searching() {
                         "正在搜索…"
+                    } else if s.failed_search.is_some() {
+                        "重试搜索后可查看匹配项"
                     } else {
                         "选中记录查看详情"
                     })
