@@ -92,6 +92,19 @@ pub(super) struct Database {
     state: State,
 }
 
+/// Only the creator of this freshly keyed database can continue the same
+/// run across the directory rename. Nothing on disk grants this exception.
+pub(super) struct Staged<'a> {
+    key: &'a [u8; 32],
+    id: &'a str,
+}
+
+impl Staged<'_> {
+    pub(super) fn reopen(self, file: &Path) -> Result<(Database, bool), Error> {
+        Database::open(file, self.key, self.id, true)
+    }
+}
+
 fn require_codec(db: &Connection) -> Result<(), Error> {
     let codec: String = db
         .query_row("PRAGMA cipher_version", [], |r| r.get(0))
@@ -165,11 +178,25 @@ impl Database {
         Ok(Self { db, state })
     }
 
+    pub(super) fn stage<'a>(
+        file: &Path,
+        key: &'a [u8; 32],
+        id: &'a str,
+        settings: Settings,
+    ) -> Result<Staged<'a>, Error> {
+        let created = Self::create(Some(file), key, id, settings)?;
+        // Close the handle for the rename without marking this as a clean
+        // application exit. A cold open must see interrupted=1 even if the
+        // creator died immediately after publication or could not reopen.
+        created.db.close().map_err(|_| Error::Io)?;
+        Ok(Staged { key, id })
+    }
+
     pub(super) fn open(
         file: &Path,
         key: &[u8; 32],
         id: &str,
-        resume_after_lock: bool,
+        same_run: bool,
     ) -> Result<(Self, bool), Error> {
         let recovery = recovery::Recovery::inspect(file)?;
         if recovery.interrupted {
@@ -177,7 +204,7 @@ impl Database {
         }
         let db = connect(Some(file), false, key)?;
         let (state, removed, version, interrupted) =
-            Self::read_state(&db, id, resume_after_lock, recovery.interrupted)?;
+            Self::read_state(&db, id, same_run, recovery.interrupted)?;
         let serial = state.history.newest();
         let upgrading = version < 3 || recovery.interrupted;
         if upgrading {
@@ -211,7 +238,7 @@ impl Database {
     fn read_state(
         db: &Connection,
         id: &str,
-        resume_after_lock: bool,
+        same_run: bool,
         recovering: bool,
     ) -> Result<(State, Vec<u64>, i64, bool), Error> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -245,8 +272,9 @@ impl Database {
                 _ => return Err(Error::Invalid),
             }
         }
-        let interrupted =
-            (recovering || dirty && !resume_after_lock) && recording != Recording::Off;
+        // Only a live owner's unlock or immediate post-rename reopen can
+        // continue a dirty run. An interrupted migration always takes priority.
+        let interrupted = (recovering || dirty && !same_run) && recording != Recording::Off;
         if (interrupted || mask) && recording == Recording::On {
             recording = Recording::Paused;
         }

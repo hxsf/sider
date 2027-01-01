@@ -630,7 +630,7 @@ impl Worker {
                 f.try_lock().map_err(|_| Error::InUse)?;
                 self.guard = Some(f);
             }
-            self.database = Some(if live.try_exists()? {
+            let (db, dirty) = if live.try_exists()? {
                 let idfile = live.join("key.id");
                 let file = live.join("history.db");
                 if !fs::symlink_metadata(&live)?.is_dir() {
@@ -663,13 +663,13 @@ impl Worker {
                 } else {
                     keys::load(&live, &id)
                 }?;
-                let (db, dirty) = Database::open(&file, &key, &id, unlock)?;
-                interrupted = dirty;
-                db
+                Database::open(&file, &key, &id, unlock)?
             } else {
                 let settings = enable.clone().ok_or(Error::Missing)?;
                 provision(&dir, &live, settings)?
-            });
+            };
+            interrupted = dirty;
+            self.database = Some(db);
         }
         self.last_error = None;
         self.suspended = false;
@@ -738,7 +738,7 @@ fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, Error> {
     getrandom::fill(data.as_mut()).map_err(|_| Error::Unavailable)?;
     Ok(data)
 }
-fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<Database, Error> {
+fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<(Database, bool), Error> {
     use std::fmt::Write as _;
     db::preflight()?;
     let mut id = String::with_capacity(32);
@@ -757,8 +757,7 @@ fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<Database, Er
     create.create(&stage)?;
     let result = (|| {
         let key = random()?;
-        let db = Database::create(Some(&stage.join("history.db")), &key, &id, settings)?;
-        db.finish()?;
+        let staged = Database::stage(&stage.join("history.db"), &key, &id, settings)?;
         let mut file = File::create_new(stage.join("key.id"))?;
         file.write_all(id.as_bytes())?;
         file.sync_all()?;
@@ -768,7 +767,7 @@ fn provision(dir: &Path, live: &Path, settings: Settings) -> Result<Database, Er
             return Err(Error::InUse);
         }
         fs::rename(&stage, live)?;
-        Ok(Database::open(&live.join("history.db"), &key, &id, false)?.0)
+        staged.reopen(&live.join("history.db"))
     })();
     if result.is_err() && !live.exists() {
         // Only our unique, never-published staging directory.
