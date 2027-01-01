@@ -25,6 +25,26 @@ fn panel(w: f32, h: f32) -> Fixture {
 }
 
 #[test]
+fn short_question_keeps_the_destination_visible_when_it_fits() {
+    let mut f = panel(630., 300.);
+    f.toggle();
+    let generation = f.board.0.lock().unwrap().generation;
+    (f.signal)(NativeEvent::Panel(Invocation {
+        generation: Some(generation),
+        target: Some(Target {
+            token: 2,
+            app: "Cliploom Test Receiver".into(),
+        }),
+    }));
+    f.frame();
+    f.click("直接增强一次");
+    assert!(f.exposed("粘贴到 Cliploom Test Receiver"));
+    f.button("仅读取并粘贴这一次");
+    f.key(InputKey::Escape);
+    assert_eq!(f.state().stats(), (1, 0, 0));
+}
+
+#[test]
 fn t14_t26_separate_question_has_no_read_or_auto_confirmation_and_escape_drops_approval() {
     for (w, h) in [(360., 360.), (640., 324.), (768., 324.), (1244., 324.)] {
         let mut f = panel(w, h);

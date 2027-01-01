@@ -1529,7 +1529,20 @@ impl Panel {
                             target_caption(app, if w >= 950. { 8 } else { 5 })
                         )
                     } else if document {
-                        format!("粘贴至 {}", display_name(&application_label(app), 10))
+                        // The full destination is in the preview header and
+                        // accessible label. Don't turn a partial name into
+                        // an ambiguous destination on the button.
+                        let destination = target_caption(app, 10);
+                        if destination.ends_with('…') {
+                            if processed {
+                                "粘贴处理结果"
+                            } else {
+                                "粘贴到原窗口"
+                            }
+                            .into()
+                        } else {
+                            format!("粘贴至 {destination}")
+                        }
                     } else if desktop {
                         if processed {
                             "粘贴处理结果   Enter".to_owned()
@@ -1807,9 +1820,9 @@ impl Panel {
     pub(super) fn ask_once_page(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         let id = s.direct_once_prompt();
         let narrow = w < 540. || ui.window_size().1 < 340.;
-        let name = s
-            .target_name()
-            .map(|t| app_caption(t, if narrow { 14 } else { 32 }));
+        // A short prompt can still be wide. Let the text control truncate
+        // only when the rendered name really reaches the right edge.
+        let name = s.target_name().map(|t| app_caption(t, 80));
         let panel = if narrow { 12 } else { 19 };
         ui.row()
             .w_fill()
