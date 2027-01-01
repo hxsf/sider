@@ -147,10 +147,12 @@ fn t35_unbroken_code_never_moves_the_favorite_button_out_of_its_column() {
         let mut f = started(w, h, true);
         offer(
             &mut f,
-            Payload::plain(format!(r#"{{"id":"{}"}}"#, "x".repeat(180))),
+            Payload::plain(format!(r#"{{"id":"{}","active":true}}"#, "x".repeat(180))),
         );
         offer(&mut f, Payload::plain("对照"));
         enter(&mut f);
+        let selected = f.state().selected.entry();
+        assert!(f.exposed(r#""active":true}"#));
         let buttons = f.ctx.accessibility();
         let right = |i| {
             let id = f.button(&format!("收藏第 {i} 条"));
@@ -161,6 +163,7 @@ fn t35_unbroken_code_never_moves_the_favorite_button_out_of_its_column() {
         f.click("收藏第 2 条");
         f.wait(|s| !s.is_saving() && s.saved_count() == 1);
         f.button("取消收藏第 2 条");
+        assert_eq!(f.state().selected.entry(), selected);
         assert_eq!(f.state().stats(), (2, 0, 0));
     }
 }
@@ -169,11 +172,27 @@ fn t35_unbroken_code_never_moves_the_favorite_button_out_of_its_column() {
 #[cfg(any(windows, target_os = "macos"))]
 fn t35_two_line_title_does_not_split_a_comma_inside_an_escaped_string() {
     let mut f = started(360., 425., true);
-    offer(&mut f, Payload::plain(r#"{"v":"a,\"b,c\"","padding":16}"#));
+    let snippet = r#"{"v":"a,\"b,c\"","padding":16}"#;
+    offer(&mut f, Payload::plain(snippet));
+    offer(&mut f, Payload::plain("对照"));
     enter(&mut f);
     assert!(f.exposed(r#"{"v":"a,\"b,c\"","#));
-    assert!(f.exposed(r#""padding":16}"#));
-    f.button("收藏第 1 条");
+    let second = f
+        .ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| [n.label(), n.value()].contains(&Some(r#""padding":16}"#)))
+        .expect("missing line after the field delimiter")
+        .0;
+    f.press(second);
+    f.release();
+    f.wait(|s| s.selected_row().is_some());
+    assert_eq!(
+        f.state().selected_row().unwrap().inline().unwrap().text,
+        snippet
+    );
+    assert_eq!(f.state().stats(), (2, 0, 0));
 }
 
 #[test]

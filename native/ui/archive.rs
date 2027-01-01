@@ -1368,6 +1368,8 @@ fn entry(
                 let size = row.size();
                 let mut description = if row.has_html() {
                     format!("{label} · HTML{repeated}  {source}  {age}  {size} 字节")
+                } else if l.list_width() < 360. {
+                    format!("{label}{repeated} {source} {age} {size} 字节")
                 } else {
                     format!("{label}{repeated}   {source}   {age}   {size} 字节")
                 };
