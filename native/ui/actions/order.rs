@@ -77,13 +77,14 @@ enum Change {
 }
 
 fn control(ui: &mut Ui<'_>, icon: I, label: &str, description: &str, disabled: bool) -> bool {
+    let action = format!("{description} · {label}");
     ui.button(label)
         .icon(icon)
         .small()
         .icon_only()
         .ghost()
-        .tooltip(label)
-        .aria_label(format!("{description} · {label}"))
+        .tooltip(&action)
+        .aria_label(&action)
         .disabled(disabled)
         .clicked()
 }
@@ -136,7 +137,14 @@ impl Panel {
                     for (index, &source) in order.sequence.iter().enumerate() {
                         let op = p.steps[source];
                         let label = op.title();
-                        let desc = format!("第 {} 步 · {label}", index + 1);
+                        // A repeated template can carry a different answer at
+                        // each position. Identify it without displaying a value.
+                        let moved = (source != index).then(|| format!("原第 {} 步", source + 1));
+                        let mut desc = format!("第 {} 步 · {label}", index + 1);
+                        if let Some(from) = &moved {
+                            desc.push_str(" · ");
+                            desc.push_str(from);
+                        }
                         ui.key((order.revision, index, source), |ui| {
                             ui.row()
                                 .w_fill()
@@ -159,10 +167,8 @@ impl Panel {
                                         .truncate()
                                         .w_fill()
                                         .tooltip(&desc);
-                                    if w >= 480. && source != index {
-                                        ui.text(format!("原第 {} 步", source + 1))
-                                            .text_color(MUTED)
-                                            .text_size(13);
+                                    if let Some(from) = &moved {
+                                        ui.text(from).text_color(MUTED).text_size(13);
                                     }
                                     if control(ui, I::ArrowUp, "上移", &desc, locked || index == 0)
                                     {

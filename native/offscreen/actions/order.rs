@@ -54,6 +54,57 @@ fn list_adjustment_is_explicit_cancellable_and_recomputes_from_the_stored_input(
 }
 
 #[test]
+fn moved_templates_identify_the_original_step_without_showing_answers() {
+    for (w, h) in [(690., 314.), (360., 300.)] {
+        let mut f = Fixture::new(w, h);
+        f.click("开启本次记录");
+        f.wait(Session::primed);
+        let s = f.shell.session.as_mut().unwrap();
+        s.show_settings();
+        s.change_template(cliploom::template::catalog::Change::Create {
+            name: "引用".into(),
+            body: "{{标题}} / {{内容}}".into(),
+        })
+        .unwrap();
+        f.wait(|s| !s.updating_templates() && s.primed());
+        let d = f.state().templates().current()[0].clone();
+        f.toggle();
+        f.publish("正文");
+        f.toggle();
+        f.click("动作");
+        wait_preview(&mut f);
+        for note in ["说明甲", "说明乙"] {
+            f.shell
+                .session
+                .as_mut()
+                .unwrap()
+                .try_template(d.id, d.revision, &[Some(note.into())])
+                .unwrap();
+            wait_preview(&mut f);
+            f.shell
+                .session
+                .as_mut()
+                .unwrap()
+                .confirm_template()
+                .unwrap();
+            f.frame();
+        }
+        assert_eq!(f.state().output_text(), Some("说明乙 / 说明甲 / 正文"));
+        f.click("调整手动步骤");
+        let stale = f.button("第 2 步 · 套用模板 · 移除");
+        f.click("第 2 步 · 套用模板 · 上移");
+        assert!(!f.action(stale, Action::Click));
+        assert!(!f.exposed("说明甲") && !f.exposed("说明乙"));
+        visible(&f, "第 1 步 · 套用模板 · 原第 2 步 · 移除");
+        visible(&f, "第 2 步 · 套用模板 · 原第 1 步 · 上移");
+        f.click("应用并重算");
+        wait_preview(&mut f);
+        assert_eq!(f.state().output_text(), Some("说明甲 / 说明乙 / 正文"));
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
 fn queued_apply_cannot_replace_a_confirmation_after_the_preview_changes() {
     let mut f = entered(1146., 586.);
     f.click("调整手动步骤");
