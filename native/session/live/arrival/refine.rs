@@ -107,8 +107,16 @@ fn t10_match_hints_belong_to_the_current_result_and_event_on_both_search_paths()
         assert_eq!(s.match_hint(41), Some("来源匹配"));
         assert_eq!(s.match_hint(43), Some("全文匹配"));
         assert_eq!(s.match_hint(42), (!persistent).then_some("全文匹配"));
+        // A field can have been edited before the UI submits the next query.
+        // Never explain the stale match using the new text.
+        s.query = "正文中不存在".into();
+        assert_eq!(s.match_hint(43), None);
+        s.query = "终端".into();
         s.open_archive();
         assert!(s.in_archive() && s.match_hint(41) == Some("来源匹配"));
+        s.query = "Mail".into();
+        assert_eq!(s.match_hint(43), None);
+        s.query = "终端".into();
         s.close_archive();
         assert_eq!(s.match_hint(43), Some("全文匹配"));
         change(&mut s, "Ｍａｉｌ");

@@ -54,9 +54,9 @@ struct Miniature {
     job: Pending,
 }
 
-// Evidence from successful SQL slices only. A folded substring that did
-// not occur in either searchable field cannot occur inside a longer match.
-// Use exact event identity: two events sharing text can have different apps.
+// Bind match labels to the current folded query on either search path.
+// Only completed SQL slices can add a miss. A folded substring absent
+// from both searchable fields cannot occur inside a longer match.
 struct Refinement {
     scope: u64,
     lease: Lease,
@@ -82,9 +82,6 @@ pub(super) struct Reads {
     thumbs: HashMap<u64, Miniature>,
     scan: Option<Scan>,
     refinement: Option<Refinement>,
-    // The search can finish before a queued permission change reaches the
-    // coordinator. Keep its lease, never a copy of a result or search text.
-    match_lease: Option<Lease>,
 }
 impl Reads {
     pub(super) fn clear(&mut self) {
@@ -96,7 +93,6 @@ impl Reads {
     pub(super) fn supersede_query(&mut self) {
         // Revoke a queued slice before gathering rows for the new input.
         self.scan = None;
-        self.match_lease = None;
     }
     pub(super) fn cancel_scan(&mut self) {
         self.supersede_query();
@@ -386,6 +382,7 @@ impl<H: Host> Session<H> {
     /// Explain a confirmed match without asking for the full record. Only
     /// the representative of a visible run is in the descending result set.
     pub fn match_hint(&self, id: u64) -> Option<&'static str> {
+        let active = self.reads.refinement.as_ref()?;
         if !self.visible
             || self.locked
             || self.quit
@@ -395,7 +392,8 @@ impl<H: Host> Session<H> {
             || self.storage_busy()
             || !self.results_ready()
             || self.query.is_empty()
-            || !self.reads.match_lease.as_ref()?.valid()
+            || active.scope != self.scope
+            || !active.lease.valid()
             || self.workers.events.pending_panel_close()
             || self.matches.binary_search_by(|n| id.cmp(n)).is_err()
         {
@@ -409,31 +407,33 @@ impl<H: Host> Session<H> {
         {
             return None;
         }
-        let needle = fold_search(&self.query);
-        if needle.is_empty()
-            || self
-                .reads
-                .refinement
-                .as_ref()
-                .is_some_and(|r| r.needle != needle)
-        {
+        let needle = &active.needle;
+        if needle.is_empty() || fold_search(&self.query) != *needle {
             return None;
         }
-        if source_matches(&row.origin, &needle) {
+        if source_matches(&row.origin, needle) {
             return Some("来源匹配");
         }
         let excerpt = row.excerpt();
         (row.picture_meta().is_none()
             && row.text_bytes() > excerpt.len()
-            && !fold_search(excerpt).contains(&needle))
+            && !fold_search(excerpt).contains(needle))
         .then_some("全文匹配")
     }
 
     pub(super) fn change_search_scope(&mut self) {
         // Switching between cards and archive preserves visible results, but
         // a pending narrowed scan must be reissued in the new scope.
-        if self.reads.refinement.take().is_some() && self.searching() {
+        let Some(mut current) = self.reads.refinement.take() else {
+            return;
+        };
+        if self.searching() && self.reads.scan.is_some() {
             self.apply_filter();
+        } else {
+            // Keep the current explanation, but not exclusions from another view.
+            current.scope = self.scope;
+            current.misses.clear();
+            self.reads.refinement = Some(current);
         }
     }
 
@@ -446,36 +446,30 @@ impl<H: Host> Session<H> {
         let previous = self.reads.refinement.take();
         self.reads.cancel_scan();
         let lease = self.epoch().lease();
-        if !mask {
-            self.reads.match_lease = Some(lease.clone());
-        }
         // Small plain entries and image-only source hits require no SQL.
         // Resident jobs retain the fast shared worker path.
-        if !self.is_saved()
+        let resident = !self.is_saved()
             || self.demo
             || rows
                 .iter()
-                .all(|r| r.inline().is_some() || r.picture_meta().is_some())
-        {
-            return if mask {
-                self.workers.check_mask(query, rows)
-            } else {
-                self.workers.search(query, rows)
-            };
-        }
-        let token = self.workers.reserve_scan();
+                .all(|r| r.inline().is_some() || r.picture_meta().is_some());
         // Fold at most the editor's 256 characters on the UI thread.
         // Oversized requests still go through the SQL owner's normal limits.
         if !mask
+            && !self.demo
+            && self.visible
+            && !self.locked
+            && !self.quit
             && self.screen == Screen::Cards
-            && self.reading_allowed()
+            && (resident || self.reading_allowed())
             && query.chars().nth(256).is_none()
         {
             // Compare after normalization: appending a combining mark can
             // replace the previous final letter (e + acute becomes é).
             let needle = fold_search(&query);
             let mut misses = HashMap::new();
-            if let Some(mut old) = previous
+            if !resident
+                && let Some(mut old) = previous
                 && old.scope == self.scope
                 && old.lease.valid()
                 && needle.contains(&old.needle)
@@ -498,6 +492,14 @@ impl<H: Host> Session<H> {
                 misses,
             });
         }
+        if resident {
+            return if mask {
+                self.workers.check_mask(query, rows)
+            } else {
+                self.workers.search(query, rows)
+            };
+        }
+        let token = self.workers.reserve_scan();
         self.reads.scan = Some(Scan {
             token,
             lease,
