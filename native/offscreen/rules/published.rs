@@ -238,7 +238,8 @@ fn keyboard_review_cannot_change_a_stale_or_disabled_version() {
     f.click(&format!("查看详情 · {FIRST}"));
     assert!(f.exposed("已停用 v1") && !f.exposed("停用规则"));
     f.click("联测启用");
-    assert!(disabled(&f, "确认启用"));
+    assert!(f.state().rules().paused && disabled(&f, "启用并保持暂停"));
+    assert!(!f.exposed("确认启用"));
     assert!(!f.state().rules().record(id).unwrap().enabled);
     untouched(&f);
 }
