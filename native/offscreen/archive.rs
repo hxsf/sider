@@ -101,6 +101,81 @@ fn visible_rows(f: &Fixture) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn code_rows(w: f32, h: f32) -> Fixture {
+    let mut f = started(w, h, true);
+    for text in [
+        r#"{"theme":"forest","padding":16}"#,
+        "{\n  \"主题\": \"雪松\",\n  \"间距\": 12\n}",
+        "[\r\n  {\r\n    \"主题\": \"海盐\",\r\n    \"间距\": 18\r\n  }\r\n]",
+    ] {
+        offer_from(
+            &mut f,
+            Payload::plain(text),
+            Origin::Verified("VS Code".into()),
+        );
+    }
+    enter(&mut f);
+    f
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn t35_code_titles_distinguish_multiline_rows_before_opening_the_right_original() {
+    for (w, h) in [(360., 360.), (768., 525.), (1244., 627.)] {
+        let mut f = code_rows(w, h);
+        for text in ["雪松", "海盐"] {
+            assert!(f.exposed(text), "{w}x{h}: missing title for {text}");
+        }
+        f.click("查看第 2 条");
+        f.wait(|s| s.selected_row().is_some());
+        f.click("复制纯文本");
+        f.wait(|s| !s.busy() && s.verified_writes() == 1);
+        assert_eq!(
+            f.board.0.lock().unwrap().data.text,
+            "{\n  \"主题\": \"雪松\",\n  \"间距\": 12\n}"
+        );
+        assert!(f.state().in_archive());
+        assert_eq!(f.state().stats(), (3, 1, 0));
+    }
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn t35_unbroken_code_never_moves_the_favorite_button_out_of_its_column() {
+    for (w, h) in [(360., 425.), (860., 360.), (860., 525.), (1244., 627.)] {
+        let mut f = started(w, h, true);
+        offer(
+            &mut f,
+            Payload::plain(format!(r#"{{"id":"{}"}}"#, "x".repeat(180))),
+        );
+        offer(&mut f, Payload::plain("对照"));
+        enter(&mut f);
+        let buttons = f.ctx.accessibility();
+        let right = |i| {
+            let id = f.button(&format!("收藏第 {i} 条"));
+            let node = buttons.nodes.iter().find(|n| n.0 == id).unwrap();
+            node.1.bounds().unwrap().x1
+        };
+        assert_eq!(right(1), right(2), "{w}x{h}");
+        f.click("收藏第 2 条");
+        f.wait(|s| !s.is_saving() && s.saved_count() == 1);
+        f.button("取消收藏第 2 条");
+        assert_eq!(f.state().stats(), (2, 0, 0));
+    }
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn t35_two_line_title_does_not_split_a_comma_inside_an_escaped_string() {
+    let mut f = started(360., 425., true);
+    offer(&mut f, Payload::plain(r#"{"v":"a,\"b,c\"","padding":16}"#));
+    enter(&mut f);
+    assert!(f.exposed(r#"{"v":"a,\"b,c\"","#));
+    assert!(f.exposed(r#""padding":16}"#));
+    f.button("收藏第 1 条");
+}
+
 #[test]
 fn only_one_page_is_drawn_at_the_full_history_limit() {
     use cliploom::model::PERSISTENT_LIMIT;
@@ -800,6 +875,13 @@ fn export_archive_ui() {
     let mut f = last_action(1244., 627.);
     wait_image(&mut f, false);
     save(&mut f, &dir, "u05");
+    for (name, w, h) in [
+        ("wide", 1244., 627.),
+        ("compact", 860., 360.),
+        ("narrow", 360., 425.),
+    ] {
+        save(&mut code_rows(w, h), &dir, &format!("{name}-code"));
+    }
     for (name, w, h) in [
         ("reference", 1244., 627.),
         ("compact", 768., 525.),
