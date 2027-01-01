@@ -7,6 +7,7 @@ mod clock;
 mod compose;
 mod details;
 mod digits;
+mod exit;
 pub use compose::EDIT_LIMIT;
 pub use digits::CardPaste;
 mod library;
@@ -133,6 +134,7 @@ pub struct Session<H: Host> {
     pub examples: Vec<Arc<Entry>>,
     history: History,
     local: Local,
+    closing: exit::Closing,
     reads: details::Reads,
     actions: actions::Actions,
     draft: compose::Draft,
@@ -229,6 +231,7 @@ impl<H: Host> Session<H> {
             examples: examples(),
             history: History::default(),
             local: Local::default(),
+            closing: Default::default(),
             reads: details::Reads::default(),
             actions: actions::Actions::default(),
             draft: compose::Draft::default(),
@@ -794,7 +797,11 @@ impl<H: Host> Session<H> {
         if let Some(h) = self.host.as_mut() {
             h.set_send_enabled(false);
             h.set_capture(None);
+            let _ = h.bind(Binding::Direct, None);
+            let _ = h.bind(Binding::Panel, None);
         }
+        self.panel_key = None;
+        self.workers.pace(false);
         self.workers.configure(None);
         self.templates = Default::default();
         self.automation = Default::default();

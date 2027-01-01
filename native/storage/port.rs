@@ -8,7 +8,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     },
-    thread::{self, JoinHandle},
+    thread,
+    time::Duration,
 };
 
 pub(super) struct Job {
@@ -17,11 +18,15 @@ pub(super) struct Job {
 }
 const MAX_PENDING: usize = 16;
 const IN_FLIGHT: usize = 24 * 1024 * 1024;
+// The OS may shut the event loop down without another update. A blocked
+// provider must not leave Drop waiting forever. A timeout is never a receipt.
+pub(crate) const EXIT_GRACE: Duration = Duration::from_secs(10);
 pub(crate) struct Port {
     sender: Option<SyncSender<Job>>,
     replies: Receiver<Reply>,
     committed_inserts: Arc<AtomicU64>,
-    join: Option<JoinHandle<Result<(), Error>>>,
+    finished: Option<Receiver<Result<(), Error>>>,
+    closing: bool,
     count: usize,
     bytes: usize,
     number: u64,
@@ -40,14 +45,21 @@ impl Port {
         let (done, replies) = mpsc::channel();
         let committed_inserts = Arc::new(AtomicU64::new(0));
         let commits = committed_inserts.clone();
-        let join = thread::Builder::new()
+        let (exit, finished) = mpsc::channel();
+        thread::Builder::new()
             .name("clip-library".into())
-            .spawn(move || run(rx, done, commits))?;
+            .spawn(move || {
+                // run owns the database, advisory lock and job receiver.
+                // Publish only after all three have been released.
+                let result = run(rx, done, commits);
+                let _ = exit.send(result);
+            })?;
         Ok(Self {
             sender: Some(tx),
             replies,
             committed_inserts,
-            join: Some(join),
+            finished: Some(finished),
+            closing: false,
             count: 0,
             bytes: 0,
             number: 0,
@@ -149,27 +161,41 @@ impl Port {
     }
 
     pub fn close(&mut self) {
-        // Explicit exit is distinct from a dropped or interrupted owner.
-        // Drop joins only after the active application loop has exited.
-        if let Some(tx) = self.sender.take()
-            && tx
-                .try_send(Job {
-                    number: 0,
-                    command: Command::Finish,
-                })
-                .is_err()
+        let Some(tx) = self.sender.take() else { return };
+        self.closing = true;
+        if tx
+            .try_send(Job {
+                number: 0,
+                command: Command::Finish,
+            })
+            .is_err()
         {
+            // The owner reports Cancelled on sender loss, never success.
             eprintln!("Cliploom: history shutdown request unavailable");
+        }
+    }
+
+    /// Only an explicit Finish has a terminal receipt. An unsettled write
+    /// deliberately disconnects without claiming it left a clean profile.
+    pub(crate) fn take_close(&mut self) -> Option<Receiver<Result<(), Error>>> {
+        if self.closing {
+            self.finished.take()
+        } else {
+            None
         }
     }
 }
 impl Drop for Port {
     fn drop(&mut self) {
         self.sender.take();
-        if let Some(j) = self.join.take()
-            && !matches!(j.join(), Ok(Ok(())))
-        {
-            eprintln!("Cliploom: history shutdown not confirmed");
+        // In an ordinary explicit quit the shell consumes this receiver.
+        // Also bound the fallback for an OS exit or an interrupted session.
+        if let Some(finished) = self.finished.take() {
+            match finished.recv_timeout(Duration::from_millis(500)) {
+                Ok(Ok(())) => (),
+                Ok(Err(Error::Cancelled)) if !self.closing => (),
+                _ => eprintln!("Cliploom: history shutdown not confirmed"),
+            }
         }
     }
 }

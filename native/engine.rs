@@ -457,6 +457,8 @@ pub enum Receipt {
     Unknown,
     Replaced,
     Rejected(Fault),
+    /// Terminal storage status. Never a clipboard submission or a retry.
+    HistoryUnconfirmed,
 }
 impl Receipt {
     pub fn after_paste(&self) -> bool {
@@ -472,6 +474,7 @@ impl Receipt {
             Self::Unknown => "无法确认剪贴板内容，未发送",
             Self::Replaced => "剪贴板已更新，未发送",
             Self::Rejected(e) => e.message(),
+            Self::HistoryUnconfirmed => "未能确认本机历史已保存",
         }
     }
 }

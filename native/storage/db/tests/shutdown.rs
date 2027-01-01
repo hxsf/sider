@@ -30,6 +30,48 @@ fn owner(db: Database) -> (Port, mpsc::Receiver<()>) {
 }
 
 #[test]
+fn terminal_receipt_tracks_the_actual_clean_marker_and_releases_the_file() {
+    for readonly in [true, false] {
+        let tmp = Fixture::new();
+        let key = random().unwrap();
+        let db = Database::create(Some(&tmp.file()), &key, ID, settings()).unwrap();
+        if readonly {
+            db.db.execute_batch("PRAGMA query_only=ON").unwrap();
+        }
+        let (mut lib, _notice) = owner(db);
+        assert!(lib.take_close().is_none());
+        lib.close();
+        lib.close();
+        let finished = lib.take_close().expect("one terminal receiver");
+        assert!(lib.take_close().is_none());
+        let outcome = finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            outcome,
+            if readonly {
+                Err(crate::storage::Error::Io)
+            } else {
+                Ok(())
+            }
+        );
+        // Reopen before dropping the port. A warning never clears the
+        // interruption flag or tells the next owner to resume automatically.
+        let (db, interrupted) = Database::open(&tmp.file(), &key, ID, false).unwrap();
+        assert_eq!(interrupted, readonly);
+        assert_eq!(
+            db.state.settings.recording,
+            if readonly {
+                Recording::Paused
+            } else {
+                Recording::On
+            }
+        );
+        db.finish().unwrap();
+    }
+}
+
+#[test]
 fn a_pause_before_shutdown_applies_to_the_committed_unread_profile() {
     for (before, stop, lock, expected) in [
         (Recording::On, false, false, Recording::Paused),

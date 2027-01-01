@@ -18,7 +18,7 @@ use db::Database;
 #[cfg(test)]
 pub(crate) use db::tests::reopen_after;
 use port::Job;
-pub(crate) use port::Port;
+pub(crate) use port::{EXIT_GRACE, Port};
 pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
 use std::sync::{Arc, OnceLock, atomic::Ordering};
 use std::{
@@ -415,7 +415,7 @@ impl Worker {
             }
             // Sender loss, including a shutdown with unsettled IO, must
             // leave the last transaction marked as interrupted.
-            Ok(())
+            Err(Error::Cancelled)
         })
     }
 

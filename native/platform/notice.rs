@@ -35,6 +35,7 @@ impl Notice {
             Self::Rejected(Fault::MissingRequired) => "缺少必填项，未粘贴",
             Self::Rejected(Fault::RuleStopped) => "增强未完成，未粘贴",
             Self::Rejected(_) => "未发送粘贴请求",
+            Self::HistoryUnconfirmed => self.summary(),
         }
     }
 
@@ -55,6 +56,7 @@ impl Notice {
             }
             Self::Rejected(Fault::RuleStopped) => "请重新打开面板，核对处理步骤。",
             Self::Rejected(e) => e.message(),
+            Self::HistoryUnconfirmed => "下次启动时，请先核对历史和记录状态。",
         }
     }
 }

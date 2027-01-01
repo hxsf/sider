@@ -151,6 +151,17 @@ impl App for Shell {
             m.visibility(s.visible);
         }
         if s.quit {
+            // Never keep the old page exposed while waiting for the single
+            // storage owner. The OS quit path below is not vetoed.
+            if s.take_reset() {
+                self.panel.clear();
+            }
+            if app.is_window_visible(Window::MAIN) {
+                app.hide_window(Window::MAIN);
+            }
+            if !s.settle_exit() {
+                return;
+            }
             if let Some(m) = self.metrics.take() {
                 m.report(s)
             }
