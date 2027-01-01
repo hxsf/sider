@@ -349,6 +349,10 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
             .fill()
             .gap(if tall && p.automatic && p.steps.is_empty() {
                 11
+            } else if tall && !p.automatic && kind.is_none() && !p.steps.is_empty() {
+                // The ungrouped text menu scrolls above the fixed step
+                // controls. Give the last visible row breathing room too.
+                9
             } else if tall {
                 5
             } else {

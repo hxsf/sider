@@ -849,3 +849,5 @@ fn export_action_artbook() {
 mod empty;
 mod facts;
 mod order;
+#[cfg(any(target_os = "macos", windows))]
+mod outputs;

@@ -1,12 +1,14 @@
 //! Only an explicit action changes the plan. Rendering the source, including
 //! a link, never parses a document or makes a request to its owner.
 use super::{cards::prefix, *};
+use cliploom::session::ManualOutput;
 use cliploom::transform::{Action, MAX_STEPS, Preview};
 
 mod desktop;
 mod document;
 mod menu;
 mod order;
+mod output;
 pub(super) use order::Order;
 
 const MARKDOWN_NOTE: &str = "转换会忽略样式及链接地址";
@@ -133,6 +135,7 @@ pub(super) fn bypass_label(p: &Preview) -> String {
 }
 
 enum Edit {
+    Output(cliploom::model::ViewKey, ManualOutput),
     Order(cliploom::model::ViewKey),
     Inspect(cliploom::model::ViewKey, u64),
     Add(Action),
@@ -150,10 +153,11 @@ enum Edit {
 impl Panel {
     pub(super) fn in_actions(&self, s: &State) -> bool {
         s.screen == Screen::Preview
-            && !s.rich_output()
             && !s.picture_selected()
-            && s.preview()
-                .is_some_and(|p| p.automatic || self.actions_scope == Some(s.scope))
+            && s.preview().is_some_and(|p| {
+                (p.automatic || self.actions_scope == Some(s.scope))
+                    && (!s.rich_output() || p.bypass && !p.steps.is_empty())
+            })
     }
 
     pub(super) fn actions_shortcut(ui: &Ui<'_>) -> bool {
@@ -274,7 +278,21 @@ impl Panel {
 
     fn apply_edit(&mut self, ui: &mut Ui<'_>, s: &mut State, change: Edit) {
         self.presented_action = None;
+        let change = match change {
+            Edit::Bypass(false) if s.rich_output() => {
+                let Some(p) = s.preview() else { return };
+                Edit::Output(p.view, ManualOutput::Processed)
+            }
+            other => other,
+        };
         match change {
+            Edit::Output(view, output) => {
+                ui.take_key(Key::Enter);
+                ui.take_key(Key::Space);
+                if let Err(fault) = s.choose_manual_output(view, output) {
+                    s.message = Some(fault.message());
+                }
+            }
             Edit::Order(key) => self.order = Order::new(s, key),
             Edit::Inspect(key, request) => self.open_matched_rules(ui, s, key, request),
             Edit::Add(step) => s.apply_step(step),
@@ -369,7 +387,9 @@ impl Panel {
         // changes. Each control still belongs to exactly one displayed reply.
         let controls = |ui: &mut Ui<'_>, query: &str, edit: &mut Option<Edit>| {
             ui.key((p.request, p.pending), |ui| {
-                if let Some(reason) = append {
+                if let Some(reason) = append
+                    && !(narrow && p.bypass && s.manual_output().is_some())
+                {
                     action_hint(ui, reason);
                 }
                 if shortcut && query.trim().is_empty() && link_template_button(ui, p, append, false)
@@ -381,6 +401,9 @@ impl Panel {
                 }
                 if narrow && p.has_steps() {
                     body(ui, label, result, true);
+                    if p.bypass && s.manual_output().is_some() {
+                        return;
+                    }
                     line(ui);
                 }
                 if query.trim().is_empty() {
@@ -392,8 +415,11 @@ impl Panel {
         };
         if narrow {
             toolbar(ui, s, p, row, editable, true, &mut edit);
-            compact_status(ui, p);
-            ui.key(("stack", p.steps.len()), |ui| {
+            output::choices(ui, s, p, w, ime, &mut edit);
+            if !s.rich_output() {
+                compact_status(ui, p);
+            }
+            ui.key(("stack", p.steps.len(), s.rich_output(), p.bypass), |ui| {
                 ui.scroll()
                     .fill()
                     .bg(WHITE)
@@ -403,6 +429,12 @@ impl Panel {
                     .py(5)
                     .gap(3)
                     .children(|ui| {
+                        if s.rich_output() {
+                            if let Some(html) = data.html.as_deref() {
+                                output::stacked_html(ui, input, html);
+                            }
+                            return;
+                        }
                         controls(ui, "", &mut edit);
                         if !p.has_steps() {
                             line(ui);
@@ -422,6 +454,10 @@ impl Panel {
             let content = w - outer - tools_width - 12.;
             ui.row().fill().gap(12).children(|ui| {
                 ui.column().w(tools_width).h_fill().gap(5).children(|ui| {
+                    if s.rich_output() {
+                        output::saved_steps(ui, p);
+                        return;
+                    }
                     let q = ui
                         .text_input(&mut self.action_query)
                         .icon(I::Search)
@@ -456,8 +492,16 @@ impl Panel {
                 });
                 ui.column().w(content).h_fill().gap(8).children(|ui| {
                     toolbar(ui, s, p, row, editable, false, &mut edit);
+                    output::choices(ui, s, p, content, ime, &mut edit);
                     compact_status(ui, p);
                     ui.column().fill().gap(6).children(|ui| {
+                        if s.rich_output() {
+                            pane(ui, "纯文本备选", input, false);
+                            if let Some(html) = data.html.as_deref() {
+                                pane(ui, "HTML 源码", html, true);
+                            }
+                            return;
+                        }
                         if compare {
                             if let Some(upstream) = p
                                 .automatic_result
@@ -486,6 +530,8 @@ impl Panel {
         }
         let message = s.message.unwrap_or(if s.demo {
             "仅演示 · 不改动系统剪贴板"
+        } else if s.rich_output() {
+            "复制 HTML 和纯文本，不发送按键"
         } else if s.transient_output() {
             "仅本次使用 · 不会另存到历史"
         } else if p.bypass {
@@ -774,6 +820,7 @@ fn toolbar(
                 return;
             }
             let title = match p.steps.last() {
+                _ if narrow && s.rich_output() => bypass_label(p),
                 Some(step) if p.bypass || p.automatic => format!("手动 · {}", step.title()),
                 Some(step) => format!("{} 步 · {}", p.steps.len(), step.title()),
                 None => "粘贴规则".to_owned(),
@@ -811,7 +858,7 @@ fn toolbar(
             ui.key((p.request, p.pending), |ui| {
                 inspect_matches(ui, s, p, edit);
                 order::entry(ui, s, p, true, edit);
-                if !inspect || !p.steps.is_empty() {
+                if !s.rich_output() && (!inspect || !p.steps.is_empty()) {
                     let undo = ui
                         .button("撤销一步")
                         .small()

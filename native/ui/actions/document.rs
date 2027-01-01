@@ -85,7 +85,8 @@ pub(super) fn draw(
                 }
             }
         });
-    if !p.automatic && !json && p.has_steps() {
+    let can_choose = output::choices(ui, s, p, ui.window_size().0 - 420., !editable, edit);
+    if !can_choose && !p.automatic && !json && p.has_steps() {
         ui.row()
             .w_fill()
             .h(34)
@@ -126,13 +127,14 @@ pub(super) fn draw(
                 hint(ui, "纯文本输出");
             });
     }
-    if p.error.is_some() || p.pending || p.bypass {
+    if p.error.is_some() || p.pending || p.bypass && !s.rich_output() {
         status(ui, p);
     }
     if tall && (json_check.is_some() || upstream.is_some()) {
         ui.row().h(if upstream.is_some() { 16 } else { 6 });
     }
-    ui.key(("comparison", p.steps.len(), p.bypass), |ui| {
+    let comparison = ("comparison", p.steps.len(), p.bypass, s.rich_output());
+    ui.key(comparison, |ui| {
         ui.scroll()
             .fill()
             .gap(if tall && upstream.is_some() {
@@ -145,6 +147,15 @@ pub(super) fn draw(
                 7
             })
             .children(|ui| {
+                if s.rich_output() {
+                    caption(ui, "纯文本备选");
+                    block(ui, input, WASH, tall, None);
+                    if let Some(html) = p.result.as_ref().and_then(|v| v.html.as_deref()) {
+                        caption(ui, "HTML 源码");
+                        block(ui, html, RESULT, tall, None);
+                    }
+                    return;
+                }
                 let result = p.result.as_ref().map(|d| d.text.as_str());
                 let auto = p.automatic && !p.matched.is_empty() && !p.bypass;
                 let mut exact_removals = false;

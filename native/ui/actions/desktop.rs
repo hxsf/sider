@@ -91,6 +91,24 @@ impl Panel {
                 .py(rail_padding)
                 .gap(rail_gap)
                 .children(|ui| {
+                    if s.rich_output()
+                        && let Some(p) = s.preview()
+                    {
+                        output::saved_steps(ui, p);
+                        if ui
+                            .button("返回卡片")
+                            .aria_label("返回")
+                            .w_fill()
+                            .outline()
+                            .clicked()
+                        {
+                            edit = Some(Edit::Back);
+                        }
+                        if bypass && can_toggle && !ime {
+                            edit = Some(Edit::Bypass(false));
+                        }
+                        return;
+                    }
                     let q = ui
                         .text_input(&mut self.action_query)
                         .placeholder("搜索动作")
@@ -185,6 +203,8 @@ impl Panel {
         let ready = !s.busy() && p.ready() && s.selected.ready() == Some(p.view);
         let message = s.message.or_else(|| s.library_note()).unwrap_or(if s.demo {
             "仅演示 · 不改动系统剪贴板"
+        } else if s.rich_output() {
+            "复制 HTML 和纯文本，不发送按键。"
         } else if s.transient_output() {
             "仅本次使用，不会另存到历史。"
         } else if p.bypass {
