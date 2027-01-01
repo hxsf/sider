@@ -118,6 +118,9 @@ pub(crate) struct Presenter {
     height: u32,
     /// The displayed surface, purgeable only while invisible.
     shown: Option<usize>,
+    /// Only an explicit private-panel hide can arm one cold-pool restart.
+    #[cfg(target_os = "macos")]
+    detached: bool,
     /// The previously displayed surface, preferred next.
     spare: Option<usize>,
     /// Start of the idle period (last draw, or a postponed marking); `None` if nothing is pending.
@@ -173,6 +176,8 @@ impl Presenter {
             width: 0,
             height: 0,
             shown: None,
+            #[cfg(target_os = "macos")]
+            detached: false,
             idle_since: None,
             spare: None,
             serial: 0,
@@ -290,8 +295,35 @@ impl Presenter {
         true
     }
 
+    /// Called only once AppKit has ordered out this isolated window. Do
+    /// not detach a covered window which might be revealed without a draw.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn detach_hidden_panel(&mut self) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: nil is valid for layer contents. No compositor-owned
+        // surface is mapped, unlocked or forced out of use here.
+        unsafe { self.layer.setContents(None) };
+        CATransaction::commit();
+        (self.shown, self.spare) = (None, None);
+        self.detached = true;
+    }
+
     /// Picks a surface, creating or waiting for one; `None` if none can be had.
     fn acquire(&mut self) -> Option<usize> {
+        // WindowServer may keep every old surface busy until the next
+        // orderFront. That in turn requires a successfully drawn first
+        // frame. Retire the detached pool once, only when fully blocked.
+        // As on resize, Core Animation keeps its own references alive.
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.detached)
+            && self.surfaces.len() >= NORMAL_SURFACES
+            && self.surfaces.iter().all(Surface::in_use)
+        {
+            self.surfaces.clear();
+            self.next = 0;
+            self.idle_since = None;
+        }
         if self.surfaces.iter().all(Surface::in_use) {
             if self.surfaces.len() < NORMAL_SURFACES {
                 // If allocation fails, wait for an existing surface.
@@ -470,6 +502,8 @@ mod burst {
             width: size,
             height: size,
             shown: None,
+            #[cfg(target_os = "macos")]
+            detached: false,
             spare: None,
             idle_since: None,
             serial: 0,
@@ -522,6 +556,39 @@ mod burst {
         p.make_idle_purgeable();
         assert_eq!((p.surfaces.len(), p.shown, p.spare), (3, Some(2), None));
         assert_eq!(p.surfaces[2].drawn, 4);
+    }
+
+    #[test]
+    fn an_ordered_out_panel_can_draw_again_even_when_the_old_pool_stays_busy() {
+        let mut p = pool(64);
+        let held = occupy(&mut p, 4);
+        p.shown = Some(3);
+        p.spare = Some(2);
+        p.set_occluded(true);
+        p.set_occluded(false);
+        assert_eq!(p.acquire(), None, "coverage alone must not retire the pool");
+        p.detach_hidden_panel();
+        assert!(!p.retains());
+        assert_eq!(p.acquire(), Some(0));
+        assert_eq!(p.surfaces.len(), 1);
+        assert!(held.iter().all(|h| h.0.is_in_use()));
+        assert!(!p.surfaces[0].in_use() && !p.detached);
+        let next = occupy(&mut p, 4);
+        assert_eq!(p.acquire(), None, "no unbounded replacement on retries");
+        drop(next);
+    }
+
+    #[test]
+    fn a_free_slot_survives_panel_hide_even_with_the_other_slots_in_use() {
+        let mut p = pool(64);
+        let mut held = occupy(&mut p, 3);
+        p.shown = Some(2);
+        p.detach_hidden_panel();
+        drop(held.remove(1));
+        assert_eq!(p.acquire(), Some(1));
+        assert_eq!(p.surfaces.len(), 3);
+        assert_eq!(p.surfaces[1].drawn, 2);
+        assert!(!p.detached);
     }
 
     #[test]

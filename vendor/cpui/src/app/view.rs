@@ -1014,6 +1014,10 @@ impl View {
         surface.renderer.set_occluded(true);
         if std::mem::take(&mut self.shown) {
             self.hidden_at = platform::hide_window(&surface.window);
+            #[cfg(target_os = "macos")]
+            if crate::isolation::enabled() {
+                surface.renderer.detach_hidden_panel();
+            }
         }
     }
 

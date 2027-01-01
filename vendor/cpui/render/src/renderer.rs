@@ -1236,6 +1236,16 @@ impl Renderer {
         }
     }
 
+    /// Forget the old presentation only once this private window is ordered out.
+    #[cfg(target_os = "macos")]
+    #[doc(hidden)]
+    pub fn detach_hidden_panel(&mut self) {
+        if let Target::Window(_, presenter) = &mut self.target {
+            presenter.detach_hidden_panel();
+            self.stale = true;
+        }
+    }
+
     /// Sets whether the window is fully invisible (covered, minimized, or on another desktop).
     ///
     /// The drawing buffers are released, and Apple platforms make the displayed buffer purgeable
