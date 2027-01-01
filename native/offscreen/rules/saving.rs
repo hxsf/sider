@@ -89,13 +89,11 @@ fn changing_a_group_warns_before_recreating_it_and_leaves_rule_versions_untouche
     f.wait(Session::primed);
     let revision = f.state().rules().revision;
     f.toggle();
-    f.publish("not a rich text event");
+    f.publish("自动分组的富文本");
     f.toggle();
     f.wait(|s| !s.is_saving() && s.selected.ready().is_some());
-    f.click("设置分组");
-    super::super::library::input(&mut f, "分组名称", GROUP);
-    f.click("加入分组");
-    f.wait(|s| !s.is_saving() && s.groups() == [GROUP]);
+    assert_eq!(f.state().groups(), [GROUP]);
+    let first = f.state().selected.entry().unwrap();
     f.click("偏好设置");
     f.click("本机历史");
     f.click("管理分组");
@@ -107,7 +105,13 @@ fn changing_a_group_warns_before_recreating_it_and_leaves_rule_versions_untouche
     assert_eq!(f.state().count(), 1);
     assert!(f.state().group_has_rule(GROUP));
     assert_eq!(f.state().rules().revision, revision);
-    assert_eq!(f.state().stats(), (1, 0, 0));
+    assert!(f.state().row(first).unwrap().group.is_none());
+    f.toggle();
+    f.publish("再次复制的富文本");
+    assert_eq!(f.state().group_counts().get(GROUP), Some(&1));
+    assert!(f.state().row(first).unwrap().group.is_none());
+    assert_eq!(f.state().count(), 2);
+    assert_eq!(f.state().stats(), (2, 0, 0));
 }
 
 #[test]
