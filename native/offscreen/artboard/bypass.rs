@@ -152,6 +152,7 @@ fn u29_counts_only_verified_automatic_workflow_leaves_before_template_entry() {
     assert_eq!(p.steps, [Transform::Lower]);
     assert_eq!(p.verified_rule_steps(), Some(2));
     let input = f.state().output_text().unwrap().to_owned();
+    f.click("继续添加动作");
     f.click("套用模板");
     assert!(f.exposed("规则带入 2 步") && !f.exposed("规则带入 1 条"));
     assert!(f.exposed("继续处理") && f.exposed(&input));

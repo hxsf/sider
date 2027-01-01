@@ -1021,6 +1021,13 @@ impl<H: Host> Session<H> {
             && !self.workers.events.pending_panel_close()
         {
             let opened = self.host.as_ref().is_some_and(Host::open_send_settings);
+            // The floating panel otherwise covers the system pane even after
+            // Settings becomes active. Keep the last way back if both the
+            // tray and the panel shortcut are unavailable.
+            if opened && self.can_hide() {
+                self.dismiss();
+                return;
+            }
             self.message = Some(if opened {
                 "完成后请从目标窗口重新呼出"
             } else {

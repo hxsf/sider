@@ -48,6 +48,7 @@ struct State {
     hold_receipt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     authorized: AtomicBool,
     settings_opened: AtomicUsize,
+    settings_unavailable: AtomicBool,
     deny_send_once: AtomicBool,
     revoke_at_send_check: Mutex<Option<Epoch>>,
     direct_bound: AtomicBool,
@@ -219,7 +220,7 @@ impl Host for Device {
     }
     fn open_send_settings(&self) -> bool {
         self.0.settings_opened.fetch_add(1, SeqCst);
-        true
+        !self.0.settings_unavailable.load(SeqCst)
     }
     fn set_send_enabled(&mut self, enabled: bool) {
         self.0.allow_target_inspection.store(enabled, SeqCst);
@@ -1830,6 +1831,7 @@ fn send_settings_require_an_explicit_visible_action_and_never_resume_recording()
     assert_eq!(opened(), 0);
     r.app.open_send_settings();
     assert_eq!(opened(), 1);
+    assert!(!r.app.visible);
     assert!(r.app.direct_key.is_none());
     assert_eq!(r.app.recording, Recording::Paused);
     r.app.set_send(false);
@@ -1840,4 +1842,24 @@ fn send_settings_require_an_explicit_visible_action_and_never_resume_recording()
     assert_eq!(r.host.0.reads.load(SeqCst), calls);
     assert_eq!(r.host.0.writes.load(SeqCst), 0);
     assert_eq!(r.host.0.sends.load(SeqCst), 0);
+}
+
+#[test]
+fn keep_the_settings_panel_when_launch_fails_or_there_is_no_way_back() {
+    for launch_fails in [true, false] {
+        let mut r = Rig::ready();
+        r.app.show_settings();
+        r.host.0.authorized.store(false, SeqCst);
+        r.host.0.settings_unavailable.store(launch_fails, SeqCst);
+        if !launch_fails {
+            r.host.0.tray_missing.store(true, SeqCst);
+            r.app.panel_key = None;
+            assert!(!r.app.can_hide());
+        }
+        r.app.open_send_settings();
+        assert_eq!(r.host.0.settings_opened.load(SeqCst), 1);
+        assert!(r.app.visible);
+        assert_eq!(r.app.screen, Screen::Settings);
+        assert!(r.app.message.is_some());
+    }
 }
