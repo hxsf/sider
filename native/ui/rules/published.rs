@@ -412,7 +412,12 @@ fn operation(ui: &mut Ui<'_>, s: &State, i: usize, step: &Step, hook: Hook, full
                 .map_or_else(|| "未找到指定版本".into(), |def| def.name.clone());
             (
                 format!("模板 · {name}"),
-                format!("固定引用模板 #{} · v{}", pin.id, pin.revision),
+                format!(
+                    "固定引用模板 #{} · v{}{}",
+                    pin.id,
+                    pin.revision,
+                    rule_editor::pin_hint(s, step.op)
+                ),
             )
         }
         Op::Workflow(pin) => {
@@ -422,7 +427,12 @@ fn operation(ui: &mut Ui<'_>, s: &State, i: usize, step: &Step, hook: Hook, full
                 .map_or("未找到指定版本", |spec| spec.name.as_str());
             (
                 format!("工作流 · {name}"),
-                format!("固定引用工作流 #{} · v{}", pin.id, pin.revision),
+                format!(
+                    "固定引用工作流 #{} · v{}{}",
+                    pin.id,
+                    pin.revision,
+                    rule_editor::pin_hint(s, step.op)
+                ),
             )
         }
     };

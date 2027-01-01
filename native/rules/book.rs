@@ -83,6 +83,42 @@ impl Book {
             .any(|op| matches!(op, Op::Template(pin) if pin.id == id))
     }
 
+    /// Count the current published definitions that refer to this template,
+    /// once per version category per rule. Follow the flow pin, not its
+    /// latest publication. Drafts and archived revisions still block deletion.
+    pub fn template_references(&self, pin: Pin) -> (usize, usize) {
+        let (mut current, mut older) = (0, 0);
+        for spec in self
+            .entries
+            .iter()
+            .filter_map(Record::published)
+            .filter(|s| s.hook != Hook::Flow)
+        {
+            let mut visited = BTreeSet::new();
+            let mut pending = vec![spec];
+            let (mut exact, mut prior) = (false, false);
+            while let Some(part) = pending.pop() {
+                for step in &part.steps {
+                    match step.op {
+                        Op::Template(p) if p.id == pin.id => {
+                            exact |= p == pin;
+                            prior |= p.id != 0 && p.revision < pin.revision;
+                        }
+                        Op::Workflow(p) if visited.insert((p.id, p.revision)) => {
+                            if let Some(sub) = self.pinned(p) {
+                                pending.push(sub);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            current += usize::from(exact);
+            older += usize::from(prior);
+        }
+        (current, older)
+    }
+
     fn index(&self, id: u64) -> Result<usize, &'static str> {
         self.entries.iter().position(|r| r.id == id).ok_or(STALE)
     }
@@ -94,7 +130,7 @@ impl Book {
 
     /// U33. Build an immutable proposal from the *current* parent, preserving
     /// every workflow pin. The session must still validate all references and
-    /// trial the replacement in its original position before it can be saved.
+    /// trial the replacement in its original position before publication.
     pub fn merge_candidate(&self, parent: Pin, draft: u64) -> Result<Spec, &'static str> {
         let first = self.index(parent.id)?;
         let last = self.index(draft)?;

@@ -30,6 +30,7 @@ pub(super) struct Lab {
     comparing: bool,
     expanded: Option<usize>,
     show_report: bool,
+    pairing: Option<merge::Pair>,
 }
 
 impl Drop for Lab {
@@ -72,6 +73,7 @@ impl Lab {
             comparing: false,
             expanded: None,
             show_report: false,
+            pairing: None,
         }
     }
 
@@ -118,12 +120,8 @@ impl Lab {
         }
     }
 
-    fn status(&self, s: &State, can_merge: bool) -> &'static str {
-        if self.merging() {
-            "直接增强缺标题等必填值时会停止，面板可补填"
-        } else if can_merge {
-            "可保留独立草稿，或并入前面的停止规则"
-        } else if self.filling() {
+    fn status(&self, s: &State) -> &'static str {
+        if self.filling() {
             "实填值仅用于本次联测"
         } else if self.current {
             if self.disabled {
@@ -161,7 +159,10 @@ impl Lab {
             return;
         }
         self.received = self.request;
-        self.outputs = false;
+        if !self.merging() {
+            self.pairing = merge::Pair::reviewed(s, report.request);
+        }
+        self.outputs = self.merging() && report.positive;
         self.expanded = None;
         self.show_report = narrow && report.missing.is_none();
         if let Some(need) = &report.missing {
@@ -190,6 +191,9 @@ impl Lab {
         self.error = None;
         if self.missing.is_none() {
             self.clear_answers();
+        }
+        if !self.merging() {
+            self.pairing = None;
         }
     }
 
@@ -236,6 +240,13 @@ impl Lab {
             ui.request_repaint();
             return Event::Stay;
         }
+        if desktop
+            && self.pairing.is_some()
+            && (self.merging() || self.report(s).is_some_and(|r| r.stopped_by.is_some()))
+        {
+            let changed = self.desktop_pair(ui, s, w, busy);
+            return self.finish(ui, s, busy, changed, false, true);
+        }
         if desktop && !self.filling() && !self.merging() {
             let Some(changed) = self.desktop(ui, s, w, busy) else {
                 return Event::Back;
@@ -266,7 +277,32 @@ impl Lab {
                 })
                 .font_semibold()
                 .text_size(17);
-                ui.text(self.title()).truncate().w_fill();
+                let title = self.title();
+                if narrow && let Change::Merge { parent, .. } = self.change {
+                    ui.text(format!(
+                        "v{} → v{} · {}",
+                        parent.revision, self.version, self.name
+                    ))
+                    .truncate()
+                    .w_fill()
+                    .tooltip(&title);
+                } else {
+                    ui.text(&title).truncate().w_fill().tooltip(&title);
+                }
+                if self.merging()
+                    && !self.sample.answers.is_empty()
+                    && !self.filling()
+                    && ui
+                        .button("清空补填")
+                        .small()
+                        .outline()
+                        .disabled(busy)
+                        .clicked()
+                {
+                    self.reset_fields();
+                    self.invalidate(s);
+                    ui.request_repaint();
+                }
                 if !narrow {
                     chip(ui, self.hook.label(), TEAL, PALE);
                 } else if ui
@@ -352,7 +388,7 @@ impl Lab {
                             .border(1, STROKE)
                             .p(10)
                             .gap(7)
-                            .children(|ui| self.describe_merge(ui, s));
+                            .children(|ui| Self::describe_merge(ui, s, &self.name, &self.change));
                         return;
                     }
                     ui.row()
@@ -446,6 +482,9 @@ impl Lab {
             .map(|r| r.request);
         let seen = self.presented == ready.or(offer);
         self.presented = ready.or(offer);
+        if self.merging() || offer.is_some() {
+            return self.pair_controls(ui, s, busy || changed, seen, ready.or(offer));
+        }
         let mut rerun = false;
         let mut commit = false;
         let mut back_to_edit = None;
@@ -456,7 +495,7 @@ impl Lab {
             if alternate {
                 "对照仅供查看，收起后再核对主样本。"
             } else {
-                self.status(s, offer.is_some())
+                self.status(s)
             }
         });
         if narrow {
@@ -506,8 +545,6 @@ impl Lab {
                 rerun = ui
                     .button(if self.filling() {
                         "继续联测"
-                    } else if self.merging() {
-                        "原位联测"
                     } else {
                         "运行联测"
                     })
@@ -516,16 +553,6 @@ impl Lab {
                     .disabled(busy || changed)
                     .clicked();
                 if self.current {
-                    return;
-                }
-                if let Some(request) = offer {
-                    commit = ui.key(("merge", request), |ui| {
-                        ui.button("原位合并…")
-                            .small()
-                            .primary()
-                            .disabled(busy || changed)
-                            .clicked()
-                    });
                     return;
                 }
                 commit = ui.key(("publish", ready), |ui| {
@@ -554,16 +581,13 @@ impl Lab {
             self.run(s);
             ui.request_repaint();
             s.wake();
-        } else if commit && seen && !busy && !changed {
-            if let Some(request) = offer {
-                self.enter_merge(s, request);
-                if self.merging() {
-                    self.show_report = narrow;
-                }
-                ui.request_repaint();
-            } else if let Some(request) = ready {
-                return Event::Change(self.change.clone(), Some(request), success);
-            }
+        } else if commit
+            && seen
+            && !busy
+            && !changed
+            && let Some(request) = ready
+        {
+            return Event::Change(self.change.clone(), Some(request), success);
         }
         Event::Stay
     }

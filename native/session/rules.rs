@@ -20,6 +20,9 @@ pub(super) struct Automation {
     pub(super) last_entry: Option<u64>,
     proof: Option<Proof>,
     merge: Option<Merge>,
+    // A local form preference, not a live action or a stored rule. No
+    // invocation fields, sample, app identity or target accompany this pin.
+    manual_template: Option<(u64, Lease, Pin)>,
     pub(super) allow_writeback: bool,
 }
 // Permission to *simulate* one exact pairing. It never grants publication.
@@ -257,6 +260,49 @@ impl<H: Host> Session<H> {
             draft,
         })
     }
+    /// Only a single executable template can be offered as a manual form.
+    /// Use the original draft and its exact pins, even for a pinned flow.
+    pub fn manual_template_candidate(&self, request: u64) -> Option<Pin> {
+        let Change::Merge { draft, .. } = self.merge_candidate(request)? else {
+            return None;
+        };
+        let spec = self.rules().record(draft)?.draft.as_ref()?;
+        let steps = plan::expand(spec, self.rules(), &self.templates).ok()?;
+        match steps.as_slice() {
+            [
+                RuleStep {
+                    op: Op::Template(pin),
+                    ..
+                },
+            ] => Some(*pin),
+            _ => None,
+        }
+    }
+    pub fn keep_manual_template(&mut self, request: u64) -> Result<(), &'static str> {
+        self.check_rule_context()?;
+        let pin = self
+            .manual_template_candidate(request)
+            .ok_or("请重新联测单个模板草稿")?;
+        let proof = self.automation.proof.take().ok_or("联测已过期")?;
+        if !proof.lease.valid() {
+            return Err("联测已过期");
+        }
+        self.automation.manual_template = Some((proof.base, proof.lease, pin));
+        self.discard_simulation();
+        self.wake();
+        Ok(())
+    }
+    pub fn manual_template_pin(&self) -> Option<Pin> {
+        let (base, lease, pin) = self.automation.manual_template.as_ref()?;
+        (*base == self.rules().revision
+            && lease.valid()
+            && self.visible
+            && !self.locked
+            && !self.quit
+            && !self.demo
+            && !self.updating_templates())
+        .then_some(*pin)
+    }
     pub fn prepare_merge(&mut self, request: u64) -> Result<Change, &'static str> {
         self.check_rule_context()?;
         let Some(Change::Merge { parent, draft }) = self.merge_candidate(request) else {
@@ -277,6 +323,29 @@ impl<H: Host> Session<H> {
         });
         Ok(change)
     }
+    fn check_merge(&self, parent: Pin, draft: u64) -> Result<(), &'static str> {
+        if self.automation.merge.as_ref().is_some_and(|m| {
+            m.parent == parent
+                && m.draft == draft
+                && m.base == self.rules().revision
+                && m.scope == self.scope
+                && m.lease.valid()
+        }) {
+            Ok(())
+        } else {
+            Err("请从最新联测报告重新选择原位合并")
+        }
+    }
+    /// Save at the original slot through the normal draft transaction.
+    /// No invocation data or trial result is copied into the definition.
+    pub fn merge_draft(&self, parent: Pin, draft: u64) -> Result<Change, &'static str> {
+        self.check_rule_context()?;
+        self.check_merge(parent, draft)?;
+        Ok(Change::Draft {
+            id: Some(parent.id),
+            spec: self.rules().merge_candidate(parent, draft)?,
+        })
+    }
     pub fn simulate_rule(&mut self, change: Change, sample: &Sample) -> Result<u64, &'static str> {
         self.reset_rule_sample();
         if !matches!(change, Change::Merge { .. }) {
@@ -288,15 +357,7 @@ impl<H: Host> Session<H> {
             Change::Publish(id) | Change::Enable(id, true) => id,
             Change::Activate(pin) => pin.id,
             Change::Merge { parent, draft } => {
-                if !self.automation.merge.as_ref().is_some_and(|m| {
-                    m.parent == parent
-                        && m.draft == draft
-                        && m.base == self.rules().revision
-                        && m.scope == self.scope
-                        && m.lease.valid()
-                }) {
-                    return Err("请从最新联测报告重新选择原位合并");
-                }
+                self.check_merge(parent, draft)?;
                 parent.id
             }
             _ => return Err("请先选择草稿或要启用的版本"),

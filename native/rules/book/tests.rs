@@ -74,6 +74,51 @@ fn merge_pair() -> (Book, Pin, u64) {
 }
 
 #[test]
+fn usage_counts_each_rule_once_and_follows_its_pinned_flow_not_the_current_flow() {
+    let old = Pin {
+        id: 37,
+        revision: 1,
+    };
+    let new = Pin { revision: 2, ..old };
+    let mut book = Book::default();
+    let flow = add(&mut book, spec("引用", Hook::Flow, Op::Template(old)));
+    apply(&mut book, Change::Publish(flow));
+    let mut rule = spec(
+        "使用",
+        Hook::Paste,
+        Op::Workflow(Pin {
+            id: flow,
+            revision: 1,
+        }),
+    );
+    rule.steps.push(rule.steps[0]);
+    let id = add(&mut book, rule);
+    apply(&mut book, Change::Publish(id));
+    apply(
+        &mut book,
+        Change::Draft {
+            id: Some(flow),
+            spec: spec("引用", Hook::Flow, Op::Template(new)),
+        },
+    );
+    apply(&mut book, Change::Publish(flow));
+    assert_eq!(book.template_references(old), (1, 0));
+    assert_eq!(book.template_references(new), (0, 1));
+    apply(
+        &mut book,
+        Change::Draft {
+            id: Some(id),
+            spec: spec("使用", Hook::Paste, Op::Template(new)),
+        },
+    );
+    assert_eq!(book.template_references(new), (0, 1));
+    apply(&mut book, Change::Publish(id));
+    assert_eq!(book.template_references(new), (1, 0));
+    apply(&mut book, Change::Activate(Pin { id, revision: 1 }));
+    assert_eq!(book.template_references(new), (0, 1));
+}
+
+#[test]
 fn merge_keeps_the_order_pins_old_version_and_unpublished_draft_across_storage() {
     let (mut book, parent, draft) = merge_pair();
     let before = book.clone();

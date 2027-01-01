@@ -61,8 +61,8 @@ impl Drop for Fill {
 
 impl Fill {
     pub(super) fn tag(&self) -> u64 {
-        // 3 built-ins, up to 64 user definitions. Keep this range distinct
-        // from both the definition editor and the library loading screen.
+        // 3 built-ins, up to 64 user definitions and one prior revision.
+        // The last tag is 131, immediately before the rules page.
         64 + self.choice as u64
     }
 
@@ -262,11 +262,28 @@ impl Panel {
             return;
         }
         choices.sort_by_key(|d| d.id != 0);
+        let preferred = s
+            .manual_template_pin()
+            .and_then(|pin| {
+                choices
+                    .iter()
+                    .position(|d| d.id == pin.id && d.revision == pin.revision)
+            })
+            .filter(|_| s.preview().is_some_and(|p| p.missing.is_none()));
         let labels = choices
             .iter()
             .enumerate()
             .map(|(index, d)| {
-                let label = if d.id == 0 {
+                let label = if let Some(latest) = s.templates().latest(d.id)
+                    && d.revision < latest.revision
+                {
+                    format!(
+                        "已固定 v{} · 当前 v{} · {}",
+                        d.revision, latest.revision, d.name
+                    )
+                } else if preferred == Some(index) {
+                    format!("手动套用 · {} · v{}", d.name, d.revision)
+                } else if d.id == 0 {
                     format!("{} · 内置 v{}", d.name, d.revision)
                 } else {
                     format!("{} · v{}", d.name, d.revision)
@@ -286,7 +303,7 @@ impl Panel {
             rule_count: s.preview().map_or(0, |p| p.matched.len()),
             choices,
             labels,
-            choice: 0,
+            choice: preferred.unwrap_or(0),
             fields: Vec::new(),
             values: Vec::new(),
             request: None,

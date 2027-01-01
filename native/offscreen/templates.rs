@@ -360,6 +360,8 @@ fn editing_and_trying_a_referenced_template_keeps_the_old_rule_and_discards_answ
         assert!(
             matches!(op,cliploom::rules::Op::Template(pin) if pin.id==current.id && pin.revision==1)
         );
+        f.click("修改模板 · Markdown 链接");
+        assert!(f.exposed("当前 v2 · 1 条规则仍固定旧版"));
         untouched(&f);
     }
 }

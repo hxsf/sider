@@ -2,6 +2,7 @@
 //! the preview worker and cannot be submitted before explicit confirmation.
 use super::*;
 use crate::{
+    rules::{Pin, plan},
     storage::{Command, Edit},
     template::{
         self, Fill,
@@ -24,15 +25,32 @@ impl<H: Host> Session<H> {
         if self.screen == Screen::Preview
             && let Some(missing) = self.preview().and_then(|p| p.missing.as_ref())
         {
-            return crate::rules::plan::definition(missing.pin, &self.templates)
+            return plan::definition(missing.pin, &self.templates)
                 .into_iter()
                 .collect();
         }
         let mut items = template::builtins();
         if !self.demo && !self.locked && !self.updating_templates() {
             items.extend(self.templates.current());
+            if self.screen == Screen::Preview
+                && let Some(pin) = self.manual_template_pin()
+                && !items
+                    .iter()
+                    .any(|d| d.id == pin.id && d.revision == pin.revision)
+                && let Some(old) = plan::definition(pin, &self.templates)
+            {
+                items.push(old);
+            }
         }
         items
+    }
+    fn manual_definition(&self, id: u64, revision: u64) -> Option<Arc<Definition>> {
+        let pin = Pin { id, revision };
+        if id == 0 || self.manual_template_pin() == Some(pin) {
+            plan::definition(pin, &self.templates)
+        } else {
+            self.templates.latest(id).filter(|d| d.revision == revision)
+        }
     }
     pub fn change_template(&mut self, change: Change) -> Result<(), &'static str> {
         if !self.visible
@@ -123,14 +141,9 @@ impl<H: Host> Session<H> {
             }
         }
         let definition = (|| {
-            let definition = if id == 0 {
-                template::builtins()
-                    .into_iter()
-                    .find(|d| d.revision == revision)
-            } else {
-                self.templates.latest(id).filter(|d| d.revision == revision)
-            }
-            .ok_or("模板已更新，请重新选择")?;
+            let definition = self
+                .manual_definition(id, revision)
+                .ok_or("模板已更新，请重新选择")?;
             let pattern = template::pattern::parse(&definition.body)?;
             if values.len() != pattern.fields().len()
                 || values.iter().flatten().any(|v| v.len() > 4096)
@@ -201,7 +214,7 @@ impl<H: Host> Session<H> {
                 .map(|f| &f.definition)
                 .ok_or("请重新选择模板")?;
             if self.updating_templates()
-                || d.id != 0 && self.templates.latest(d.id).as_ref() != Some(d)
+                || self.manual_definition(d.id, d.revision).as_ref() != Some(d)
             {
                 self.cancel_template();
                 return Err("模板已变化，请重新选择");

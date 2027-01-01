@@ -449,6 +449,69 @@ fn merge_needs_a_stopped_trial_explicit_choice_and_a_new_complete_result_before_
 }
 
 #[test]
+fn saving_only_the_merged_draft_keeps_the_old_plan_and_requires_a_new_positive_trial() {
+    let (mut r, parent, draft) = stopped_pair();
+    let before = r.app.rules().clone();
+    let mut input = sample(RAW_FOR_MERGE);
+    let stopped = trial(&mut r, draft, &input);
+    assert!(r.app.merge_draft(parent, draft).is_err());
+    let merge = r.app.prepare_merge(stopped).unwrap();
+    assert!(r.app.keep_manual_template(stopped).is_err());
+    input.answers.push(vec![Some("SampleOnly".into())]);
+    let ready = r.app.simulate_rule(merge, &input).unwrap();
+    r.until(|s| s.simulation().is_some_and(|report| report.positive));
+    let candidate = r.app.merge_draft(parent, draft).unwrap();
+    r.app.change_rule(candidate).unwrap();
+    assert!(r.watching() && r.app.is_saving() && r.app.rules() == &before);
+    assert!(r.app.publish_rule(ready).is_err());
+    r.ready();
+    let saved = r.app.rules().record(parent.id).unwrap();
+    assert!(saved.draft.as_ref() == Some(&before.merge_candidate(parent, draft).unwrap()));
+    assert_eq!(saved.active, Some(1));
+    assert!(saved.enabled && saved.versions == before.entries[0].versions);
+    assert!(r.app.rules().record(draft) == before.record(draft));
+    assert!(
+        !serde_json::to_string(r.app.rules())
+            .unwrap()
+            .contains("SampleOnly")
+    );
+    assert!(r.app.publish_rule(ready).is_err() && r.app.merge_draft(parent, draft).is_err());
+    let missing = trial(&mut r, parent.id, &sample(RAW_FOR_MERGE));
+    assert!(r.app.simulation().unwrap().missing.is_some() && r.app.publish_rule(missing).is_err());
+    let fresh = trial(&mut r, parent.id, &input);
+    r.app.publish_rule(fresh).unwrap();
+    r.ready();
+    assert_eq!(r.app.rules().record(parent.id).unwrap().active, Some(2));
+    assert!(r.app.rules().record(draft) == before.record(draft));
+    assert!(r.app.stats() == (0, 0, 0) && r.app.count() == 0);
+}
+
+#[test]
+fn keeping_a_manual_form_consumes_the_trial_and_does_not_survive_a_changed_book() {
+    let (mut r, parent, draft) = stopped_pair();
+    let before = r.app.rules().clone();
+    let stale = trial(&mut r, draft, &sample(RAW_FOR_MERGE));
+    r.app.reset_rule_sample();
+    assert!(r.app.keep_manual_template(stale).is_err());
+    let stopped = trial(&mut r, draft, &sample(RAW_FOR_MERGE));
+    r.app.keep_manual_template(stopped).unwrap();
+    assert_eq!(
+        r.app.manual_template_pin(),
+        Some(Pin { id: 0, revision: 1 })
+    );
+    assert!(r.app.simulation().is_none() && r.app.rules() == &before && !r.app.is_saving());
+    assert!(r.app.prepare_merge(stopped).is_err() && r.app.publish_rule(stopped).is_err());
+    apply(
+        &mut r,
+        Change::Draft {
+            id: Some(draft),
+            spec: before.pinned(parent).unwrap().clone(),
+        },
+    );
+    assert!(r.app.manual_template_pin().is_none());
+}
+
+#[test]
 fn changing_the_pair_or_leaving_the_trial_retires_the_merge_choice() {
     let (mut r, parent, draft) = stopped_pair();
     let input = sample(RAW_FOR_MERGE);

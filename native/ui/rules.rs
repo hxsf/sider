@@ -53,6 +53,7 @@ enum Event {
     Back,
     Open(Page),
     Change(Change, Option<u64>, &'static str),
+    KeepManual(u64),
     Simulate(Option<u64>, Spec),
     Writeback(bool),
 }
@@ -187,6 +188,17 @@ impl Panel {
             Event::Simulate(id, spec) if !ime => {
                 self.workflows = spec.hook == Hook::Flow;
                 m.submit(s, Change::Draft { id, spec }, None, "草稿已保存", true);
+                ui.request_repaint();
+            }
+            Event::KeepManual(request) if !ime => {
+                match s.keep_manual_template(request) {
+                    Ok(()) => {
+                        m.page = Page::Index;
+                        m.notice =
+                            Some(("已保留独立草稿。本次打开「套用模板」时预选此版本。", TEAL));
+                    }
+                    Err(error) => m.notice = Some((error, WARN)),
+                }
                 ui.request_repaint();
             }
             Event::Writeback(enable) if !ime => {

@@ -736,6 +736,21 @@ fn note(ui: &mut Ui<'_>, message: &str) {
         .line_height(17);
 }
 
+/// An upgrade is an explicit selection in a draft. Flow rollback can put
+/// the current version *behind* the pinned one. Built-ins are distinct.
+pub(super) fn pin_hint(s: &State, op: Op) -> String {
+    let (pin, current) = match op {
+        Op::Template(pin) if pin.id != 0 => (pin, s.templates().latest(pin.id).map(|d| d.revision)),
+        Op::Workflow(pin) => (pin, s.rules().record(pin.id).and_then(|r| r.active)),
+        _ => return String::new(),
+    };
+    match current {
+        Some(v) if v > pin.revision => format!(" · 可升级至 v{v}"),
+        Some(v) if v < pin.revision => format!(" · 当前 v{v}"),
+        _ => String::new(),
+    }
+}
+
 fn operations(s: &State, id: Option<u64>, steps: &[Step]) -> Vec<(Op, String)> {
     let mut options: Vec<_> = [
         Action::CleanLink,
@@ -798,7 +813,13 @@ fn operations(s: &State, id: Option<u64>, steps: &[Step]) -> Vec<(Op, String)> {
         };
         let label = name.map_or_else(
             || format!("{kind} #{} · v{} 不可用", pin.id, pin.revision),
-            |name| format!("{kind} · v{} 已固定 · {name}", pin.revision),
+            |name| {
+                format!(
+                    "{kind} · v{} 已固定{} · {name}",
+                    pin.revision,
+                    pin_hint(s, step.op)
+                )
+            },
         );
         options.push((step.op, label));
     }

@@ -34,6 +34,17 @@ fn run(f: &mut Fixture, label: &str) {
     f.frame();
 }
 
+fn start_merge(f: &mut Fixture, desktop: bool) {
+    if desktop {
+        run(f, "原位合并…");
+        assert!(f.state().simulation().unwrap().missing.is_some());
+        assert_eq!(f.state().rules().entries[0].active, Some(1));
+    } else {
+        f.click("原位合并…");
+        assert!(f.state().simulation().is_none());
+    }
+}
+
 fn type_in(f: &mut Fixture, role: Role, name: &str, text: &str) {
     f.press(f.control(role, name));
     f.release();
@@ -78,7 +89,11 @@ fn open(w: f32, h: f32, (a, b): (Spec, Spec)) -> Fixture {
         f
     };
     f.wait(|s| s.primed() && !s.is_saving());
-    f.click("偏好设置");
+    f.click(if w >= 1100. && h >= 540. {
+        "资料库"
+    } else {
+        "偏好设置"
+    });
     f.click("规则与流程");
     for (i, spec) in [a, b].into_iter().enumerate() {
         let label = format!("联测发布 · {}", spec.name);
@@ -94,6 +109,10 @@ fn open(w: f32, h: f32, (a, b): (Spec, Spec)) -> Fixture {
             reveal_tail(&mut f);
         }
         f.click(&label);
+        if w >= 1100. && h >= 540. {
+            type_in(&mut f, Role::TextInput, "模拟来源", "Chrome");
+            type_in(&mut f, Role::TextInput, "模拟目标", "Obsidian");
+        }
         if i == 0 {
             run(&mut f, "运行联测");
             if f.state().simulation().unwrap().missing.is_some() {
@@ -103,6 +122,163 @@ fn open(w: f32, h: f32, (a, b): (Spec, Spec)) -> Fixture {
         }
     }
     f
+}
+
+#[test]
+fn merging_can_return_to_the_independent_editor_or_save_only_the_original_slot() {
+    for (w, h) in [(1244., 627.), (1100., 540.), (768., 324.), (360., 324.)] {
+        let mut f = open(w, h, pair());
+        let original = f.state().rules().clone();
+        run(&mut f, "运行联测");
+        assert!(f.exposed("命中后停止，独立草稿未到达"));
+        let manual = f.button("保留手动套用");
+        start_merge(&mut f, w >= 1100.);
+        assert!(!f.action(manual, Action::Click));
+        f.click("返回独立草稿");
+        assert!(f.exposed("生成 Markdown") && f.state().simulation().is_none());
+        assert!(&original == f.state().rules());
+        f.click("取消");
+        reveal_tail(&mut f);
+        f.click("联测发布 · 生成 Markdown");
+        run(&mut f, "运行联测");
+        start_merge(&mut f, w >= 1100.);
+        if w < 1100. {
+            run(&mut f, "原位联测");
+        }
+        cannot_publish(&f);
+        fill(&mut f, "本次试填");
+        assert!(f.exposed(if w >= 1100. {
+            "发布并启用 v2"
+        } else {
+            "v1 → v2"
+        }));
+        assert!(f.exposed("[本次试填](https://example.com/guide?id=42#install)"));
+        assert!(f.exposed("缺标题等必填值时会停止"));
+        let stale = f.button("发布合并版本");
+        publish(&mut f, "只保存草稿");
+        assert!(!f.action(stale, Action::Click));
+        let rules = f.state().rules();
+        let a = &rules.entries[0];
+        let mut expected = a.published().unwrap().clone();
+        expected.steps.push(MARKDOWN);
+        assert!(a.draft.as_ref() == Some(&expected) && a.enabled && a.active == Some(1));
+        assert!(
+            a.versions == original.entries[0].versions && rules.entries[1] == original.entries[1]
+        );
+        assert!(!f.exposed("本次试填"));
+        untouched(&f);
+    }
+}
+
+#[test]
+fn wide_trial_only_publishes_the_reviewed_version_after_an_explicit_second_decision() {
+    let mut f = open(1244., 627., pair());
+    let original = f.state().rules().clone();
+    run(&mut f, "运行联测");
+    assert!(f.exposed("追加到「清理链接」新草稿并试算"));
+    start_merge(&mut f, true);
+    cannot_publish(&f);
+    fill(&mut f, "联测标题");
+    assert!(f.exposed("2 步均已执行") && f.exposed("沿用 v1") && f.exposed("发布并启用 v2"));
+    assert!(f.exposed("[联测标题](https://example.com/guide?id=42#install)"));
+    let stale = f.button("发布合并版本");
+    f.click("清空补填");
+    assert!(f.state().simulation().is_none() && !f.action(stale, Action::Click));
+    run(&mut f, "原位联测");
+    fill(&mut f, "重新填写");
+    assert!(!f.exposed("联测标题") && f.state().rules() == &original);
+    publish(&mut f, "发布合并版本");
+    let book = f.state().rules();
+    assert!(book.entries[0].active == Some(2) && book.entries[0].versions.len() == 2);
+    assert!(book.entries[0].published().unwrap().stop && book.entries[1] == original.entries[1]);
+    untouched(&f);
+}
+
+#[test]
+fn the_stopped_draft_has_no_manual_shortcut_for_multiple_operations() {
+    let (a, mut b) = pair();
+    b.steps.push(Step::new(Op::Transform(Transform::Upper)));
+    let mut f = open(1244., 627., (a, b));
+    let original = f.state().rules().clone();
+    run(&mut f, "运行联测");
+    assert!(!f.exposed("保留手动套用"));
+    let stale = f.button("原位合并…");
+    f.click("修改样本");
+    assert!(f.state().simulation().is_none() && !f.action(stale, Action::Click));
+    run(&mut f, "运行联测");
+    f.click("保留独立草稿");
+    assert!(&original == f.state().rules() && f.state().manual_template_pin().is_none());
+    untouched(&f);
+}
+
+fn stopped_old_template() -> (Fixture, Pin) {
+    use cliploom::template::catalog::Change as Template;
+    let (mut a, b) = pair();
+    a.steps.push(MARKDOWN);
+    let mut f = open(768., 324., (a, b));
+    f.click("返回规则列表");
+    let s = f.shell.session.as_mut().unwrap();
+    s.change_template(Template::Create {
+        name: "引用".into(),
+        body: "旧版 {{标题}} · {{内容}}".into(),
+    })
+    .unwrap();
+    let d = s.templates().current().pop().unwrap();
+    let pin = Pin {
+        id: d.id,
+        revision: d.revision,
+    };
+    let mut b = pair().1;
+    b.name = "手动引用".into();
+    b.steps = vec![Step::new(Op::Template(pin))];
+    s.change_rule(Change::Draft {
+        id: Some(s.rules().entries[1].id),
+        spec: b,
+    })
+    .unwrap();
+    s.change_template(Template::Update {
+        id: d.id,
+        expected: d.revision,
+        name: "新版引用".into(),
+        body: "新内容".into(),
+    })
+    .unwrap();
+    f.frame();
+    f.frame();
+    f.click("联测发布 · 手动引用");
+    run(&mut f, "运行联测");
+    fill(&mut f, "先前标题");
+    assert!(f.exposed("手动套用固定 v1，当前版本为 v2"));
+    (f, pin)
+}
+
+fn use_old_form(f: &mut Fixture) {
+    f.click("保留手动套用");
+    assert!(f.state().simulation().is_none());
+    untouched(f);
+    f.toggle();
+    f.publish("验证");
+    f.toggle();
+    f.key(InputKey::Space);
+    f.click("套用模板");
+    assert!(f.exposed("已固定 v1 · 当前 v2") && f.exposed("标题"));
+    f.ctx.input.push_shortcut(Shortcut::command('z'));
+    f.frame();
+    assert!(!f.exposed("先前标题"));
+}
+
+#[test]
+fn a_retained_form_opens_the_original_pin_without_promoting_the_draft_or_reusing_answers() {
+    let (mut f, pin) = stopped_old_template();
+    let original = f.state().rules().clone();
+    use_old_form(&mut f);
+    assert_eq!(f.state().manual_template_pin(), Some(pin));
+    type_in(&mut f, Role::TextInput, "标题", "一次");
+    f.wait(|s| s.output_text() == Some("旧版 一次 · 验证"));
+    f.click("继续处理");
+    assert!(f.state().output_text() == Some("旧版 一次 · 验证") && !f.state().trying_template());
+    assert!(&original == f.state().rules() && f.state().sent_count == 0);
+    assert_eq!(f.board.0.lock().unwrap().generation, 2);
 }
 
 fn untouched(f: &Fixture) {
@@ -264,6 +440,8 @@ fn export_merge_ui() {
     );
     std::fs::create_dir(&dir).unwrap();
     for (name, w, h) in [
+        ("desktop", 1244., 627.),
+        ("dense", 1100., 540.),
         ("wide", 1000., 460.),
         ("compact", 768., 324.),
         ("narrow", 360., 324.),
@@ -273,13 +451,21 @@ fn export_merge_ui() {
         let mut f = open(w, h, pair());
         run(&mut f, "运行联测");
         capture(&mut f, "stop");
-        f.click("原位合并…");
-        capture(&mut f, "merge");
-        run(&mut f, "原位联测");
+        start_merge(&mut f, w >= 1100.);
+        if w < 1100. {
+            capture(&mut f, "merge");
+            run(&mut f, "原位联测");
+        }
         capture(&mut f, "fill");
         fill(&mut f, "使用指南");
-        f.click("输出对照");
+        if w < 1100. {
+            f.click("输出对照");
+        }
         capture(&mut f, "result");
         untouched(&f);
     }
+    let (mut f, _) = stopped_old_template();
+    super::review::save(&mut f, &dir, "old-template-choice");
+    use_old_form(&mut f);
+    super::review::save(&mut f, &dir, "old-template-form");
 }

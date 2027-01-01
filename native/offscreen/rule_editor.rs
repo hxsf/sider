@@ -238,11 +238,17 @@ fn editing_with_a_new_template_version_preserves_the_exact_pinned_definition() {
     f.frame();
     f.click("规则与流程");
     f.click("编辑草稿 · 稳定引用");
-    assert!(f.exposed("v1 已固定"));
+    assert!(f.exposed("v1 已固定") && f.exposed("可升级至 v2"));
     type_in(&mut f, "规则名称", "改名");
     let saved = save(&mut f);
     assert_eq!(saved.steps[0].op, Op::Template(pin));
     assert_eq!(f.state().templates().latest(d.id).unwrap().revision, 2);
+    f.click("编辑草稿 · 改名");
+    choose(&mut f, "动作 1 · 操作", InputKey::Up);
+    assert_eq!(
+        save(&mut f).steps[0].op,
+        Op::Template(Pin { revision: 2, ..pin })
+    );
 }
 
 fn publish_flow(f: &mut Fixture, id: Option<u64>, action: Transform) -> u64 {
@@ -302,7 +308,7 @@ fn published_flows_keep_their_kind_and_references_survive_a_new_publication() {
     );
     f.click("取消");
     f.click("编辑草稿 · 依赖流程");
-    assert!(f.exposed("v1 已固定"));
+    assert!(f.exposed("v1 已固定") && f.exposed("可升级至 v2"));
     type_in(&mut f, "规则名称", "仍用首版");
     f.click("保存草稿");
     let book = f.state().rules();

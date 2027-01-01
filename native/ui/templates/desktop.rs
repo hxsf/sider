@@ -8,6 +8,7 @@ pub(super) struct Editor {
     source: bool,
     select: Option<Range<usize>>,
     insert: Option<&'static str>,
+    usage: Option<(u64, String)>,
 }
 
 pub(super) enum Action {
@@ -85,17 +86,31 @@ impl Draft {
                         );
                         ui.spacer();
                         let version = if let Some(v) = &self.original {
-                            let count=s.rules().entries.iter()
-                                .filter_map(|r| r.published())
-                                .filter(|spec| spec.hook != cliploom::rules::Hook::Flow)
-                                .filter(|spec| spec.steps.iter().any(|step| {
-                                    matches!(step.op,cliploom::rules::Op::Template(pin) if pin.id == v.id && pin.revision == v.revision)
-                                })).count();
-                            if count > 0 {
-                                format!("已有 {count} 条规则使用 v{}", v.revision)
-                            } else {
-                                format!("当前版本 v{} · 旧版本保留", v.revision)
+                            let rules = s.rules();
+                            if self
+                                .editor
+                                .usage
+                                .as_ref()
+                                .is_none_or(|(revision, _)| *revision != rules.revision)
+                            {
+                                let (count, old) =
+                                    rules.template_references(cliploom::rules::Pin {
+                                        id: v.id,
+                                        revision: v.revision,
+                                    });
+                                let summary = if old > 0 {
+                                    format!(
+                                        "当前 v{} · {old} 条规则仍固定旧版，可编辑草稿升级",
+                                        v.revision
+                                    )
+                                } else if count > 0 {
+                                    format!("已有 {count} 条规则使用 v{}", v.revision)
+                                } else {
+                                    format!("当前版本 v{} · 旧版本保留", v.revision)
+                                };
+                                self.editor.usage = Some((rules.revision, summary));
                             }
+                            self.editor.usage.as_ref().unwrap().1.clone()
                         } else if s.is_saved() {
                             "仅在本机保存".into()
                         } else {
@@ -112,7 +127,10 @@ impl Draft {
                 // before the remaining buttons can process a Return.
                 activation::guard(ui);
                 let mut parsed = pattern::parse(&self.body);
-                let rows = parsed.as_ref().map(|pattern|variables(&self.body,pattern,s.session_date())).unwrap_or_default();
+                let rows = parsed
+                    .as_ref()
+                    .map(|pattern| variables(&self.body, pattern, s.session_date()))
+                    .unwrap_or_default();
                 ui.row().h(if compact { 6 } else { 12 });
                 let widths = [(w * 0.23).round(), (w * 0.27).round(), (w * 0.18).round()];
                 ui.row()
@@ -173,7 +191,9 @@ impl Draft {
                 if ui.take_isolated_paste() {
                     *error = Some("请直接输入，此处不读取系统剪贴板");
                 }
-                let preview = parsed.as_ref().map_err(|e| *e)
+                let preview = parsed
+                    .as_ref()
+                    .map_err(|e| *e)
                     .and_then(|p| sample_result(p, s.session_date(), &self.body));
                 let box_height = if compact { 66 } else { 86 };
                 ui.column()
