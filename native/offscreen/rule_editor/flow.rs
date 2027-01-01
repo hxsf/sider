@@ -1,7 +1,7 @@
 //! U13, U17. Navigate the actual editor and worker with synthetic data.
 use super::*;
 
-fn resize(f: &mut Fixture, w: f32, h: f32) {
+pub(super) fn resize(f: &mut Fixture, w: f32, h: f32) {
     f.surface = Offscreen::new(w, h, 1.).unwrap().with_buffers(3);
     f.ctx.input.pointer = None;
     f.frame();

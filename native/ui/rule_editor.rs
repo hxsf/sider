@@ -4,7 +4,7 @@ use super::*;
 use cliploom::{
     rules::{
         Hook, Op, Pin, Route, Spec, Step,
-        conditions::{Field, KINDS, MAX_TESTS, MatchMode, Test},
+        conditions::{Conditions, Field, KINDS, MAX_TESTS, MatchMode, Test},
     },
     transform::{Action, MAX_STEPS},
 };
@@ -35,6 +35,32 @@ pub(super) fn needs_exe(value: &str) -> bool {
 
 fn name_warning(test: &Test) -> bool {
     matches!(test.field, Field::Source | Field::Target) && needs_exe(&test.value)
+}
+
+// Missing identity leaves that predicate unknown, even under negation.
+// An Any group can still match, and a guard also blocks on group Unknown.
+fn condition_hint(group: &Conditions, hook: Hook) -> Option<String> {
+    if group.tests.is_empty() {
+        let empty = match (hook, group.mode) {
+            (Hook::Block, _) => "禁止保存至少需要一个条件",
+            (_, MatchMode::All) => "没有条件时匹配全部内容",
+            (_, MatchMode::Any) => "没有条件时不会命中",
+        };
+        return Some(empty.into());
+    }
+    let source = group.tests.iter().any(|t| t.field == Field::Source);
+    let subject = match (source, group.has_target() && hook == Hook::Paste) {
+        (true, true) => "来源或目标",
+        (true, false) => "来源",
+        (false, true) => "目标",
+        (false, false) => return None,
+    };
+    let effect = match (hook, group.mode) {
+        (Hook::Block, _) => "整组未知也禁止保存",
+        (_, MatchMode::Any) if group.tests.len() > 1 => "须另有命中",
+        _ => "跳过本规则",
+    };
+    Some(format!("{subject}未确认时，取反仍未知，{effect}。"))
 }
 
 fn placeholder(field: Field) -> &'static str {
@@ -165,10 +191,21 @@ impl Editor {
         }
         let hook_changed = self.spec.hook != before.hook;
         // Keep two complete steps and their controls visible on a 324 pt panel.
-        let (padding, gap) = if ui.window_size().1 < 352. {
-            (8, 5)
+        let (padding, gap) = if hh < 352. { (8, 5) } else { (10, 8) };
+        // The identity hint must not push the first app field below the
+        // scroll viewport at 360 × 300. Keep the 32 pt controls intact.
+        let (inset, spacing) = if hh < 352.
+            && self.spec.hook != Hook::Flow
+            && self
+                .spec
+                .conditions
+                .tests
+                .iter()
+                .any(|t| matches!(t.field, Field::Source | Field::Target))
+        {
+            if w < 700. { (4, 2) } else { (8, 4) }
         } else {
-            (10, 8)
+            (padding, gap)
         };
         let mut decision = desktop::Decision::Stay;
         if hook_changed {
@@ -180,8 +217,9 @@ impl Editor {
         } else if w < 700. {
             ui.scroll()
                 .fill()
-                .p(padding)
-                .gap(gap)
+                .px(padding)
+                .py(inset)
+                .gap(spacing)
                 .rounded(12)
                 .bg(WHITE)
                 .children(|ui| {
@@ -198,8 +236,9 @@ impl Editor {
                     let area = ui
                         .scroll()
                         .h_fill()
-                        .gap(gap)
-                        .p(padding)
+                        .gap(spacing)
+                        .px(padding)
+                        .py(inset)
                         .rounded(12)
                         .bg(WHITE);
                     let area = if self.spec.hook == Hook::Block {
@@ -407,6 +446,10 @@ impl Editor {
                     .disabled(ime || count >= MAX_TESTS)
                     .clicked();
             });
+        let summary = condition_hint(group, self.spec.hook);
+        if let Some(help) = &summary {
+            note(ui, help);
+        }
         let fields = [
             Field::Source,
             Field::Target,
@@ -422,7 +465,9 @@ impl Editor {
             let inactive = t.field == Field::Target && self.spec.hook != Hook::Paste;
             ui.key(("condition", i), |ui| {
                 let label = format!("条件 {}", i + 1);
-                line(ui);
+                if i > 0 || summary.is_none() {
+                    line(ui);
+                }
                 ui.row()
                     .w_fill()
                     .gap(6)
@@ -476,6 +521,7 @@ impl Editor {
                             .w_fill()
                             .disabled(inactive)
                             .placeholder(placeholder(t.field))
+                            .aria_description(t.field.hint())
                             .max_length(4097)
                             .aria_label(format!("{label} · 值"))
                             .response();
@@ -493,27 +539,12 @@ impl Editor {
                 }
                 if name_warning(t) {
                     note(ui, WINDOWS_NAME);
-                } else if response.focused() || count == 1 {
-                    let help = if t.not && matches!(t.field, Field::Source | Field::Target) {
-                        "无法确认应用时，取反也不会命中。"
-                    } else {
-                        t.field.hint()
-                    };
-                    note(ui, help);
+                } else if !matches!(t.field, Field::Source | Field::Target)
+                    && (response.focused() || count == 1)
+                {
+                    note(ui, t.field.hint());
                 }
             });
-        }
-        if count == 0 {
-            note(
-                ui,
-                if self.spec.hook == Hook::Block {
-                    "禁止保存至少需要一个条件"
-                } else if group.mode == MatchMode::All {
-                    "没有条件时匹配全部内容"
-                } else {
-                    "没有条件时不会命中"
-                },
-            );
         }
         if add {
             group.tests.push(empty_test());
@@ -646,11 +677,11 @@ impl Editor {
             Hook::Copy if w < 550. => "联测后发布。仅 Windows 可另开剪贴板回写。",
             Hook::Paste if w < 550. => "仅复制模式不套用粘贴规则。联测后发布。",
             Hook::Flow if w < 550. => "流程只保留动作，按版本调用。联测后发布。",
-            Hook::Block if w < 550. => "只检查条件，命中时禁止保存。联测后发布。",
+            Hook::Block if w < 550. => "命中或无法判定时禁止保存。联测后发布。",
             Hook::Copy => "草稿需联测发布。仅 Windows 保留本机历史时可另行开启剪贴板回写。",
             Hook::Paste => "仅复制模式不套用粘贴规则。保存草稿后需联测发布。",
             Hook::Flow => "流程只保留动作，调用时固定版本。保存草稿后需联测发布。",
-            Hook::Block => "只检查条件，命中时禁止保存。保存草稿后需联测发布。",
+            Hook::Block => "命中或无法判定时禁止保存。保存草稿后需联测发布。",
         });
         let warn = self.error.is_some() || choice.is_some();
         let status = |ui: &mut Ui<'_>| {

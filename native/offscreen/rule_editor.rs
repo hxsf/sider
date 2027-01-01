@@ -536,6 +536,64 @@ fn copy_draft() -> Fixture {
 }
 
 #[test]
+fn application_hints_follow_the_scope_negation_and_condition_group() {
+    let mut f = workspace(1244., 627., false);
+    assert!(f.exposed("条件始终根据原始内容判断") && !f.exposed("取反仍未知"));
+    paste_conditions(&mut f);
+    if cfg!(windows) {
+        type_in(&mut f, "条件 1 · 值", "Chrome.exe");
+        type_in(&mut f, "条件 2 · 值", "Obsidian.exe");
+    }
+    choose(&mut f, "条件 1 · 取反", InputKey::Down);
+    for (w, h) in [(1244., 627.), (768., 324.), (360., 300.)] {
+        flow::resize(&mut f, w, h);
+        assert!(f.exposed("来源或目标未确认时，取反仍未知，跳过本规则"));
+        f.button("保存草稿");
+        if w < 1100. {
+            let tree = f.ctx.accessibility();
+            let bounds = |label: &str| {
+                tree.nodes
+                    .iter()
+                    .find_map(|(_, node)| {
+                        node.label()
+                            .or_else(|| node.value())?
+                            .starts_with(label)
+                            .then(|| node.bounds().unwrap())
+                    })
+                    .unwrap_or_else(|| panic!("missing {label} at {w} × {h}"))
+            };
+            let app = bounds(if w < 700. {
+                "条件 1 · 值"
+            } else {
+                "条件 2 · 值"
+            });
+            let footer = bounds("仅复制模式");
+            assert!(
+                app.y1 - app.y0 >= 32. && app.y1 + 8. <= footer.y0,
+                "{app:?} {footer:?}"
+            );
+        }
+    }
+    flow::resize(&mut f, 1100., 540.);
+    choose(&mut f, "条件组合", InputKey::Down);
+    assert!(f.exposed("来源或目标未确认时，取反仍未知，须另有命中"));
+    assert!(!f.exposed("跳过本规则"));
+    f.click("条件 1 · 移除");
+    f.frame();
+    assert!(f.exposed("目标未确认") && !f.exposed("来源或目标"));
+    f.click("撤销修改");
+    f.frame();
+    f.click("条件 2 · 移除");
+    f.frame();
+    assert!(f.exposed("来源未确认") && !f.exposed("目标未确认"));
+    choose(&mut f, "规则类型", InputKey::Down);
+    choose(&mut f, "规则类型", InputKey::Down);
+    f.frame();
+    assert!(f.exposed("来源未确认时，取反仍未知，整组未知也禁止保存"));
+    assert!(f.state().rules().entries.is_empty());
+}
+
+#[test]
 fn wide_scope_and_stop_save_only_a_draft_before_simulation() {
     for (w, h) in [(1244., 627.), (1100., 540.)] {
         let mut f = workspace(w, h, false);
@@ -623,6 +681,10 @@ fn export_editor_artbook() {
     let mut paste = workspace(1244., 627., false);
     paste_conditions(&mut paste);
     super::review::save(&mut paste, &dir, "u06");
+    for (name, w, h) in [("u06-compact", 768., 324.), ("u06-narrow", 360., 300.)] {
+        flow::resize(&mut paste, w, h);
+        super::review::save(&mut paste, &dir, name);
+    }
     let mut flow = workspace(1244., 627., true);
     text_flow(&mut flow);
     super::review::save(&mut flow, &dir, "u13");

@@ -209,17 +209,7 @@ impl Editor {
         .collect::<Vec<_>>();
         let mut remove = None;
         let mut reset = None;
-        let mut help = if group.tests.is_empty() {
-            if group.mode == MatchMode::All {
-                "没有条件时匹配全部内容"
-            } else {
-                "没有条件时不会命中"
-            }
-        } else if group.has_target() {
-            "目标无法确认时，这条条件不会命中。"
-        } else {
-            "条件始终根据原始内容判断。"
-        };
+        let mut focused = None;
         for (i, test) in group.tests.iter_mut().enumerate() {
             let label = format!("条件 {}", i + 1);
             let inactive = !paste && test.field == Field::Target;
@@ -280,6 +270,7 @@ impl Editor {
                                 .disabled(inactive)
                                 .aria_label(format!("{label} · 值"))
                                 .placeholder(placeholder(test.field))
+                                .aria_description(test.field.hint())
                                 .max_length(4097)
                                 .response();
                             if v.changed() {
@@ -293,14 +284,8 @@ impl Editor {
                         if reveal == Some(Reveal::Condition(i)) {
                             ui.scroll_into_view(&value);
                         }
-                        if value.focused() {
-                            help = if test.not
-                                && matches!(test.field, Field::Target | Field::Source)
-                            {
-                                "无法确认应用时，取反也不会命中。"
-                            } else {
-                                test.field.hint()
-                            };
+                        if value.focused() && !matches!(test.field, Field::Target | Field::Source) {
+                            focused = Some(test.field.hint());
                         }
                         if tool(ui, I::Minus, &label, "移除", ime) {
                             remove = Some(i);
@@ -336,7 +321,12 @@ impl Editor {
                 } else {
                     None
                 };
-                ui.text(prompt.unwrap_or(help))
+                let summary = condition_hint(group, self.spec.hook);
+                let help = prompt
+                    .or(focused)
+                    .or(summary.as_deref())
+                    .unwrap_or("条件始终根据原始内容判断。");
+                ui.text(help)
                     .text_size(13)
                     .text_color(if prompt.is_some() { WARN } else { MUTED });
             });
