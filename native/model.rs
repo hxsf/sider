@@ -91,7 +91,30 @@ pub const PERSISTENT_LIMIT: usize = 1_000;
 pub const PERSISTENT_BYTES: usize = 64 * 1024 * 1024;
 pub const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_WALL_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+// Move only this test's coordinator across a retention deadline. A real
+// SQL reply may still have been produced before that deadline.
+#[cfg(test)]
+pub(crate) fn at_wall_time<T>(ms: u64, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u64>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_WALL_MS.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_WALL_MS.replace(Some(ms)));
+    f()
+}
+
 pub fn now_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = TEST_WALL_MS.get() {
+        return ms;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -238,8 +261,15 @@ impl Entry {
             }
     }
 
+    pub(crate) fn expires_ms(&self) -> Option<u64> {
+        if self.favorite {
+            return None;
+        }
+        self.created_ms.checked_add(RETENTION_MS)
+    }
+
     fn expired(&self, now: u64) -> bool {
-        !self.favorite && now.saturating_sub(self.created_ms) >= RETENTION_MS
+        self.expires_ms().is_some_and(|at| now >= at)
     }
 
     fn validate_metadata(&self) -> Result<(), Fault> {
@@ -637,6 +667,16 @@ impl History {
         self.rows
             .iter()
             .filter(move |e| !now.is_some_and(|t| e.expired(t)))
+    }
+
+    // Observation order need not be wall-clock order. Consult this only
+    // when a visible deadline has actually passed, not on every frame.
+    pub(crate) fn next_expiry_after(&self, now: u64) -> Option<u64> {
+        self.rows
+            .iter()
+            .filter_map(|row| row.expires_ms())
+            .filter(|&at| at > now)
+            .min()
     }
 
     pub fn count_after(&self, sequence: u64) -> usize {

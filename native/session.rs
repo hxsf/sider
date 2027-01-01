@@ -1371,6 +1371,7 @@ impl<H: Host> Session<H> {
             self.reads.cancel_scan();
             self.workers.cancel_search();
             self.matches = self.ids.clone();
+            self.expire_visible_history();
             return;
         }
         self.matches.clear();
@@ -1990,7 +1991,6 @@ impl<H: Host> Session<H> {
     }
 
     fn reconcile_history(&mut self) {
-        self.images.prune(&self.history);
         if self
             .operation
             .as_ref()
@@ -2001,15 +2001,19 @@ impl<H: Host> Session<H> {
             self.resume_monitor();
             self.message = Some("原记录已移出历史 · 取消未完成的操作");
         }
+        self.reconcile_visible_rows();
+    }
+
+    fn reconcile_visible_rows(&mut self) {
+        self.images.prune(&self.history);
         if !self.demo {
             self.ids.retain(|&id| self.history.get(id).is_some());
             self.matches.retain(|&id| self.history.get(id).is_some());
             self.prune_repeats();
-            if self
-                .selected
-                .entry()
-                .is_some_and(|id| self.row(id).is_none())
+            if let Some(id) = self.selected.entry()
+                && self.row(id).is_none()
             {
+                self.reads.forget(id);
                 self.cancel_conflict();
                 self.selected.select(None);
                 self.message = Some("已选记录不再可用");

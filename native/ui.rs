@@ -528,6 +528,15 @@ impl Panel {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let screen = s.screen;
+        if let Some(delay) = s.expire_visible_history() {
+            ui.request_repaint_after(delay);
+        }
+        if s.screen != screen {
+            // An expired preview changed scope. Let CPUI discard its input
+            // before declaring any controls on the underlying shelf.
+            return;
+        }
         let scope = self.scope(s);
         self.app_icons.begin(s);
         self.pictures.begin();

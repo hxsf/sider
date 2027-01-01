@@ -37,6 +37,16 @@ pub(super) struct Local {
     // Bounded by the storage port's outstanding capture slots.
     capture_replies: HashMap<u64, u64>,
     next_expiry: Option<Instant>,
+    // Wall time for the visible catalog, independent of SQL maintenance.
+    visible_expiry: Option<u64>,
+}
+
+impl Local {
+    fn include_expiry(&mut self, row: &Entry) {
+        if let Some(at) = row.expires_ms() {
+            self.visible_expiry = Some(self.visible_expiry.map_or(at, |old| old.min(at)));
+        }
+    }
 }
 
 impl<H: Host> Session<H> {
@@ -675,6 +685,12 @@ impl<H: Host> Session<H> {
                 self.automation.book = rules;
                 self.templates = templates;
                 if let Effect::Captured { id, .. } | Effect::SavedCopy { id, .. } = effect {
+                    if self.visible
+                        && !self.demo
+                        && let Some(row) = self.history.get(id)
+                    {
+                        self.local.include_expiry(row);
+                    }
                     self.on_saved(id);
                 }
                 if let Effect::SavedCopy { request, id } = effect {
@@ -696,14 +712,7 @@ impl<H: Host> Session<H> {
                     self.refresh_existing();
                 }
                 self.reconcile_history();
-                // Reconcile an expired preview before falling back to history.
-                if self.visible
-                    && self.screen == Screen::Cards
-                    && self.ids.is_empty()
-                    && self.group_disappeared()
-                {
-                    self.refresh_existing();
-                }
+                self.leave_expired_group();
                 self.wake();
             }
         }
@@ -712,7 +721,47 @@ impl<H: Host> Session<H> {
         }
     }
 
+    // Reconcile an expired preview before falling back to history.
+    fn leave_expired_group(&mut self) {
+        if self.visible
+            && self.screen == Screen::Cards
+            && self.ids.is_empty()
+            && self.group_disappeared()
+        {
+            self.refresh_existing();
+        }
+    }
+
+    /// A scheduled redraw may precede the next coordinator update. Retire
+    /// stale IDs in either path, without polling the provider or moving the
+    /// frozen commit cutoff. Physical pruning keeps its normal schedule.
+    pub fn expire_visible_history(&mut self) -> Option<Duration> {
+        if !self.visible
+            || self.demo
+            || self.locked
+            || self.quit
+            || !self.is_saved()
+            || self.recording == Recording::Stopped && !self.archive
+            || !matches!(
+                self.screen,
+                Screen::Cards | Screen::Preview | Screen::Conflict | Screen::ConfirmReplace
+            )
+        {
+            return None;
+        }
+        let at = self.local.visible_expiry?;
+        let now = now_ms();
+        if now >= at {
+            self.local.visible_expiry = self.history.next_expiry_after(now);
+            self.reconcile_visible_rows();
+            self.leave_expired_group();
+        }
+        let next = self.local.visible_expiry?;
+        Some(Duration::from_millis(next.saturating_sub(now).max(1)))
+    }
+
     pub(super) fn prune_history(&mut self) {
+        self.expire_visible_history();
         if !self.is_saved() || self.locked || self.quit || self.is_saving() {
             return;
         }
@@ -742,7 +791,11 @@ impl<H: Host> Session<H> {
         let mut ids = Vec::new();
         let mut previous: Option<Arc<Entry>> = None;
         self.local.repeats.clear();
+        self.local.visible_expiry = None;
         for e in self.history.snapshot() {
+            if self.is_saved() {
+                self.local.include_expiry(&e);
+            }
             if e.committed > self.committed_at_open {
                 continue;
             }
