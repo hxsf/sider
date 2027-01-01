@@ -685,12 +685,17 @@ impl Panel {
         } else {
             ("仅复制，不发送粘贴指令。".into(), SUB)
         };
-        ui.text(&note)
-            .w_fill()
-            .truncate()
-            .tooltip(&note)
-            .text_size(if compact { 14 } else { 16 })
-            .text_color(color);
+        let size = if compact { 14 } else { 16 };
+        if let Some(message) = recovery::active(s) {
+            recovery::show(ui, message, size, NOTICE);
+        } else {
+            ui.text(&note)
+                .w_fill()
+                .truncate()
+                .tooltip(&note)
+                .text_size(size)
+                .text_color(color);
+        }
         if !self.editing && !s.query.is_empty() {
             if ui
                 .button("返回搜索")

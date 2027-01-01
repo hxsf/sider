@@ -1,5 +1,7 @@
 use super::*;
 
+mod recovery;
+
 fn panel(w: f32, h: f32) -> Fixture {
     let mut f = Fixture::new(w, h);
     f.click("开启本次记录");

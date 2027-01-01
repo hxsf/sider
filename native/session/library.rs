@@ -142,6 +142,11 @@ impl<H: Host> Session<H> {
     pub fn library_blocked(&self) -> bool {
         matches!(self.local.mode, Mode::Failed(_))
     }
+    // Keep a single, complete explanation for the panel and screen readers.
+    pub const INTERRUPTED_PAUSE: &'static str = "上次未正常退出，记录已暂停。请核对后继续";
+    pub const INTERRUPTED_MASK: &'static str = "上次未正常退出，已暂停。请先重新设置遮盖词";
+    pub const RESET_MASK: &'static str = "请重新设置遮盖词，再继续记录";
+
     // Do not latch an interrupted startup into the clipboard receipt. The
     // first panel invocation may occur long after the profile was opened.
     pub(super) fn recovery_note(&self) -> Option<&'static str> {
@@ -151,13 +156,11 @@ impl<H: Host> Session<H> {
         match self.recording {
             Recording::Stopped if self.local.interrupted => Some("上次未正常退出，仍为全部停止"),
             Recording::Paused if self.local.interrupted && self.mask_reset_required => {
-                Some("上次未正常退出，已暂停。请先重新设置遮盖词")
+                Some(Self::INTERRUPTED_MASK)
             }
-            Recording::Paused if self.local.interrupted => {
-                Some("上次未正常退出，记录已暂停。请核对后继续")
-            }
+            Recording::Paused if self.local.interrupted => Some(Self::INTERRUPTED_PAUSE),
             Recording::Paused | Recording::Stopped if self.mask_reset_required => {
-                Some("请重新设置遮盖词，再继续记录")
+                Some(Self::RESET_MASK)
             }
             _ => None,
         }

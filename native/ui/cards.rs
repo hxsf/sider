@@ -1,4 +1,5 @@
 mod read;
+mod recovery;
 mod review;
 pub(super) mod search;
 mod toolbar;
@@ -641,6 +642,9 @@ impl Panel {
         let stacked = count > 0
             && (w <= 745.
                 || w < 950. && s.recording == Recording::Paused && s.target_name().is_some());
+        // At 360 pt pagination can leave only 28 pt for status in the
+        // navigation row. Use the existing spacer beside Preview instead.
+        let lower_note = stacked.then(|| recovery::active(s)).flatten();
         let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
         if stacked {
             ui.row()
@@ -649,7 +653,7 @@ impl Panel {
                 .gap(6)
                 .items_center()
                 .children(|ui| {
-                    self.navigation(ui, s, w, status, count);
+                    self.navigation(ui, s, w, status, count, lower_note.is_some());
                     self.entry_actions(ui, s, w);
                     if self.library.is_none() {
                         keyboard &= self.action_entry(ui, s, w);
@@ -678,9 +682,13 @@ impl Panel {
             .items_center()
             .children(|ui| {
                 if stacked {
-                    ui.spacer()
+                    if let Some(note) = lower_note {
+                        recovery::show(ui, note, 13, WARN);
+                    } else {
+                        ui.spacer();
+                    }
                 } else {
-                    self.navigation(ui, s, w, status, count);
+                    self.navigation(ui, s, w, status, count, false);
                     if s.screen != original {
                         return;
                     }
@@ -791,6 +799,7 @@ impl Panel {
         w: f32,
         status: Option<usize>,
         count: usize,
+        lower_note: bool,
     ) {
         let desktop = w >= 1000.;
         let many = count > ((w - 30.) / 246.).round() as usize;
@@ -1020,6 +1029,10 @@ impl Panel {
                     }
                 }
             });
+        } else if lower_note {
+            ui.spacer();
+        } else if let Some(note) = recovery::active(s) {
+            recovery::show(ui, note, if desktop { 14 } else { 13 }, WARN);
         } else {
             ui.text(msg)
                 .w_fill()
@@ -1302,7 +1315,7 @@ impl Panel {
         } else if s.mask_reset_required() {
             (
                 I::ShieldCheck,
-                "锁屏已清除遮盖词",
+                "需重新设置遮盖词",
                 "点击继续，重新设置或明确停用遮盖。",
             )
         } else if s.recording == Recording::Paused {
