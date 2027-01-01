@@ -1217,10 +1217,8 @@ impl Panel {
                         "新增一条手动记录，不改剪贴板"
                     })
                     .disabled(!s.can_save_copy());
-                if (if narrow { b.icon_only() } else { b }).clicked()
-                    && let Err(e) = s.save_copy(key)
-                {
-                    s.message = Some(e.message());
+                if (if narrow { b.icon_only() } else { b }).clicked() {
+                    let _ = s.save_copy(key);
                 }
             }
         });

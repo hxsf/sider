@@ -34,7 +34,7 @@ fn reviewed() -> (Session<Device>, u64, Spec) {
 
 // The owner's first permit check on this empty, independent read holds
 // later edits outside the transaction. It does not delay the coordinator.
-fn hold_owner(s: &mut Session<Device>) -> mpsc::Sender<()> {
+pub(super) fn hold_owner(s: &mut Session<Device>) -> mpsc::Sender<()> {
     let main = thread::current().id();
     let (entered, waiting) = mpsc::channel();
     let (release, go) = mpsc::channel();
@@ -44,7 +44,7 @@ fn hold_owner(s: &mut Session<Device>) -> mpsc::Sender<()> {
         .as_mut()
         .unwrap()
         .try_read(
-            Read::Search(vec![], "unused".into()),
+            Read::Search(vec![], String::new()),
             Arc::new(move || {
                 if thread::current().id() != main
                     && let Some(go) = once.lock().unwrap().take()

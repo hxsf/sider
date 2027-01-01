@@ -1,7 +1,7 @@
 //! Admission for one session. Count pending work, not control events, UI
 //! receipts or a retained history/cache. The receipt keeps its body's charge
 //! until delivery. Cancellation never frees a worker's input prematurely.
-use crate::{picture::IMAGE_BYTES, wake::Wake};
+use crate::{picture::IMAGE_BYTES, platform::FORMAT_LIMIT, wake::Wake};
 use std::sync::{Arc, Mutex};
 
 pub(super) const READ: usize = 4;
@@ -20,6 +20,9 @@ const MIB: usize = 1024 * 1024;
 // streams even Adam7 and has a 6 MiB decoder limit. Fixed icon slots retain
 // small 64² RGBA outputs. These are admission estimates, not an RSS limit.
 const AVAILABLE: usize = 96 * MIB - 2 * IMAGE_BYTES - 20 * MIB - MIB;
+// SaveCopy is plain text only. Even superseded reads can occupy their
+// slots until the storage owner replies. Leave one full copy available.
+const BACKGROUND: usize = AVAILABLE - FORMAT_LIMIT;
 pub(crate) const THUMB: usize = 320 * 320 * 4;
 pub(crate) const LARGE: usize = 960 * 960 * 4;
 
@@ -77,12 +80,13 @@ impl Budget {
         let (job_limit, byte_limit) = match kind {
             // Keep small copying responsive even with a large thumbnail
             // pending. Preserve an entire encoded-to-render handoff.
-            Sample if bytes <= 2 * crate::platform::FORMAT_LIMIT => {
-                (SHARED, AVAILABLE - IMAGE_BYTES - THUMB)
-            }
-            Thumbnail | Sample => (SHARED - 3, AVAILABLE - 2 * IMAGE_BYTES),
+            Sample if bytes <= 2 * FORMAT_LIMIT => (SHARED, BACKGROUND - IMAGE_BYTES - THUMB),
+            Thumbnail | Sample => (SHARED - 3, BACKGROUND - 2 * IMAGE_BYTES),
             Capture | Rule => (SHARED - 2, AVAILABLE - IMAGE_BYTES),
-            _ => (SHARED, AVAILABLE),
+            Read | Selection => (SHARED - 1, BACKGROUND),
+            // Render replaces an existing thumbnail reservation on the
+            // same UI turn, even if another explicit operation is pending.
+            Render | Edit | Foreground => (SHARED, AVAILABLE),
         };
         let mut s = self.usage.lock().unwrap();
         if s.jobs + jobs > job_limit
@@ -152,11 +156,13 @@ mod tests {
         let text = budget.claim(Task::Sample, 4 * MIB).unwrap();
         let output = budget.claim(Task::Foreground, IMAGE_BYTES).unwrap();
         let (_, _, used) = budget.levels();
-        let rest = budget.claim(Task::Read, AVAILABLE - used).unwrap();
+        let rest = budget.claim(Task::Read, BACKGROUND - used).unwrap();
+        assert!(budget.claim(Task::Read, 1).is_none());
+        let manual = budget.claim(Task::Edit, FORMAT_LIMIT).unwrap();
         assert_eq!(budget.levels().2, AVAILABLE);
         assert!(budget.claim(Task::Selection, 1).is_none());
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
-        drop((input, text, output, rest));
+        drop((input, text, output, rest, manual));
         assert_eq!(wakes.load(Ordering::Relaxed), 1);
         assert_eq!(budget.levels(), (0, 0, 0));
     }

@@ -734,6 +734,10 @@ impl Workers {
         let bytes = job.input.data.size()
             + if job.input.data.image.is_some() {
                 budget::THUMB
+            } else if matches!(job.purpose, crate::rules::live::Purpose::Save { .. }) {
+                // A manual save checks exclusions only. Its successful
+                // output is the same Arc, with no transformed copy.
+                0
             } else {
                 2 * FORMAT_LIMIT
             };

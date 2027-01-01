@@ -229,6 +229,31 @@ impl<H: Host> Session<H> {
             })
     }
     pub fn save_copy(&mut self, view: ViewKey) -> Result<(), Fault> {
+        // Releasing a target refreshes the view key, but keeps the reviewed
+        // request. Only that same preview may receive the save failure.
+        let request = self.preview().filter(|p| p.view == view).map(|p| p.request);
+        let result = self.request_save(view);
+        if let Err(fault) = result
+            && self.visible
+            && self.screen == Screen::Preview
+            && self.preview().is_some_and(|p| Some(p.request) == request)
+            && !self.busy()
+        {
+            self.report_save_failure(fault);
+        }
+        result
+    }
+    pub(super) fn report_save_failure(&mut self, fault: Fault) {
+        self.message = Some(match fault {
+            Fault::Busy if self.preview().is_some_and(|p| p.frozen) => {
+                "队列繁忙，副本未保存。目标已释放，请重新选择"
+            }
+            Fault::Busy => "队列繁忙，副本未保存，请稍后重试",
+            _ => fault.message(),
+        });
+        self.wake();
+    }
+    fn request_save(&mut self, view: ViewKey) -> Result<(), Fault> {
         if !self.can_save_copy() {
             return Err(Fault::Denied);
         }
@@ -261,7 +286,7 @@ impl<H: Host> Session<H> {
             return Ok(());
         }
         let stamp = self.reserve_entry()?;
-        self.enqueue(
+        self.try_enqueue(
             Command::Edit(Edit::SaveCopy {
                 stamp,
                 data,
@@ -272,10 +297,7 @@ impl<H: Host> Session<H> {
                 request,
             }),
             false,
-        );
-        if self.library_blocked() {
-            return Err(Fault::Unavailable);
-        }
+        )?;
         self.message = None;
         self.wake();
         Ok(())

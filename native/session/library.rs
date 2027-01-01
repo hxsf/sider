@@ -354,6 +354,9 @@ impl<H: Host> Session<H> {
         self.wake();
     }
     pub(super) fn enqueue(&mut self, cmd: Command, barrier: bool) {
+        let _ = self.try_enqueue(cmd, barrier);
+    }
+    pub(super) fn try_enqueue(&mut self, cmd: Command, barrier: bool) -> Result<(), Fault> {
         let capture = match &cmd {
             Command::Edit(Edit::Capture { generation, .. }) => Some(*generation),
             _ => None,
@@ -365,7 +368,7 @@ impl<H: Host> Session<H> {
         let rule_change = matches!(&cmd, Command::Edit(Edit::Rules { .. }));
         let template_change = matches!(&cmd, Command::Edit(Edit::Template(..)));
         let Some(lib) = self.local.worker.as_mut() else {
-            return;
+            return Err(Fault::Unavailable);
         };
         match lib.submit(cmd) {
             Ok(number) => {
@@ -390,9 +393,15 @@ impl<H: Host> Session<H> {
                     self.capture_issue = Some(Fault::Busy);
                     self.wake();
                 }
+                return Err(Fault::Busy);
             }
-            Err(error) => self.fail_library(error),
+            Err(Error::Refused(Fault::Busy)) => return Err(Fault::Busy),
+            Err(error) => {
+                self.fail_library(error);
+                return Err(Fault::Unavailable);
+            }
         }
+        Ok(())
     }
     fn fail_library(&mut self, error: Error) {
         self.local.mode = Mode::Failed(error);

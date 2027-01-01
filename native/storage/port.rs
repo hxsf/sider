@@ -98,28 +98,22 @@ impl Port {
                 | Command::Unlock
         );
         let capture = matches!(command, Command::Edit(Edit::Capture { .. }));
+        // Refuse a particular body on temporary queue pressure. A dead
+        // owner or a failed transaction remains a library failure.
+        let full = if capture || matches!(command, Command::Edit(Edit::SaveCopy { .. })) {
+            Error::Refused(Fault::Busy)
+        } else {
+            Error::Overloaded
+        };
         if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
         {
-            return Err(if capture {
-                Error::Refused(Fault::Busy)
-            } else {
-                Error::Overloaded
-            });
+            return Err(full);
         }
         let charge = if control {
             None
-        } else if capture {
-            Some(
-                self.budget
-                    .claim(Task::Capture, size)
-                    .ok_or(Error::Refused(Fault::Busy))?,
-            )
         } else {
-            Some(
-                self.budget
-                    .claim(Task::Edit, size)
-                    .ok_or(Error::Overloaded)?,
-            )
+            let task = if capture { Task::Capture } else { Task::Edit };
+            Some(self.budget.claim(task, size).ok_or(full)?)
         };
         self.number += 1;
         self.sender
@@ -129,7 +123,10 @@ impl Port {
                 number: self.number,
                 command,
             })
-            .map_err(|_| Error::Overloaded)?;
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => full,
+                mpsc::TrySendError::Disconnected(_) => Error::Io,
+            })?;
         self.bytes += size;
         self.count += 1;
         if let Some(charge) = charge {

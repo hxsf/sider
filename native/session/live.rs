@@ -330,7 +330,7 @@ impl<H: Host> Session<H> {
                 }
                 self.live.checking = None;
                 if let Some(data) = out.history {
-                    self.enqueue(
+                    if let Err(Fault::Busy) = self.try_enqueue(
                         Command::Edit(Edit::SaveCopy {
                             stamp,
                             data,
@@ -341,7 +341,12 @@ impl<H: Host> Session<H> {
                             request,
                         }),
                         false,
-                    );
+                    ) && self.screen == Screen::Preview
+                        && self.preview().is_some_and(|p| p.request == request)
+                        && !self.busy()
+                    {
+                        self.report_save_failure(Fault::Busy);
+                    }
                 } else if self.preview().is_some_and(|p| p.request == request) {
                     self.message = Some("已按规则阻止另存");
                 }

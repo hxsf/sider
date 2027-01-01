@@ -278,10 +278,8 @@ impl Panel {
             Edit::Template => self.open_fill(ui, s),
             Edit::Compose => self.begin_compose(ui, s, true),
             Edit::SaveCopy => {
-                if let Some(key) = s.selected.ready()
-                    && let Err(error) = s.save_copy(key)
-                {
-                    s.message = Some(error.message());
+                if let Some(key) = s.selected.ready() {
+                    let _ = s.save_copy(key);
                 }
             }
             Edit::Rule => match s.manual_rule() {
