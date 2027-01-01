@@ -56,6 +56,14 @@ pub(super) fn description(pic: PictureMeta) -> String {
     format!("{} · {} × {} 像素", pic.kind.label(), pic.width, pic.height)
 }
 
+/// Metadata alone can reject oversized markup. Only an explicit preview
+/// has the session's static-format verdict.
+pub(super) fn html_limit_note(row: &Entry) -> Option<String> {
+    use cliploom::transform::KEEP_HTML_LIMIT;
+    (row.html_bytes()? > KEEP_HTML_LIMIT)
+        .then(|| format!("HTML 超过 {} KiB 保留上限", KEEP_HTML_LIMIT / 1024))
+}
+
 pub(super) fn image(
     ui: &mut Ui<'_>,
     pic: PictureMeta,
@@ -220,7 +228,13 @@ impl Panel {
         );
     }
 
-    pub(super) fn format_switch(ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) -> bool {
+    pub(super) fn format_switch(
+        ui: &mut Ui<'_>,
+        s: &mut State,
+        row: &Entry,
+        w: f32,
+        ime: bool,
+    ) -> bool {
         let rich = s.rich_output();
         let allowed = s.can_keep_format();
         let stamp = s.selected.ready().map(|v| (v.session, v.entry, v.revision));
@@ -253,16 +267,26 @@ impl Panel {
                         }
                     }
                 });
+                let limit = html_limit_note(row);
                 let note = if rich && w < 540. {
                     "HTML 和纯文本 · 仅复制"
                 } else if rich {
                     "复制 HTML 和纯文本 · 不发送按键"
                 } else if s.busy() {
                     "正在确认纯文本输出…"
+                } else if let Some(limit) = limit.as_deref() {
+                    limit
+                } else if !cfg!(any(windows, target_os = "macos")) {
+                    "此平台不支持保留 HTML 格式"
+                } else if !allowed
+                    && s.preview()
+                        .is_some_and(|p| p.ready() && !p.has_steps() && !p.frozen)
+                {
+                    "HTML 未通过静态检查"
                 } else if !allowed {
-                    "此格式仅支持纯文本输出"
+                    "当前预览仅支持纯文本输出"
                 } else if w < 540. {
-                    "默认复制纯文本"
+                    "含 HTML · 默认复制纯文本"
                 } else {
                     "历史副本含 HTML · 默认复制纯文本"
                 };
@@ -270,7 +294,7 @@ impl Panel {
                     .text_color(if allowed || s.busy() { MUTED } else { WARN })
                     .text_size(13)
                     .w_fill()
-                    .truncate()
+                    .line_height(15)
                     .tooltip(note);
             });
         if switch {

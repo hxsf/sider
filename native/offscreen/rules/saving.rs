@@ -339,9 +339,9 @@ fn a_deleted_save_rule_cannot_be_relabelled_as_a_copy_rule() {
         let old = f.button("查看保存规则");
         delete_rule(&mut f);
         open_detail(&mut f, w);
-        assert!(f.exposed("历史副本 · 原规则已删除") && !f.exposed("复制时整理"));
+        assert!(f.exposed("历史副本 · 原规则已删除 · v1 · #1") && !f.exposed("复制时整理"));
         f.click("预览记录");
-        assert!(f.exposed("历史副本") && f.exposed("原规则已删除 · v1"));
+        assert!(f.exposed("历史副本") && f.exposed("原规则已删除 · v1 · #1"));
         assert!(!f.exposed("复制时已整理") && !f.exposed("保存时已移除 HTML"));
         assert!(!f.exposed("查看保存规则") && !f.exposed("查看复制规则"));
         assert!(!f.action(old, Action::Click));

@@ -169,7 +169,7 @@ impl Panel {
             .children(|ui| {
                 if format {
                     ui.row().h(12);
-                    if Self::format_switch(ui, s, w, ime) {
+                    if Self::format_switch(ui, s, &row, w, ime) {
                         return;
                     }
                     if s.rich_output() {
@@ -747,7 +747,8 @@ fn history_notes(ui: &mut Ui<'_>, s: &State, row: &Entry, ime: bool) -> Option<P
         line(ui);
         for &pin in &row.applied {
             let Some(spec) = s.rules().pinned(pin) else {
-                ui.text(format!("原规则已删除 · v{}", pin.revision))
+                ui.text(deleted_rule(pin))
+                    .w_fill()
                     .text_size(14)
                     .text_color(MUTED);
                 continue;

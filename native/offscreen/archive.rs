@@ -2,6 +2,9 @@
 //! windows, input and the local database here are synthetic.
 use super::*;
 
+#[cfg(any(windows, target_os = "macos"))]
+mod formats;
+
 const RECORDS: [&str; 11] = [
     "项目 · 整理发布说明",
     "项目 · 清点设备",

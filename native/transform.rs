@@ -504,10 +504,13 @@ pub(crate) fn render(step: &Instruction, last: &Payload) -> Result<Render, Strin
     Ok(out)
 }
 
+/// Limit for replaying a stored HTML fragment, independent of capture size.
+pub const KEEP_HTML_LIMIT: usize = 64 * 1024;
+
 /// Offer raw-format output only for the same bounded static subset as the
 /// offline converter. Other fragments remain available as approved text.
 pub(crate) fn can_keep_markup(html: &str) -> bool {
-    html.len() <= 64 * 1024 && markdown::convert(html).is_ok()
+    html.len() <= KEEP_HTML_LIMIT && markdown::convert(html).is_ok()
 }
 
 #[cfg(test)]

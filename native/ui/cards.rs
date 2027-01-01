@@ -1620,7 +1620,7 @@ impl Panel {
             return;
         }
         if row.has_html() && !s.demo && !s.is_draft() && !row.protected {
-            if Self::format_switch(ui, s, w, ime) {
+            if Self::format_switch(ui, s, &row, w, ime) {
                 return;
             }
             if s.rich_output() {
@@ -1633,16 +1633,16 @@ impl Panel {
         let mut quick = None;
         ui.row().w_fill().items_center().gap(10).children(|ui| {
             chip(ui, label, TEAL, PALE);
-            ui.text(format!(
-                "{}  ·  {}  ·  {} 字节",
-                source(&row),
-                age(&row),
-                plain.len()
-            ))
-            .text_size(13)
-            .text_color(MUTED)
-            .w_fill()
-            .truncate();
+            let app = source(&row);
+            let full = format!("{app}  ·  {}  ·  {} 字节", age(&row), plain.len());
+            let short =
+                (row.has_html() && w < 500.).then(|| format!("{app} · {} 字节", plain.len()));
+            ui.text(short.as_deref().unwrap_or(&full))
+                .text_size(13)
+                .text_color(MUTED)
+                .w_fill()
+                .truncate()
+                .tooltip(full);
             if let Some(name) = target.filter(|_| w >= 660.) {
                 hint(ui, format!("目标  {}", app_caption(name, 22)));
             } else if w > 540. && !s.demo {
@@ -1711,7 +1711,8 @@ impl Panel {
                     .text_size(14);
                     for &pin in &row.applied {
                         let Some(spec) = s.rules().pinned(pin) else {
-                            ui.text(format!("原规则已删除 · v{}", pin.revision))
+                            ui.text(deleted_rule(pin))
+                                .w_fill()
                                 .text_color(MUTED)
                                 .text_size(13);
                             continue;
@@ -1763,6 +1764,8 @@ impl Panel {
             "临时副本 · 返回时丢弃"
         } else if row.protected {
             "已应用保护 · 仅纯文本"
+        } else if s.can_keep_format() {
+            "当前选择纯文本"
         } else {
             "仅纯文本"
         };
@@ -2187,6 +2190,10 @@ pub(super) enum HistoryStage {
     Copy,
     Plain,
     Missing,
+}
+
+pub(super) fn deleted_rule(pin: cliploom::rules::Pin) -> String {
+    format!("原规则已删除 · v{} · #{}", pin.revision, pin.id)
 }
 
 /// Only a pinned save rule that really removed HTML is attached to the

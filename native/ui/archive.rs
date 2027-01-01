@@ -1306,12 +1306,14 @@ fn entry(
                 } else {
                     String::new()
                 };
-                let mut description = format!(
-                    "{label}{repeated}   {}   {}   {} 字节",
-                    cards::source(row),
-                    cards::age(row),
-                    row.size()
-                );
+                let source = cards::source(row);
+                let age = cards::age(row);
+                let size = row.size();
+                let mut description = if row.has_html() {
+                    format!("{label} · HTML{repeated}  {source}  {age}  {size} 字节")
+                } else {
+                    format!("{label}{repeated}   {source}   {age}   {size} 字节")
+                };
                 if s.current_group().is_none()
                     && let Some(group) = &row.group
                 {
@@ -1381,19 +1383,46 @@ fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
     let Some(data) = row.inline() else {
         return;
     };
+    if row.has_html() {
+        let stopped = s.recording == Recording::Stopped;
+        let limit = pictures::html_limit_note(row).map(|limit| {
+            let action = if stopped {
+                "已全部停止"
+            } else {
+                "仅可复制纯文本"
+            };
+            format!("{limit}，{action}")
+        });
+        let (note, color) = if let Some(limit) = limit.as_deref() {
+            (limit, WARN)
+        } else if stopped {
+            ("含 HTML · 已全部停止，仅可查看", MUTED)
+        } else {
+            ("含 HTML · 默认复制纯文本，预览时检查格式", MUTED)
+        };
+        ui.text(note)
+            .w_fill()
+            .text_size(13)
+            .line_height(18)
+            .text_color(color);
+    }
     if let Some(rgb) = swatch(&data.text) {
-        ui.row().h(46).w_fill().rounded(7).bg(rgb);
+        let short = row.has_html() && ui.window_size().1 < 400.;
+        ui.row()
+            .h(if short { 26 } else { 46 })
+            .w_fill()
+            .rounded(7)
+            .bg(rgb);
     }
     if !row.applied.is_empty() {
         let names = row
             .applied
             .iter()
             .map(|pin| {
-                let name = s
-                    .rules()
-                    .pinned(*pin)
-                    .map_or("原规则已删除", |spec| spec.name.as_str());
-                format!("{name} v{}", pin.revision)
+                s.rules().pinned(*pin).map_or_else(
+                    || cards::deleted_rule(*pin),
+                    |spec| format!("{} v{}", spec.name, pin.revision),
+                )
             })
             .collect::<Vec<_>>()
             .join(" → ");
