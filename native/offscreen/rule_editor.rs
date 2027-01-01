@@ -682,7 +682,7 @@ fn choosing_an_application_copies_only_its_exact_identifier_not_the_source_evide
         let row = f.state().row(id).unwrap();
         assert!(matches!(row.origin, Origin::Inferred(_)));
         assert_eq!(
-            t.evaluate(&row.data, &row.origin, None),
+            t.evaluate(row.inline().unwrap(), &row.origin, None),
             cliploom::rules::conditions::Truth::Unknown
         );
         assert_eq!(f.state().stats(), (1, 0, 0));

@@ -241,7 +241,7 @@ fn monitoring_waits_for_committed_controls_and_resumes_from_a_fresh_baseline() {
     r.publish("new sample");
     r.app.open(Invocation::default());
     let entry = r.app.selected_row().unwrap();
-    assert!(entry.protected && entry.data.text == "new •••");
+    assert!(entry.protected && entry.inline().unwrap().text == "new •••");
     assert_eq!(r.app.count(), 1);
     assert_eq!(r.host.0.lock().unwrap().reads, 1);
 }
@@ -525,6 +525,8 @@ fn a_late_load_preserves_the_screen_chosen_while_opening() {
 
 #[path = "library/actions.rs"]
 mod actions;
+#[path = "library/details.rs"]
+mod details;
 #[path = "library/mask.rs"]
 mod mask;
 #[path = "library/once.rs"]

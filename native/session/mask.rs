@@ -28,6 +28,7 @@ impl<H: Host> Session<H> {
     pub(super) fn cancel_mask_check(&mut self) {
         if self.mask_check.take().is_some() {
             self.workers.cancel_search();
+            self.reads.cancel_scan();
         }
     }
 
@@ -52,9 +53,7 @@ impl<H: Host> Session<H> {
         }
         self.discard_simulation();
         let lease = self.epoch().lease();
-        let token = self
-            .workers
-            .check_mask(mask.clone(), self.history.stored_rows());
+        let token = self.start_scan(mask.clone(), self.history.stored_rows(), true);
         self.mask_check = Some(Pending {
             token,
             scope: self.scope,

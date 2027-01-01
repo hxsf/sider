@@ -102,7 +102,7 @@ impl<H: Host> Session<H> {
         let item = Entry {
             id: 0,
             committed: 0,
-            data: Arc::new(data),
+            data: HistoryBody::resident(data),
             origin: Origin::Manual,
             protected: self.policy.mask.is_some() || original.is_some_and(|v| v.protected),
             seen: Instant::now(),
@@ -121,7 +121,7 @@ impl<H: Host> Session<H> {
         let item = Entry {
             id: 0,
             committed: 0,
-            data: Arc::new(Payload::plain(snapshot.data.text)),
+            data: HistoryBody::resident(Payload::plain(snapshot.data.text)),
             origin: snapshot.origin,
             protected: snapshot.protected,
             seen: Instant::now(),

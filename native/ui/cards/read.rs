@@ -110,7 +110,11 @@ impl Panel {
             s.cards();
             return;
         };
-        let plain = row.data.text.as_str();
+        let Some(data) = row.inline() else {
+            s.cards();
+            return;
+        };
+        let plain = data.text.as_str();
         let step = Self::suggestion(plain);
         let (kind, _, _, _) = classify(prefix(plain, 512));
         let title = if s.rich_output() {
@@ -136,7 +140,7 @@ impl Panel {
             self.app_icons.source(ui, &row.origin)
         };
         heading(ui, title, &context(s, &row), app.as_ref());
-        let format = row.data.html.is_some() && !s.demo && !s.is_draft() && !row.protected;
+        let format = row.has_html() && !s.demo && !s.is_draft() && !row.protected;
         let short = ui.window_size().1 < 515. || format || !row.applied.is_empty();
         let narrow = w < 950.;
         let history = !row.applied.is_empty();
@@ -540,7 +544,10 @@ fn original_excerpt(
     kind: Kind,
     short: bool,
 ) {
-    let plain = row.data.text.as_str();
+    let Some(data) = row.inline() else {
+        return;
+    };
+    let plain = data.text.as_str();
     let shown = prefix(plain, LIMIT);
     let default = if s.demo {
         Some("示例内容 · 不写入系统")
@@ -745,7 +752,7 @@ fn old_result(ui: &mut Ui<'_>, s: &State, armed: bool, short: bool) {
                     .text_size(16)
                     .line_height(24)
                     .w_fill();
-            } else if let Some(row) = s.selected_row().filter(|r| r.data.image.is_some()) {
+            } else if let Some(row) = s.selected_row().filter(|r| r.picture_meta().is_some()) {
                 ui.text(entry_summary(row)).w_fill().truncate();
             } else {
                 hint(ui, "旧结果已不可用");

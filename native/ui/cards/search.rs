@@ -528,9 +528,7 @@ impl Panel {
                     star: s.is_saved().then_some(!s.busy() && !s.is_saving() && !ime),
                     repeat: s.repeat_count(id),
                     bitmap: row
-                        .data
-                        .image
-                        .as_ref()
+                        .picture_meta()
                         .and_then(|_| self.pictures.bitmap(s, id, false)),
                 };
                 let new = self
@@ -622,9 +620,11 @@ impl Panel {
                 self.search_state.entered = s.selected.ready();
                 ui.clear_focus();
                 ui.request_repaint();
-            } else if ui.key_pressed(Key::Space) && s.selected.ready().is_some() {
+            } else if ui.key_pressed(Key::Space) && s.selected.ready().is_some() && detail_ready(s)
+            {
                 s.open_preview();
             } else if Self::actions_shortcut(ui)
+                && detail_ready(s)
                 && !s.picture_selected()
                 && s.selected.ready().is_some()
             {
@@ -636,9 +636,19 @@ impl Panel {
     fn dark_footer(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool, field: &Response) {
         let compact = w < 1000.;
         let selected = s.selected.ready();
+        // Loading replaces the ViewKey. Keep only the user's Tab destination
+        // for the same result. Permission to copy still needs a fresh frame
+        // and an explicit activation of the newly stamped button.
+        if self.detail_ready_frame == Some((s.scope, ui.elapsed()))
+            && let (Some(old), Some(now)) = (self.search_state.entered, selected)
+            && old.entry == now.entry
+            && old.session == now.session
+        {
+            self.search_state.entered = Some(now);
+        }
         let pending = s.new_items() > 0;
         let busy = ime || s.busy() || s.searching();
-        let enabled = selected.is_some() && !busy && !pending;
+        let enabled = selected.is_some() && detail_ready(s) && !busy && !pending;
         let (note, color) =
             if let Some(note) = s.library_note().or(s.message).or_else(|| s.rule_note()) {
                 (note.to_owned(), LIGHT)
@@ -648,6 +658,8 @@ impl Panel {
                 ("剪贴板已更新。刷新后重新选卡，只能复制。".into(), NOTICE)
             } else if s.searching() {
                 ("等待搜索结果…".into(), SUB)
+            } else if awaiting_detail(s) {
+                (selected_size(s), SUB)
             } else if let Some(row) = s.selected_row() {
                 let title = display_name(&entry_summary(row), if compact { 10 } else { 22 });
                 (
@@ -711,6 +723,12 @@ impl Panel {
         if !self.still_on_shelf(s) {
             return;
         }
+        if !pending && awaiting_detail(s) {
+            self.search_state.presented = None;
+            self.search_state.copy_focus = None;
+            detail_status(ui, s, ime, true);
+            return;
+        }
         if selected.is_some() && !pending {
             if ui.button("预览").small().ghost().disabled(busy).clicked() {
                 s.open_preview();
@@ -768,9 +786,9 @@ impl Panel {
         let ready = enabled && s.anchor_ready() && !s.target_available();
         let show_key = ready && self.search_state.copy_focus == selected;
         let copy = ui.key(("only-copy", stamp, ready), |ui| {
-            let plain = s.selected_row().is_some_and(|row| {
-                row.protected || row.data.html.is_some() || !row.applied.is_empty()
-            });
+            let plain = s
+                .selected_row()
+                .is_some_and(|row| row.protected || row.has_html() || !row.applied.is_empty());
             let title = match (plain, show_key) {
                 (true, true) => "复制纯文本   Enter",
                 (true, false) => "复制纯文本",
@@ -852,10 +870,10 @@ fn dark_card(
                 .bg(paint.bar)
                 .rounded_t(10)
                 .children(|ui| {
-                    let fallback = if row.data.image.is_some() {
+                    let fallback = if row.picture_meta().is_some() {
                         I::Image
                     } else {
-                        classify(prefix(&row.data.text, 512)).1
+                        card_kind(row).1
                     };
                     app_mark(ui, info.application.as_ref(), fallback, paint.text);
                     let label = source(row);
@@ -887,7 +905,7 @@ fn dark_card(
                 .pt(7)
                 .pb(10)
                 .children(|ui| {
-                    if let Some(pic) = &row.data.image {
+                    if let Some(pic) = row.picture_meta() {
                         pictures::thumbnail(ui, pic, info.bitmap.as_ref(), w - 10.);
                     } else {
                         ui.column()
@@ -896,7 +914,7 @@ fn dark_card(
                             .gap(11)
                             .overflow_hidden()
                             .children(|ui| {
-                                let text = prefix(&row.data.text, 512);
+                                let text = row.excerpt();
                                 ui.text(summary(text))
                                     .w_fill()
                                     .truncate()
@@ -918,14 +936,18 @@ fn dark_card(
                         .w_fill()
                         .items_center()
                         .children(|ui| {
-                            let label = if row.data.image.is_some() {
+                            let label = if row.picture_meta().is_some() {
                                 "图片"
-                            } else if row.data.html.is_some() {
+                            } else if row.has_html() {
                                 "富文本"
                             } else {
-                                classify(prefix(&row.data.text, 512)).2
+                                card_kind(row).2
                             };
-                            ui.text(label).w_fill().text_size(14).text_color(LIGHT);
+                            ui.text(label)
+                                .w_fill()
+                                .text_size(14)
+                                .text_color(LIGHT)
+                                .tooltip(size_label(row));
                             if info.repeat > 1 {
                                 ui.text(format!("×{}", info.repeat))
                                     .text_color(LIGHT)

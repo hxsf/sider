@@ -271,6 +271,8 @@ impl<H: Host> Session<H> {
             Ok(number) => {
                 if barrier {
                     self.local.floor = number;
+                    // Reads below this barrier will not reach the coordinator.
+                    self.reads.clear();
                 }
                 if rule_change {
                     self.local.rule_change = Some(number);
@@ -412,6 +414,7 @@ impl<H: Host> Session<H> {
             return;
         }
         match reply.result {
+            Ok(Response::Read(reply_data)) => self.receive_read(reply.number, reply_data),
             Ok(Response::PanelSaved(ok)) => self.panel_saved(reply.number, ok),
             Ok(Response::Locked | Response::NoChange) | Err(Error::Cancelled) => (),
             Ok(Response::CopyRefused(request, error)) => {
@@ -736,9 +739,11 @@ impl<H: Host> Session<H> {
         }
         self.workers.cancel_search();
         self.filter = None;
+        self.reads.cancel_scan();
         // Retire the row from this view immediately, including re-open and
         // callbacks queued before the command. The worker still owns the
         // last committed state and reports any failure to persist the edit.
+        self.reads.forget(id);
         self.history.remove(id);
         self.images.prune(&self.history);
         if self.is_saved() {

@@ -4,6 +4,7 @@ mod capabilities;
 pub use capabilities::{Availability, Capabilities, Capability};
 mod actions;
 mod compose;
+mod details;
 pub use compose::EDIT_LIMIT;
 mod library;
 mod live;
@@ -81,6 +82,7 @@ struct FieldPaste {
     deadline: Instant,
     lease: Lease,
     proof: Option<Meta>,
+    text: Option<String>,
 }
 struct Conflict {
     key: ViewKey,
@@ -120,6 +122,7 @@ pub struct Session<H: Host> {
     pub examples: Vec<Arc<Entry>>,
     history: History,
     local: Local,
+    reads: details::Reads,
     actions: actions::Actions,
     draft: compose::Draft,
     templates: crate::template::catalog::Catalog,
@@ -212,6 +215,7 @@ impl<H: Host> Session<H> {
             examples: examples(),
             history: History::default(),
             local: Local::default(),
+            reads: details::Reads::default(),
             actions: actions::Actions::default(),
             draft: compose::Draft::default(),
             templates: Default::default(),
@@ -590,9 +594,6 @@ impl<H: Host> Session<H> {
             self.history.get(id)
         }
     }
-    pub fn selected_row(&self) -> Option<&Arc<Entry>> {
-        self.selected.entry().and_then(|id| self.row(id))
-    }
     pub fn can_replace(&self) -> bool {
         self.workers.replace
             && !self.picture_selected()
@@ -657,6 +658,7 @@ impl<H: Host> Session<H> {
         self.cancel_mask_check();
         self.archive = false;
         self.images.clear();
+        self.reads.clear();
         self.discard_simulation();
         self.discard_draft();
         self.discard_preview();
@@ -823,6 +825,7 @@ impl<H: Host> Session<H> {
         self.cancel_once();
         self.cancel_mask_check();
         self.images.clear();
+        self.reads.clear();
         self.stop_active_rules();
         self.automation.last = None;
         self.discard_simulation();
@@ -1027,6 +1030,7 @@ impl<H: Host> Session<H> {
             self.forget()
         }
         self.freeze(self.anchor.is_some());
+        self.drive_detail();
         if self.anchor.is_none() {
             self.inspect()
         }
@@ -1156,60 +1160,19 @@ impl<H: Host> Session<H> {
             entry,
             lease,
             proof: None,
+            text: None,
             deadline: Instant::now() + IO_LIMIT,
         });
         Ok(token)
     }
     pub fn cancel_field_paste(&mut self) {
-        self.field = None
+        self.field = None;
+        self.reads.cancel_field();
     }
     pub fn field_pending(&self, token: u64) -> bool {
         self.field
             .as_ref()
             .is_some_and(|v| v.token == token && v.lease.valid() && Instant::now() < v.deadline)
-    }
-    pub fn take_field_paste(&mut self, token: u64) -> Option<String> {
-        let p = self.field.as_ref().filter(|p| p.token == token)?;
-        if !self.field_allowed()
-            || !p.lease.valid()
-            || Instant::now() >= p.deadline
-            || self.latest != Some((p.generation, p.entry))
-        {
-            self.cancel_field_paste();
-            return None;
-        }
-        let _ = p.proof.as_ref()?;
-        let p = self.field.take()?;
-        let proof = p.proof?;
-        let row = self.history.get(p.entry)?;
-        if row.data.image.is_some() {
-            return None;
-        }
-        if self.policy.allows(&proof).is_err()
-            || proof.own
-            || proof.generation != p.generation
-            || self.host.as_ref().and_then(Host::current_generation) != Some(p.generation)
-            || matches!(row.origin, Origin::Verified(_)) && proof.origin != row.origin
-        {
-            self.message = Some("剪贴板或授权已变化 · 未填入");
-            return None;
-        }
-        let original = Meta {
-            origin: row.origin.clone(),
-            ..proof
-        };
-        self.policy.allows(&original).ok()?;
-        if !p.lease.valid() || Instant::now() >= p.deadline || !self.field_allowed() {
-            return None;
-        }
-        Some(
-            row.data
-                .text
-                .chars()
-                .take(256)
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect(),
-        )
     }
     pub fn apply_filter(&mut self) {
         if self.checking_mask() {
@@ -1222,6 +1185,8 @@ impl<H: Host> Session<H> {
         self.cancel_field_paste();
         self.cancel_conflict();
         self.selected.select(None);
+        self.reads.cancel_scan();
+        self.drive_detail();
         self.filter = None;
         self.message = None;
         if self.query.is_empty() {
@@ -1235,7 +1200,7 @@ impl<H: Host> Session<H> {
             .iter()
             .filter_map(|&id| self.row(id).cloned())
             .collect();
-        self.filter = Some(self.workers.search(self.query.clone(), rows));
+        self.filter = Some(self.start_scan(self.query.clone(), rows, false));
     }
     pub fn select(&mut self, id: u64) {
         self.cancel_copy_dismissal();
@@ -1245,6 +1210,7 @@ impl<H: Host> Session<H> {
             self.discard_draft();
             self.discard_preview();
             self.selected.select(Some(id));
+            self.drive_detail();
             self.message = None;
         }
     }
@@ -1382,7 +1348,10 @@ impl<H: Host> Session<H> {
             }
         };
         let entry = self.row(view.entry).ok_or(Fault::Expired)?;
-        if entry.data.image.is_some() && (intent != Intent::Copy || !self.can_copy_image()) {
+        if self.selected_row().is_none() {
+            return Err(Fault::Busy);
+        }
+        if entry.picture_meta().is_some() && (intent != Intent::Copy || !self.can_copy_image()) {
             return Err(Fault::Denied);
         }
         if self.rich_output() && (intent != Intent::Copy || !self.can_keep_format()) {
@@ -2070,6 +2039,7 @@ impl<H: Host> Session<H> {
             }
         }
         self.prune_history();
+        self.drive_reads();
         self.advance();
         self.recover_access()
     }
@@ -2099,7 +2069,7 @@ pub fn examples() -> Vec<Arc<Entry>> {
         Arc::new(Entry {
             id: i as u64 + 1,
             committed: i as u64 + 1,
-            data: Arc::new(Payload::plain(text)),
+            data: HistoryBody::resident(Payload::plain(text)),
             origin: Origin::Verified(app.into()),
             seen: Instant::now() - Duration::from_secs((i * i * 33) as u64),
             protected: false,

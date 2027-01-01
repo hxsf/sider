@@ -67,6 +67,28 @@ fn append(db: &mut Database, body: &str) -> u64 {
     id
 }
 
+fn detail(db: &Database, id: u64) -> Arc<Payload> {
+    use crate::{
+        platform::Permit,
+        storage::{Read, ReadResult},
+    };
+    let valid: Permit = Arc::new(|| true);
+    let row = db.state.history.get(id).unwrap();
+    let ReadResult::Detail(complete) = db.read(Read::Detail(row.clone()), &valid).unwrap() else {
+        panic!("missing detail")
+    };
+    assert_eq!(
+        (
+            complete.id,
+            complete.committed,
+            complete.content_key(),
+            complete.protected
+        ),
+        (row.id, row.committed, row.content_key(), row.protected)
+    );
+    complete.inline().unwrap().clone()
+}
+
 #[test]
 fn saved_library_reopens_with_order_settings_groups_and_shared_data() {
     let tmp = Fixture::new();
@@ -107,7 +129,8 @@ fn saved_library_reopens_with_order_settings_groups_and_shared_data() {
     db.save(next, || true).unwrap();
     let row = db.state.history.get(a).unwrap();
     assert!(row.favorite && row.group.as_deref() == Some("private-test-group"));
-    assert!(row.data.text == SENTINEL && row.data.html.as_deref() == Some("<b>demo</b>"));
+    let data = detail(&db, a);
+    assert!(data.text == SENTINEL && data.html.as_deref() == Some("<b>demo</b>"));
     assert!(db.state.history.get(b).is_none());
     let mut next = db.state.clone();
     assert!(next.history.remove(a));
@@ -371,7 +394,7 @@ fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_referenc
     assert!(!files.windows(raw.len()).any(|b| b == raw.as_ref()));
     let (mut db, dirty) = Database::open(&tmp.file(), &key, ID, false).unwrap();
     assert!(!dirty && db.state.settings.images);
-    assert!(db.state.history.get(a).unwrap().data.as_ref() == &payload);
+    assert!(detail(&db, a).as_ref() == &payload);
     assert!(db.state.history.get(b).unwrap().favorite);
     let mut next = db.state.clone();
     next.settings.images = false;
@@ -387,18 +410,7 @@ fn saved_png_round_trip_respects_user_choice_and_collects_only_the_last_referenc
     db.finish().unwrap();
     let (mut db, _) = Database::open(&tmp.file(), &key, ID, false).unwrap();
     assert!(!db.state.settings.images);
-    assert!(
-        db.state
-            .history
-            .get(b)
-            .unwrap()
-            .data
-            .image
-            .as_ref()
-            .unwrap()
-            .render(320)
-            .is_ok()
-    );
+    assert!(detail(&db, b).image.as_ref().unwrap().render(320).is_ok());
     let mut next = db.state.clone();
     next.history.remove(b);
     db.save(next, || true).unwrap();
@@ -444,4 +456,5 @@ fn incomplete_profile_is_identified_and_preserved_instead_of_reporting_disk_pres
     assert_eq!(fs::read(data).unwrap(), b"incomplete fixture");
 }
 
+mod lazy;
 mod migration;

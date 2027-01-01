@@ -7,6 +7,11 @@ use std::path::Path;
 pub(super) fn save(f: &mut Fixture, dir: &Path, name: &str) {
     f.ctx.input.pointer = None;
     f.frame();
+    save_current(f, dir, name);
+}
+
+// Capture an already rendered pass, without pumping the detail reader.
+pub(super) fn save_current(f: &Fixture, dir: &Path, name: &str) {
     let image = f.surface.snapshot();
     let pixels: Vec<u8> = image
         .pixels

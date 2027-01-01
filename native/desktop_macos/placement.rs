@@ -195,7 +195,10 @@ impl Placement {
             Step::Open => {
                 assert_eq!(s.screen, Screen::Cards);
                 assert_eq!(s.stats(), (1, 0, 0));
-                assert!(s.selected_row().is_some_and(|row| row.data.text == LINK));
+                assert!(
+                    s.selected_row()
+                        .is_some_and(|row| row.inline().unwrap().text == LINK)
+                );
                 check_footer(window, ctx);
                 click(ctx, "预览  Space");
                 self.step = Step::Preview;
@@ -250,7 +253,10 @@ impl Placement {
                 // first placement into a passing result.
                 assert_eq!(s.screen, Screen::Cards);
                 assert!(s.visible && s.preview().is_none() && s.count() == 1);
-                assert!(s.selected_row().is_some_and(|row| row.data.text == LINK));
+                assert!(
+                    s.selected_row()
+                        .is_some_and(|row| row.inline().unwrap().text == LINK)
+                );
                 assert_eq!((s.stats(), s.verified_writes()), ((1, 1, 0), 1));
                 let (gap, clearance) = check_footer(window, ctx);
                 println!(

@@ -143,7 +143,10 @@ impl Review {
         assert_eq!(b.private.generation(), Some(self.generation));
         assert_eq!((s.stats(), s.count()), ((1, 0, 0), 1));
         assert!(s.target_available() && s.target_name() == Some(TARGET));
-        assert!(s.selected_row().is_some_and(|row| row.data.text == LINK));
+        assert!(
+            s.selected_row()
+                .is_some_and(|row| row.inline().unwrap().text == LINK)
+        );
         let frame = window.frame();
         let work = window.screen().unwrap().visibleFrame();
         assert!(

@@ -254,7 +254,7 @@ impl Panel {
                         if ui
                             .menu_item("设置分组")
                             .icon(I::Folder)
-                            .disabled(selected.is_none() || s.is_saving())
+                            .disabled(selected.is_none() || s.is_saving() || s.detail_loading())
                             .clicked()
                         {
                             next = Some(More::Group);
@@ -275,7 +275,7 @@ impl Panel {
                         .menu_item("删除此条")
                         .icon(I::Trash)
                         .danger()
-                        .disabled(selected.is_none() || s.is_saving())
+                        .disabled(selected.is_none() || s.is_saving() || s.detail_loading())
                         .clicked()
                     {
                         next = Some(More::Delete);

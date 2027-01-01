@@ -12,7 +12,7 @@ use crate::{
 use std::{
     env,
     ffi::{CStr, OsStr},
-    io::Read,
+    io::Read as _,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -275,10 +275,25 @@ fn reopen_media_profile() {
     assert_eq!(rows.len(), 2);
     for (i, expected) in samples().into_iter().enumerate() {
         let row = &rows[1 - i];
-        assert!(row.id == i as u64 + 1 && *row.data == expected);
+        assert!(row.id == i as u64 + 1 && row.inline().is_none());
+        let Response::Read(Ok(ReadResult::Detail(complete))) = worker
+            .execute(Command::Read(Read::Detail(row.clone()), Arc::new(|| true)))
+            .unwrap()
+        else {
+            panic!("missing guest detail");
+        };
+        assert!(complete.id == row.id && complete.inline().unwrap().as_ref() == &expected);
         assert!(row.origin == Origin::Verified("synthetic.editor".into()));
     }
-    let pic = rows[0].data.image.as_ref().unwrap();
+    let Response::Read(Ok(ReadResult::Thumbnail(pic))) = worker
+        .execute(Command::Read(
+            Read::Thumbnail(rows[0].clone()),
+            Arc::new(|| true),
+        ))
+        .unwrap()
+    else {
+        panic!("missing guest thumbnail");
+    };
     let raster = pic.render(320).unwrap();
     assert!((raster.width, raster.height) == (2, 1) && *raster.rgba == PIXELS);
     assert_eq!(state.rules.entries.len(), 1);

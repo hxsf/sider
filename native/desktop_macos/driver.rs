@@ -590,14 +590,17 @@ impl App for Probe {
                 return;
             }
             Phase::Open if s.screen == Screen::Cards && s.count() == 2 => {
-                assert!(s.selected_row().is_some_and(|r| r.data.text == SECOND));
+                assert!(
+                    s.selected_row()
+                        .is_some_and(|r| r.inline().unwrap().text == SECOND)
+                );
                 assert_eq!(s.stats(), (2, 0, 0));
                 click(ctx, "下一条");
                 self.stage = Phase::Select;
             }
             Phase::Select
                 if s.selected_row()
-                    .is_some_and(|r| r.data.text == FIRST && r.data.html.is_some()) =>
+                    .is_some_and(|r| r.inline().unwrap().text == FIRST && r.has_html()) =>
             {
                 click(ctx, "复制纯文本");
                 self.stage = Phase::Copy;

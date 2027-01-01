@@ -546,9 +546,7 @@ impl Panel {
                         let on = s.selected.entry() == Some(id);
                         let repeat = if s.demo { 1 } else { s.repeat_count(id) };
                         let bitmap = row
-                            .data
-                            .image
-                            .as_ref()
+                            .picture_meta()
                             .and_then(|_| self.pictures.bitmap(s, id, false));
                         let result = ui.key(id, |ui| {
                             card(
@@ -624,6 +622,7 @@ impl Panel {
             return;
         }
         let enabled = s.selected.ready().is_some()
+            && detail_ready(s)
             && !s.busy()
             && (!reviewing
                 || s.preview()
@@ -654,6 +653,10 @@ impl Panel {
                     }
                 }
                 if count > 0 && self.library.is_none() {
+                    if awaiting_detail(s) {
+                        detail_status(ui, s, ime, false);
+                        return;
+                    }
                     if !stacked {
                         if !desktop {
                             keyboard &= self.action_entry(ui, s, w);
@@ -825,6 +828,8 @@ impl Panel {
             )
         } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
             ("请重新选择要使用的记录".into(), MUTED)
+        } else if awaiting_detail(s) {
+            (selected_size(s), MUTED)
         } else if s.picture_selected() && s.may_fill_empty() {
             (pictures::copy_note(s).into(), MUTED)
         } else if s.recording == Recording::Paused {
@@ -904,6 +909,7 @@ impl Panel {
             && !s.demo
             && s.recording == Recording::On
             && s.selected.ready().is_some()
+            && detail_ready(s)
             && s.anchor_ready();
         if desktop
             && normal
@@ -1294,6 +1300,7 @@ impl Panel {
     }
 
     pub(super) fn actions(&mut self, ui: &mut Ui<'_>, s: &mut State, enabled: bool, w: f32) {
+        let enabled = enabled && detail_ready(s);
         if s.picture_selected() || s.rich_output() {
             Self::copy_representation(ui, s, enabled);
             return;
@@ -1349,9 +1356,9 @@ impl Panel {
                 let overlay = w >= 1000. && ui.window_size().1 >= 506. && self.wants_rule_shelf(s);
                 let desktop = overlay || w >= 1000. && s.screen == Screen::Cards && !s.in_archive();
                 let archive = s.in_archive() && s.screen == Screen::Cards && w >= 860.;
-                let plain_only = s.selected_row().is_some_and(|row| {
-                    row.protected || row.data.html.is_some() || !row.applied.is_empty()
-                });
+                let plain_only = s
+                    .selected_row()
+                    .is_some_and(|row| row.protected || row.has_html() || !row.applied.is_empty());
                 let original = s.screen == Screen::Preview
                     && !self.in_actions(s)
                     && w >= 850.
@@ -1521,7 +1528,11 @@ impl Panel {
             s.cards();
             return;
         };
-        let plain = &row.data.text;
+        let Some(data) = row.inline() else {
+            s.cards();
+            return;
+        };
+        let plain = &data.text;
         let (kind, _, label, _) = classify(prefix(plain, 512));
         let title = match (s.demo, kind) {
             _ if s.rich_output() => "富文本副本",
@@ -1536,7 +1547,7 @@ impl Panel {
         if s.screen != Screen::Preview || !s.visible || s.editing_copy() || self.fill.is_some() {
             return;
         }
-        if row.data.html.is_some() && !s.demo && !s.is_draft() && !row.protected {
+        if row.has_html() && !s.demo && !s.is_draft() && !row.protected {
             if Self::format_switch(ui, s, w, ime) {
                 return;
             }
@@ -1664,6 +1675,7 @@ impl Panel {
         msg: &str,
     ) {
         let enabled = !s.busy()
+            && detail_ready(s)
             && if s.picture_selected() {
                 s.selected.ready().is_some()
             } else {
@@ -1776,7 +1788,7 @@ impl Panel {
                 })
                 .w_fill()
                 .text_color(MUTED);
-                if let Some(row) = s.selected_row().filter(|row| row.data.image.is_some()) {
+                if let Some(row) = s.selected_row().filter(|row| row.picture_meta().is_some()) {
                     ui.text(entry_summary(row))
                         .w_fill()
                         .truncate()
@@ -1840,6 +1852,78 @@ enum Kind {
     Color(Color),
     Command,
     Text,
+}
+
+// A selection survives asynchronous loading. Only the full payload can
+// enable preview, transformations or output. Never use an excerpt as input.
+pub(super) fn detail_ready(s: &State) -> bool {
+    s.selected_row().is_some_and(|row| row.inline().is_some())
+}
+
+pub(super) fn awaiting_detail(s: &State) -> bool {
+    s.selected.entry().is_some() && !detail_ready(s)
+}
+
+pub(super) fn selected_size(s: &State) -> String {
+    let Some(row) = s.selected.entry().and_then(|id| s.row(id)) else {
+        return String::new();
+    };
+    size_label(row)
+}
+
+pub(super) fn size_label(row: &Entry) -> String {
+    if let Some(html) = row.html_bytes() {
+        format!("文字 {} 字节 · HTML {} 字节", row.text_bytes(), html)
+    } else {
+        format!("{} 字节", row.size())
+    }
+}
+
+pub(super) fn detail_status(ui: &mut Ui<'_>, s: &mut State, ime: bool, dark: bool) {
+    let failed = s.detail_failed();
+    let status = if failed {
+        "正文读取失败"
+    } else if s.detail_loading() {
+        "正在读取正文…"
+    } else {
+        "正文暂不可用"
+    };
+    let color = if dark {
+        ui.theme().foreground
+    } else if failed {
+        WARN
+    } else {
+        MUTED
+    };
+    ui.text(status)
+        .text_size(14)
+        .font_medium()
+        .text_color(color);
+    if failed {
+        let stamp = s.selected.ready().map(|v| (v.session, v.entry, v.revision));
+        if ui.key(("detail-retry", stamp), |ui| {
+            ui.button("重试读取")
+                .outline()
+                .small()
+                .icon(I::Refresh)
+                .disabled(ime || s.busy() || s.searching() || stamp.is_none())
+                .clicked()
+        }) {
+            s.retry_detail();
+            ui.request_repaint();
+        }
+    }
+}
+
+// A prefix can be displayed as a title, but cannot establish the format
+// of the whole value. Defer special formatting to complete text.
+fn card_kind(row: &Entry) -> (Kind, I, &'static str, Color) {
+    let sample = row.excerpt();
+    classify(if row.text_bytes() == sample.len() {
+        sample
+    } else {
+        ""
+    })
 }
 
 fn classify(text: &str) -> (Kind, I, &'static str, Color) {
@@ -1909,10 +1993,8 @@ pub(super) fn summary(text: &str) -> &str {
         .unwrap_or("空白文字")
 }
 pub(super) fn entry_summary(row: &Entry) -> String {
-    row.data.image.as_ref().map_or_else(
-        || summary(&row.data.text).to_owned(),
-        |picture| pictures::description(picture),
-    )
+    row.picture_meta()
+        .map_or_else(|| summary(row.excerpt()).to_owned(), pictures::description)
 }
 pub(super) fn source(row: &Entry) -> String {
     short_name(row.origin.application_name(), 24, "未知")
@@ -2156,8 +2238,8 @@ fn card(
     } = info;
     let paint = CardPaint::for_icon(application.as_ref(), false);
     let mut toggle = false;
-    let text = prefix(&row.data.text, 512);
-    let (kind, icon, label, tint) = if let Some(picture) = &row.data.image {
+    let text = row.excerpt();
+    let (kind, icon, label, tint) = if let Some(picture) = row.picture_meta() {
         (
             Kind::Picture,
             I::Image,
@@ -2165,7 +2247,7 @@ fn card(
             Color::hex(0x7051a4),
         )
     } else {
-        classify(text)
+        card_kind(row)
     };
     // U01 keeps a visible strip of the shelf between the card and outline.
     // Reserve the same geometry for every card so selection never moves text.
@@ -2237,7 +2319,7 @@ fn card(
                         .children(|ui| {
                             match kind {
                                 Kind::Picture => {
-                                    if let Some(picture) = &row.data.image {
+                                    if let Some(picture) = row.picture_meta() {
                                         pictures::thumbnail(ui, picture, bitmap.as_ref(), width);
                                     }
                                 }
@@ -2330,16 +2412,17 @@ fn card(
                                     let label = match kind {
                                         Kind::Json => "JSON",
                                         Kind::Picture => "图片",
-                                        Kind::Text if row.data.html.is_some() && !demo => "富文本",
+                                        Kind::Text if row.has_html() && !demo => "富文本",
                                         _ => label,
                                     };
                                     let info = if let Some(group) = &row.group {
                                         format!("{label} · {}", display_name(group, 16))
-                                    } else if let Some(image) = &row.data.image {
+                                    } else if let Some(image) = row.picture_meta() {
                                         pictures::description(image)
                                     } else {
                                         label.into()
                                     };
+                                    let info = format!("{info} · {}", size_label(row));
                                     if let Some(note) = badge {
                                         ui.text(label)
                                             .text_size(14)

@@ -391,7 +391,7 @@ fn repeated_large_text_restores_and_matches_each_event_in_frozen_order() {
     use cliploom::model::{Entry, PERSISTENT_LIMIT, now_ms};
 
     let (w, _) = launch(Board::new(), None);
-    let data = Arc::new(Payload::plain(format!(
+    let data = cliploom::model::HistoryBody::resident(Payload::plain(format!(
         "{}末尾 ＡＢＣ",
         "中文 sample 1234 🧪 ".repeat(14_000)
     )));

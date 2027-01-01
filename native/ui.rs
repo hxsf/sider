@@ -171,6 +171,8 @@ pub struct Panel {
     field: Option<(u64, usize, usize)>,
     first: usize,
     digits: cards::Digits,
+    detail_waiting: Option<(u64, u64)>,
+    detail_ready_frame: Option<(u64, std::time::Duration)>,
     scroll: cards::DeckScroll,
     search_state: cards::search::Shelf,
     #[cfg(test)]
@@ -449,7 +451,29 @@ impl Panel {
         let scope = self.scope(s);
         self.app_icons.begin(s);
         self.pictures.begin();
+        // A key queued against a placeholder must not activate the fresh
+        // payload in the same frame. CPUI replays keys after Tab in later
+        // layout passes. Its elapsed time stays fixed across those passes.
+        if let Some((scope, id)) = self.detail_waiting.take()
+            && scope == s.scope
+            && s.selected.entry() == Some(id)
+            && cards::detail_ready(s)
+        {
+            self.detail_ready_frame = Some((scope, ui.elapsed()));
+        }
+        if self.detail_ready_frame == Some((s.scope, ui.elapsed()))
+            && s.screen == Screen::Cards
+            && !self.editing
+            && self.library.is_none()
+            && !s.editing_copy()
+        {
+            ui.take_key(Key::Enter);
+            ui.take_key(Key::Space);
+        }
         self.draw_page(ui, s);
+        if s.visible && s.screen == Screen::Cards && cards::awaiting_detail(s) {
+            self.detail_waiting = s.selected.entry().map(|id| (s.scope, id));
+        }
         self.pictures.finish(s.visible && self.scope(s) == scope);
     }
 

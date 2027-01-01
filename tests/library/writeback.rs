@@ -68,7 +68,10 @@ fn explicit_opt_in_combines_system_steps_once_without_recapturing_our_generation
     r.publish(INPUT);
     no_write(&r, INPUT);
     r.app.open(Invocation::default());
-    assert_eq!(r.app.selected_row().unwrap().data.text, HISTORY);
+    assert_eq!(
+        r.app.selected_row().unwrap().inline().unwrap().text,
+        HISTORY
+    );
 
     r.app.show_settings();
     arm(&mut r);
@@ -83,7 +86,10 @@ fn explicit_opt_in_combines_system_steps_once_without_recapturing_our_generation
     }
     assert!(!r.app.visible);
     r.app.open(Invocation::default());
-    assert_eq!(r.app.selected_row().unwrap().data.text, HISTORY);
+    assert_eq!(
+        r.app.selected_row().unwrap().inline().unwrap().text,
+        HISTORY
+    );
 
     // The owned generation must retire the previous observation without
     // reading a new body. A pending metadata-only field proof lets us wait
@@ -137,7 +143,7 @@ fn blocked_copy_never_rewrites_and_pausing_ordinary_rules_keeps_the_exclusion() 
     }
     r.publish(INPUT);
     r.app.open(Invocation::default());
-    assert_eq!(r.app.selected_row().unwrap().data.text, INPUT);
+    assert_eq!(r.app.selected_row().unwrap().inline().unwrap().text, INPUT);
     no_write(&r, INPUT);
     assert_eq!(r.app.stats(), (3, 0, 0));
 }
@@ -155,7 +161,10 @@ fn invoking_the_panel_before_accepting_capture_revokes_the_rewrite_not_the_histo
     assert_eq!(r.app.rule_note(), Some("历史已保存，已跳过本次回写"));
     no_write(&r, INPUT);
     r.app.open(Invocation::default());
-    assert_eq!(r.app.selected_row().unwrap().data.text, HISTORY);
+    assert_eq!(
+        r.app.selected_row().unwrap().inline().unwrap().text,
+        HISTORY
+    );
     r.app.dismiss();
     r.publish(" FRESH ");
     r.until(|s| s.rule_note() == Some("历史和剪贴板已分别处理"));
@@ -226,12 +235,15 @@ fn newer_observation_before_pump_retires_the_first_system_candidate_only() {
     assert_eq!(delivered.recv_timeout(Duration::from_secs(10)).unwrap(), 2);
     r.until(|s| s.count() == 2 && !s.is_saving());
     r.app.open(Invocation::default());
-    assert_eq!(r.app.selected_row().unwrap().data.text, "newer");
+    assert_eq!(
+        r.app.selected_row().unwrap().inline().unwrap().text,
+        "newer"
+    );
     assert!(
         r.app
             .matching()
             .iter()
-            .any(|&id| r.app.row(id).unwrap().data.text == HISTORY)
+            .any(|&id| r.app.row(id).unwrap().inline().unwrap().text == HISTORY)
     );
     assert_eq!(r.app.stats(), (2, 0, 0));
     no_write(&r, "newer");

@@ -51,6 +51,7 @@ fn hidden_group_draft_cannot_reopen_or_reuse_the_paste_target() {
     f.wait(Session::primed);
     f.toggle();
     f.toggle();
+    f.wait(|s| s.selected_row().is_some());
     assert!(f.state().target_available());
     manage(&mut f, 360.);
     assert!(f.state().target_name().is_none());
@@ -83,7 +84,7 @@ fn ready(w: f32, h: f32) -> Fixture {
         f.publish(text);
     }
     f.toggle();
-    f.wait(|s| !s.is_saving() && s.matching().len() == 5);
+    f.wait(|s| !s.is_saving() && s.matching().len() == 5 && s.selected_row().is_some());
     assert_eq!(f.state().count(), 6);
     let repeated = f.state().matching()[1];
     assert_eq!(f.state().repeat_count(repeated), 2);
@@ -177,7 +178,7 @@ fn paused_masked_library() -> Fixture {
 fn masked_favorite(f: &Fixture) {
     let row = f.state().row(1).unwrap();
     assert!(row.favorite && row.protected && row.group.as_deref() == Some("项目资料"));
-    assert!(row.data.text == "item •••" && row.data.html.is_none());
+    assert!(row.inline().unwrap().text == "item •••" && !row.has_html());
     assert!(f.state().is_saved() && f.state().recording == Recording::Paused);
     assert_eq!(f.state().stats(), (1, 0, 0));
 }
@@ -380,6 +381,7 @@ fn deletion_cannot_follow_another_selection() {
     f.shell.session.as_mut().unwrap().select(second);
     f.release();
     assert_eq!(f.state().count(), 6);
+    f.wait(|s| s.selected_row().is_some());
     f.click("删除此条");
     assert!(!f.action(stale, Action::Click));
     f.click("取消");
@@ -456,6 +458,7 @@ fn identical_copy_only_increments_the_card_badge_after_refresh() {
     f.publish("周会记录");
     f.publish("周会记录");
     f.toggle();
+    f.wait(|s| s.selected_row().is_some());
     let old = f.state().selected.ready().unwrap();
     assert!(f.exposed("×2"));
 
@@ -569,6 +572,7 @@ fn export_library_ui() {
         input(&mut f, "搜索文字或来源", "项目");
         f.wait(|s| !s.searching() && s.matching().len() == 2);
         f.key(InputKey::Enter);
+        f.wait(|s| s.selected_row().is_some());
         capture(&mut f, "search");
         manage(&mut f, w);
         capture(&mut f, "organize");

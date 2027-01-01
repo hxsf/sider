@@ -1,7 +1,7 @@
 //! Migration only, inside the existing per-profile exclusive worker lock.
 //! Never copy a live SQLite file with filesystem reads. SQLCipher keys BOTH
 //! connections before sqlite3_backup writes the first page to the private copy.
-use super::{Database, Error, History, connect, sql, unsigned};
+use super::{Database, Error, History, connect, unsigned};
 use rusqlite::{
     Connection,
     backup::{Backup, StepResult},
@@ -191,7 +191,12 @@ impl Recovery {
         sync_directory(&self.saved)
     }
 
-    pub(super) fn complete(&self, db: &Connection, history: &History) -> Result<(), Error> {
+    pub(super) fn complete(
+        &self,
+        db: &Connection,
+        history: &History,
+        key: &[u8; 32],
+    ) -> Result<(), Error> {
         integrity(db)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != 3 {
@@ -220,20 +225,17 @@ impl Recovery {
             return Err(Error::Recovery);
         }
         if let Some(entry) = expected.first() {
-            let matches = db.query_row(
-                "SELECT c.body,c.markup,p.encoded FROM events e JOIN content c ON c.id=e.content_id
-                 LEFT JOIN pictures p ON p.content_id=c.id WHERE e.id=?1",
-                [sql(entry.id)?],
-                |row| {
-                    Ok(row.get::<_, String>(0)? == entry.data.text
-                        && row.get::<_, Option<String>>(1)? == entry.data.html
-                        && row.get_ref(2)?.as_blob_or_null().ok()
-                            == Some(entry.data.image.as_ref().map(|i| i.bytes.as_ref())))
-                },
-            )?;
-            if !matches {
+            // Compare the migrated sample to the sealed original. No other
+            // entry is materialized here, even for a large image collection.
+            let source = connect(Some(&self.saved), false, key)?;
+            let content = entry.content_key().ok_or(Error::Recovery)?;
+            let old =
+                super::summary::payload(&source, content, super::table(&source, "pictures")?)?;
+            let migrated = super::summary::payload(db, content, true)?;
+            if old != migrated || migrated.1 != entry.protected {
                 return Err(Error::Recovery);
             }
+            source.close().map_err(|_| Error::Io)?;
         }
         fs::remove_file(&self.saved)?;
         sync_directory(&self.saved)

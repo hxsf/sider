@@ -12,7 +12,7 @@ fn row(id: u64, created_ms: u64, favorite: bool) -> Arc<Entry> {
     Arc::new(Entry {
         id,
         committed: id,
-        data: Arc::new(Payload::plain("sample")),
+        data: cliploom::model::HistoryBody::resident(Payload::plain("sample")),
         origin: Origin::Verified("Editor".into()),
         seen: Instant::now(),
         protected: false,
@@ -21,6 +21,30 @@ fn row(id: u64, created_ms: u64, favorite: bool) -> Arc<Entry> {
         group: None,
         applied: vec![],
     })
+}
+
+#[test]
+fn a_local_excerpt_is_bounded_on_utf8_but_never_replaces_a_complete_payload() {
+    let mut h = History::default();
+    let text = format!("{}界后半段", "a".repeat(511));
+    let body = Payload {
+        text,
+        html: Some("<b>正文</b>".into()),
+        image: None,
+    };
+    let id = h.insert(body.clone(), Origin::Unknown, false).unwrap();
+    let row = h.get(id).unwrap();
+    assert_eq!(row.excerpt(), "a".repeat(511));
+    assert_eq!(row.text_bytes(), body.text.len());
+    assert_eq!(row.html_bytes(), body.html.as_ref().map(String::len));
+    assert!(row.has_html() && row.picture_meta().is_none() && row.content_key().is_none());
+    assert_eq!(row.size(), body.size());
+    assert!(row.inline().unwrap().as_ref() == &body);
+    assert!(matches!(
+        row.hydrated(Arc::new(Payload::plain(row.excerpt()))),
+        Err(Fault::Invalid)
+    ));
+    assert!(row.hydrated(Arc::new(body)).is_ok());
 }
 
 #[test]
@@ -245,7 +269,11 @@ fn restore_rejects_invalid_rows_instead_of_silently_reordering_or_repairing_them
     let mut protected = row(1, now, false);
     let entry = Arc::make_mut(&mut protected);
     entry.protected = true;
-    Arc::make_mut(&mut entry.data).html = Some("markup".into());
+    entry.data = cliploom::model::HistoryBody::resident(Payload {
+        text: "sample".into(),
+        html: Some("markup".into()),
+        image: None,
+    });
     assert!(matches!(
         History::from_parts(1, vec![protected]),
         Err(Fault::Sensitive)

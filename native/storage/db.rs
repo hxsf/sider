@@ -1,9 +1,11 @@
 //! SQLCipher is the only backing store. The caller owns the sole connection
 //! on the storage thread, including during initialisation and recovery.
+mod reads;
 mod recovery;
+mod summary;
 use super::{Error, Settings, State};
 use crate::{
-    model::{Entry, History, PERSISTENT_BYTES},
+    model::{Entry, History, HistoryBody},
     platform::{Key, Origin, Payload},
     session::Recording,
 };
@@ -156,6 +158,7 @@ impl Database {
         let tx = db.transaction()?;
         tx.execute_batch(BASE_SCHEMA)?;
         tx.execute_batch(SCHEMA_V3)?;
+        summary::install(&tx)?;
         tx.execute("INSERT INTO profile VALUES(1,?1,0,2,1,'V',0,0)", [id])?;
         settings_update(&tx, &state, true)?;
         tx.commit()?;
@@ -187,16 +190,18 @@ impl Database {
         if version < 3 {
             tx.execute_batch(SCHEMA_V3)?;
         }
+        summary::install(&tx)?;
         for id in removed {
             tx.execute("DELETE FROM events WHERE id=?1", [sql(id)?])?;
         }
         collect_unused(&tx)?;
+        summary::backfill(&tx, &this.state.history)?;
         // A crash from here on will require deliberate resumption, even if
         // Windows/macOS never delivered an application quit event.
         settings_update(&tx, &this.state, true)?;
         tx.commit()?;
         if upgrading {
-            recovery.complete(&this.db, &this.state.history)?;
+            recovery.complete(&this.db, &this.state.history, key)?;
         }
         Ok((this, interrupted))
     }
@@ -274,14 +279,14 @@ impl Database {
         &self.state
     }
 
-    pub(super) fn save(&mut self, next: State, permit: impl Fn() -> bool) -> Result<(), Error> {
+    pub(super) fn save(&mut self, mut next: State, permit: impl Fn() -> bool) -> Result<(), Error> {
         if !permit() {
             return Err(Error::Cancelled);
         }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        update_history(&tx, &self.state.history, &next.history)?;
+        update_history(&tx, &self.state.history, &mut next.history)?;
         crate::template::catalog::save(&tx, &self.state.templates, &next.templates)?;
         if !Arc::ptr_eq(&next.rules, &self.state.rules) {
             crate::rules::book::save(&tx, &self.state.rules, &next.rules)?;
@@ -355,10 +360,19 @@ fn collect_unused(tx: &Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Result<(), Error> {
+fn update_history(
+    tx: &Transaction<'_>,
+    before: &History,
+    after: &mut History,
+) -> Result<(), Error> {
     let old = before.stored_rows();
     let old_by_id: HashMap<_, _> = old.iter().map(|e| (e.id, e)).collect();
+    let mut canonical: HashMap<_, _> = old
+        .iter()
+        .filter_map(|row| row.content_key().map(|id| (id, row.data.clone())))
+        .collect();
     let current = after.stored_rows();
+    let mut rebound = false;
     let kept: HashSet<_> = current.iter().map(|e| e.id).collect();
     for entry in &current {
         if let Some(prev) = old_by_id.get(&entry.id) {
@@ -381,36 +395,29 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
             }
             continue;
         }
-        // Only share a physical representation after an exact match. Origin
-        // and timestamp belong to the event, never to the shared body.
-        let same = old.iter().find(|o| {
-            o.protected == entry.protected
-                && (Arc::ptr_eq(&o.data, &entry.data) || o.data == entry.data)
-        });
-        let content = if let Some(prev) = same {
-            tx.query_row(
-                "SELECT content_id FROM events WHERE id=?1",
-                [sql(prev.id)?],
-                |r| r.get::<_, i64>(0),
-            )?
-        } else {
-            tx.execute(
-                "INSERT INTO content(id,body,markup,protected) VALUES (?1,?2,?3,?4)",
-                params![
-                    sql(entry.id)?,
-                    entry.data.text,
-                    entry.data.html,
-                    entry.protected
-                ],
-            )?;
-            if let Some(pic) = &entry.data.image {
-                tx.execute(
-                    "INSERT INTO pictures VALUES(?1,?2,?3)",
-                    params![sql(entry.id)?, pic.kind as u8, pic.bytes.as_ref()],
-                )?;
+        // The write path checks candidates before admission. Also handle
+        // directly built states (including imports) here, transactionally.
+        let key = match entry.data.as_ref() {
+            HistoryBody::Stored(meta) => {
+                if canonical.get(&meta.key) != Some(&entry.data) {
+                    return Err(Error::Invalid);
+                }
+                meta.key
             }
-            sql(entry.id)?
+            HistoryBody::Resident(data) => {
+                let (key, body) = if let Some(key) = summary::existing(tx, data, entry.protected)? {
+                    rebound = true;
+                    (key, canonical.get(&key).cloned().ok_or(Error::Invalid)?)
+                } else {
+                    let stored = summary::insert(tx, entry.id, data, entry.protected)?;
+                    canonical.insert(entry.id, stored.clone());
+                    (entry.id, stored)
+                };
+                after.compact(entry.id, body).map_err(|_| Error::Invalid)?;
+                key
+            }
         };
+        let content = sql(key)?;
         let (source_type, label) = match &entry.origin {
             Origin::Unknown | Origin::Manual => (0, ""),
             Origin::Inferred(s) => (1, s.as_str()),
@@ -458,6 +465,9 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
             tx.execute("INSERT INTO manual_entries VALUES(?1)", [sql(entry.id)?])?;
         }
     }
+    if rebound {
+        after.recount_compacted();
+    }
     let mut removed = false;
     for entry in old.iter().filter(|e| !kept.contains(&e.id)) {
         removed = true;
@@ -470,57 +480,7 @@ fn update_history(tx: &Transaction<'_>, before: &History, after: &History) -> Re
 }
 
 fn load_history(db: &Connection, serial: u64, version: i64) -> Result<(History, Vec<u64>), Error> {
-    let size:i64=db.query_row("SELECT coalesce(sum(length(cast(body AS blob))+coalesce(length(cast(markup AS blob)),0)),0) FROM content",[],|r|r.get(0))?;
-    if size < 0 || size as usize > PERSISTENT_BYTES {
-        return Err(Error::Invalid);
-    }
-    let mut pictures = HashMap::new();
-    if table(db, "pictures")? {
-        let mut remaining = PERSISTENT_BYTES - size as usize;
-        let mut stmt = db.prepare("SELECT content_id,format,encoded FROM pictures")?;
-        let mut q = stmt.query([])?;
-        while let Some(row) = q.next()? {
-            let raw = row.get_ref(2)?.as_blob().map_err(|_| Error::Invalid)?;
-            if raw.len() > crate::picture::IMAGE_BYTES {
-                return Err(Error::Invalid);
-            }
-            remaining = remaining.checked_sub(raw.len()).ok_or(Error::Invalid)?;
-            let kind =
-                crate::picture::ImageKind::from_code(row.get(1)?).map_err(|_| Error::Invalid)?;
-            let item =
-                crate::picture::Picture::new(kind, raw.to_vec()).map_err(|_| Error::Invalid)?;
-            if item.bytes.len() != raw.len() {
-                return Err(Error::Invalid);
-            }
-            pictures.insert(unsigned(row, 0)?, item);
-        }
-    }
-    let mut content = HashMap::new();
-    let mut stmt = db.prepare("SELECT id,body,markup,protected FROM content")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            unsigned(r, 0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, bool>(3)?,
-        ))
-    })?;
-    for row in rows {
-        let (id, text, html, protected) = row?;
-        let data = Payload {
-            text,
-            html,
-            image: pictures.remove(&id),
-        };
-        data.validate().map_err(|_| Error::Invalid)?;
-        if protected && (data.html.is_some() || data.image.is_some()) {
-            return Err(Error::Invalid);
-        }
-        content.insert(id, (Arc::new(data), protected));
-    }
-    if !pictures.is_empty() {
-        return Err(Error::Invalid);
-    }
+    let content = summary::load(db)?;
     let mut sources = HashMap::<u64, Vec<crate::rules::Pin>>::new();
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='applied_rules' AND type='table')",

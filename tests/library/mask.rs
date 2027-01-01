@@ -40,7 +40,7 @@ fn a_compatible_mask_preserves_favorites_and_waits_for_explicit_resume() {
     r.until(|s| !s.checking_mask() && !s.is_saving());
     assert_eq!(r.app.screen, Screen::Cards);
     assert!(r.app.policy == masked("later"));
-    assert!(r.app.row(1).unwrap().data.text == "old ••• note");
+    assert!(r.app.row(1).unwrap().inline().unwrap().text == "old ••• note");
     assert!(r.app.row(1).unwrap().protected && r.app.row(1).unwrap().favorite);
     assert_eq!(r.app.groups(), ["kept"]);
     assert_eq!(r.app.recording, Recording::Paused);
@@ -52,7 +52,7 @@ fn a_compatible_mask_preserves_favorites_and_waits_for_explicit_resume() {
     assert_eq!(r.app.count(), 3);
     assert_eq!(r.app.saved_count(), 1);
     r.app.open(Invocation::default());
-    assert!(r.app.selected_row().unwrap().data.text == "a ••• copy");
+    assert!(r.app.selected_row().unwrap().inline().unwrap().text == "a ••• copy");
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn even_a_conflict_only_in_favorites_keeps_the_previous_policy_and_rows() {
     assert!(r.app.policy.mask.is_none());
     assert_eq!(r.app.recording, Recording::Paused);
     assert_eq!(r.app.count(), 2);
-    assert!(r.app.row(1).unwrap().data.text == "old ••• note");
+    assert!(r.app.row(1).unwrap().inline().unwrap().text == "old ••• note");
     assert_eq!(r.app.groups(), ["kept"]);
     assert_eq!(r.app.stats(), (2, 0, 0));
 }

@@ -107,9 +107,9 @@ fn committed_copy_rules_index_the_clean_result_without_touching_the_system_or_ol
     r.publish(RAW);
     r.app.open(Invocation::default());
     let saved = r.app.selected_row().unwrap();
-    assert!(saved.data.text == CLEAN && saved.id > prior);
+    assert!(saved.inline().unwrap().text == CLEAN && saved.id > prior);
     let saved_id = saved.id;
-    assert!(r.app.row(prior).unwrap().data.text == PRIOR);
+    assert!(r.app.row(prior).unwrap().inline().unwrap().text == PRIOR);
     for (word, expected) in [
         ("newsletter", vec![]),
         ("guide", vec![saved_id]),
@@ -166,7 +166,7 @@ fn saving_an_edit_keeps_monitoring_on_the_published_version_until_activation() {
     let expected = ["after publish", "BEFORE PUBLISH", "AFTER ACK", "BEFORE ACK"];
     assert_eq!(r.app.matching().len(), expected.len());
     for (&entry, text) in r.app.matching().iter().zip(expected) {
-        assert!(r.app.row(entry).unwrap().data.text == text);
+        assert!(r.app.row(entry).unwrap().inline().unwrap().text == text);
     }
     assert_eq!(r.app.stats(), (4, 0, 0));
 }
@@ -236,7 +236,7 @@ fn pause_preserves_storage_exclusions_for_capture_and_explicit_manual_saves() {
     r.publish("mixed");
     r.app.open(Invocation::default());
     let original = r.app.selected.entry().unwrap();
-    assert!(r.app.row(original).unwrap().data.text == "mixed");
+    assert!(r.app.row(original).unwrap().inline().unwrap().text == "mixed");
 
     r.app.begin_edit(true).unwrap();
     r.app.accept_edit("禁止 另存").unwrap();
@@ -247,7 +247,7 @@ fn pause_preserves_storage_exclusions_for_capture_and_explicit_manual_saves() {
     r.settle();
     assert!(r.app.message.is_some_and(|m| m.contains("阻止另存")));
     assert_eq!(r.app.count(), 1);
-    assert!(r.app.row(original).unwrap().data.text == "mixed");
+    assert!(r.app.row(original).unwrap().inline().unwrap().text == "mixed");
 
     r.app.show_settings();
     apply(&mut r, Change::Pause(false));
@@ -258,10 +258,10 @@ fn pause_preserves_storage_exclusions_for_capture_and_explicit_manual_saves() {
     r.settle();
     r.app.open(Invocation::default());
     let manual = r.app.selected_row().unwrap();
-    assert!(manual.origin == Origin::Manual && manual.data.text == "manual");
+    assert!(manual.origin == Origin::Manual && manual.inline().unwrap().text == "manual");
     r.publish("another");
     r.app.open(Invocation::default());
-    assert!(r.app.selected_row().unwrap().data.text == "ANOTHER");
+    assert!(r.app.selected_row().unwrap().inline().unwrap().text == "ANOTHER");
     assert_eq!(r.app.stats(), (3, 0, 0));
     assert_eq!(r.app.count(), 3);
 }
@@ -312,7 +312,7 @@ fn draft_and_published_pins_keep_a_template_revision_alive_until_the_last_refere
     assert!(r.app.change_template(delete(2)).is_err());
     r.publish("external");
     r.app.open(Invocation::default());
-    assert!(r.app.selected_row().unwrap().data.text == "v1 external");
+    assert!(r.app.selected_row().unwrap().inline().unwrap().text == "v1 external");
     r.app.show_settings();
     apply(&mut r, Change::Delete(id));
     r.app.change_template(delete(2)).unwrap();
@@ -330,7 +330,7 @@ fn order_changes_take_effect_on_the_next_observation_after_commit() {
     r.publish("First");
     r.app.open(Invocation::default());
     let first = r.app.selected.entry().unwrap();
-    assert!(r.app.row(first).unwrap().data.text == "first");
+    assert!(r.app.row(first).unwrap().inline().unwrap().text == "first");
     r.app.show_settings();
     r.app.change_rule(Change::Move(lower, -1)).unwrap();
     assert!(!r.watching() && r.app.updating_rules());
@@ -339,8 +339,8 @@ fn order_changes_take_effect_on_the_next_observation_after_commit() {
     assert_eq!(r.app.rules().entries[0].id, lower);
     r.publish("Second");
     r.app.open(Invocation::default());
-    assert!(r.app.selected_row().unwrap().data.text == "SECOND");
-    assert!(r.app.row(first).unwrap().data.text == "first");
+    assert!(r.app.selected_row().unwrap().inline().unwrap().text == "SECOND");
+    assert!(r.app.row(first).unwrap().inline().unwrap().text == "first");
     assert_eq!(r.app.stats(), (2, 0, 0));
 }
 
@@ -373,7 +373,7 @@ fn a_pause_racing_publication_keeps_the_settled_version_and_does_not_resume_or_r
     } else {
         "after resume"
     };
-    assert!(r.app.selected_row().unwrap().data.text == expected);
+    assert!(r.app.selected_row().unwrap().inline().unwrap().text == expected);
     r.app.show_settings();
     assert!(r.app.publish_rule(request).is_err());
     assert_eq!(r.app.stats(), (1, 0, 0));

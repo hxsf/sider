@@ -226,7 +226,7 @@ impl Baseline {
                 );
                 assert!(
                     s.selected_row()
-                        .is_some_and(|row| row.data.text == FIRST && row.data.html.is_some())
+                        .is_some_and(|row| row.inline().unwrap().text == FIRST && row.has_html())
                 );
                 let copy = button(ctx, "复制纯文本");
                 assert!(ctx.accessibility().nodes.iter().any(|(_, n)| {
@@ -266,15 +266,11 @@ impl Baseline {
                 let bytes: usize = s
                     .matching()
                     .iter()
-                    .map(|id| s.row(*id).unwrap().data.size())
+                    .map(|id| s.row(*id).unwrap().size())
                     .sum();
                 assert_eq!(bytes, 7_728_692);
                 assert!(bytes <= cliploom::model::HISTORY_BYTES);
-                assert!(
-                    s.matching()
-                        .iter()
-                        .all(|id| s.row(*id).unwrap().data.html.is_some())
-                );
+                assert!(s.matching().iter().all(|id| s.row(*id).unwrap().has_html()));
                 println!("M0_LOAD count=24 bytes={bytes}");
                 self.issue(ctx, s);
             }
@@ -284,7 +280,8 @@ impl Baseline {
                 assert!(
                     s.row(s.matching()[0])
                         .unwrap()
-                        .data
+                        .inline()
+                        .unwrap()
                         .text
                         .starts_with(&format!("样本 {expected}"))
                 );

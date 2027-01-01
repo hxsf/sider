@@ -137,10 +137,13 @@ fn t09_t15_slow_image_41_cannot_block_or_retarget_visible_text_42() {
         assert_eq!(s.matching(), [42]);
         assert_eq!(s.last_saved_event(), Some(42));
         assert_eq!(s.new_items(), 0);
-        assert_eq!(s.history.get(42).unwrap().data.text, "usable immediately");
+        assert_eq!(
+            s.history.get(42).unwrap().inline().unwrap().text,
+            "usable immediately"
+        );
         drop(guard);
         until(&mut s, |s| s.count() == 2 && !s.is_saving());
-        assert!(s.history.get(41).unwrap().data.image.is_some());
+        assert!(s.history.get(41).unwrap().picture_meta().is_some());
         assert!(s.history.get(41).unwrap().committed > s.history.get(42).unwrap().committed);
         assert_eq!(s.latest, Some((3, 42)));
         assert_eq!(s.last_saved_event(), Some(41));
@@ -250,4 +253,37 @@ fn a_stale_or_future_observation_cannot_emit_a_phantom_commit() {
             Ok(1)
         );
     }
+}
+
+// Return a failing response before the real worker response is pumped.
+// Retrying explicitly must never reuse a previous selection or issue IO.
+#[test]
+fn t35_failed_detail_waits_for_explicit_retry_and_retires_the_old_reply() {
+    let mut s = started(true);
+    let body = "样本".repeat(270);
+    publish(&s, Payload::plain(body.clone()));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    s.open(Invocation::default());
+    assert!(s.detail_loading() && s.selected_row().is_none() && !s.is_saving());
+    let old = s.selected.ready().unwrap();
+    s.fail_pending_detail();
+    assert!(s.detail_failed() && !s.detail_loading());
+    assert!(s.submit(Intent::Copy, old).is_err());
+    s.open_preview();
+    assert_eq!(s.screen, Screen::Cards);
+    assert!(s.begin_edit(true).is_err());
+    assert_eq!(s.stats(), (1, 0, 0));
+    s.retry_detail();
+    let retried = s.selected.ready().unwrap();
+    assert!(s.detail_loading() && old != retried);
+    until(&mut s, |s| !s.detail_loading());
+    assert!(!s.detail_failed());
+    assert_eq!(s.output_text(), Some(body.as_str()));
+    assert_eq!(s.submit(Intent::Copy, retried), Err(Fault::Expired));
+    assert_eq!(s.stats(), (1, 0, 0));
+    assert!(s.row(old.entry).unwrap().inline().is_none());
+    let weak = Arc::downgrade(s.selected_row().unwrap().inline().unwrap());
+    s.dismiss();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(s.stats(), (1, 0, 0));
 }

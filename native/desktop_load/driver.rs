@@ -154,7 +154,7 @@ fn hit(ctx: &Context, s: &State, q: &str, n: Option<usize>) -> bool {
         let title = heading(n);
         assert!(
             s.matching().len() == 1
-                && s.row(s.matching()[0]).unwrap().data.text.lines().next() == Some(title.as_str())
+                && s.row(s.matching()[0]).unwrap().excerpt().lines().next() == Some(title.as_str())
         );
         title
     } else {
@@ -347,7 +347,7 @@ impl Run {
                 assert_eq!(s.count(), COUNT);
                 assert_eq!(s.stats(), (COUNT + 2, 0, 0));
                 let latest = s.row(s.last_saved_event().unwrap()).unwrap();
-                assert_eq!(latest.data.text, "recovery synthetic");
+                assert_eq!(latest.inline().unwrap().text, "recovery synthetic");
                 self.report();
                 self.phase = Phase::Finish;
                 self.source.quit();
@@ -426,7 +426,7 @@ impl Run {
                 if self.cycle == 0 {
                     let mut widths = std::collections::BTreeSet::new();
                     for &id in s.matching() {
-                        if let Some(p) = &s.row(id).unwrap().data.image {
+                        if let Some(p) = s.row(id).unwrap().picture_meta() {
                             widths.insert(p.width);
                         }
                     }
@@ -487,8 +487,11 @@ impl Run {
             }
             Phase::Select => {
                 assert!(
-                    s.selected_row()
-                        .is_some_and(|v| v.data.text.starts_with(&heading(TEXTS - 1)))
+                    s.selected_row().is_some_and(|v| v
+                        .inline()
+                        .unwrap()
+                        .text
+                        .starts_with(&heading(TEXTS - 1)))
                 );
                 assert!(self.source.timing().1.is_none());
                 println!("T08_STRESS selected_us={elapsed}");

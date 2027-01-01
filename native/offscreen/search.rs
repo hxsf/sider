@@ -83,7 +83,7 @@ fn select_second(f: &mut Fixture) {
     assert_eq!(f.state().selected.entry(), Some(f.state().matching()[0]));
     f.key(InputKey::Right);
     assert_eq!(f.state().selected.entry(), Some(f.state().matching()[1]));
-    assert!(f.state().selected_row().unwrap().data.text == NOTES);
+    assert!(f.state().selected_row().unwrap().inline().unwrap().text == NOTES);
     f.key(InputKey::Enter);
     untouched(f, 5);
     f.key(InputKey::Tab);
@@ -114,6 +114,36 @@ fn refresh_then_select_then_focus_then_confirm_are_separate() {
         assert_eq!(f.state().sent_count, 0);
         assert!(f.board.0.lock().unwrap().data.text == NOTES);
     }
+}
+
+#[test]
+fn a_loaded_dark_shelf_result_needs_a_new_tab_and_an_explicit_copy() {
+    let mut f = normal(768., 324.);
+    f.toggle();
+    let long = format!("合成摘要\n{}末尾", "文本".repeat(120));
+    offer(&mut f, "资料", &long);
+    offer(&mut f, "记事本", "可立即读取");
+    f.toggle();
+    f.shell.panel.search_mode = true;
+    f.frame();
+    let prior = f.button(COPY);
+    f.key(InputKey::Right);
+    assert!(f.state().detail_loading() && f.exposed("正在读取正文"));
+    assert!(!f.action(prior, Action::Click) && !f.exposed("末尾"));
+    f.wait(|s| s.selected_row().is_some());
+    assert_eq!(
+        f.state().selected_row().unwrap().inline().unwrap().text,
+        long
+    );
+    f.key(InputKey::Enter);
+    untouched(&f, 5);
+    f.key(InputKey::Tab);
+    assert_eq!(f.ctx.accessibility().focus, f.button(COPY));
+    f.key(InputKey::Enter);
+    f.wait(|s| !s.visible && !s.busy());
+    assert!(f.board.0.lock().unwrap().data == Payload::plain(long));
+    assert_eq!(f.state().stats(), (5, 1, 0));
+    assert_eq!(f.state().send_attempt_count, 0);
 }
 
 #[test]

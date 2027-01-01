@@ -1,6 +1,9 @@
 //! Policy, bounded history and single-use operation identity.
 //! No CPUI objects, system handles or IO in this module.
+mod body;
 use crate::platform::{FORMAT_LIMIT, Fault, Meta, Origin, Payload, Permit};
+pub(crate) use body::StoredSummary;
+pub use body::{EXCERPT_BYTES, HistoryBody, PictureMeta};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -210,7 +213,7 @@ pub struct Entry {
     pub id: u64,
     /// Publication order is independent of observation order.
     pub committed: u64,
-    pub data: Arc<Payload>,
+    pub data: Arc<HistoryBody>,
     pub origin: Origin,
     pub seen: Instant,
     pub protected: bool,
@@ -228,7 +231,11 @@ impl Entry {
             && self.origin == other.origin
             && self.group == other.group
             && self.applied == other.applied
-            && self.data == other.data
+            && match (self.content_key(), other.content_key()) {
+                // Hydration changes only the selected copy, never the run.
+                (Some(left), Some(right)) => left == right,
+                _ => self.data == other.data,
+            }
     }
 
     fn expired(&self, now: u64) -> bool {
@@ -239,7 +246,9 @@ impl Entry {
         if self.applied.len() > 64 || self.applied.iter().any(|p| p.id == 0 || p.revision == 0) {
             return Err(Fault::Invalid);
         }
-        if self.protected && (self.data.html.is_some() || self.data.image.is_some()) {
+        if matches!(self.data.as_ref(), HistoryBody::Stored(s) if self.protected != s.protected)
+            || self.protected && (self.has_html() || self.picture_meta().is_some())
+        {
             return Err(Fault::Sensitive);
         }
         if let Origin::Verified(s) | Origin::Inferred(s) = &self.origin
@@ -257,7 +266,7 @@ impl Entry {
 
     // Interning already compared all formats. Snapshots outside this history
     // may also hold the Arc, so Arc::strong_count cannot measure live storage.
-    fn content_id(&self) -> (bool, *const Payload) {
+    fn content_id(&self) -> (bool, *const HistoryBody) {
         (self.protected, Arc::as_ptr(&self.data))
     }
 }
@@ -331,7 +340,7 @@ impl History {
         let mut contents = HashMap::new();
         // A thousand events can reference one large physical representation.
         // Validate and compare each immutable allocation only once.
-        let mut checked = HashMap::<_, (bool, Arc<Payload>)>::new();
+        let mut checked = HashMap::<_, (bool, Arc<HistoryBody>)>::new();
         for row in &rows {
             if row.id == 0
                 || row.committed == 0
@@ -356,14 +365,17 @@ impl History {
                 row.data.validate()?;
                 let key = (
                     row.protected,
-                    row.data.text.as_str(),
-                    row.data.html.as_deref(),
-                    row.data.image.as_deref(),
+                    row.content_key(),
+                    row.inline()
+                        .map(|d| (d.text.as_str(), d.html.as_deref(), d.image.as_deref())),
                 );
                 let data = contents
                     .entry(key)
                     .or_insert_with(|| row.data.clone())
                     .clone();
+                if data != row.data {
+                    return Err(Fault::Invalid);
+                }
                 checked.insert(ptr, (row.protected, data.clone()));
                 data
             };
@@ -406,6 +418,23 @@ impl History {
         protected: bool,
         applied: Vec<crate::rules::Pin>,
     ) -> Result<u64, Fault> {
+        self.record_body(
+            stamp,
+            HistoryBody::resident(data),
+            origin,
+            protected,
+            applied,
+        )
+    }
+
+    pub(crate) fn record_body(
+        &mut self,
+        stamp: RecordStamp,
+        data: Arc<HistoryBody>,
+        origin: Origin,
+        protected: bool,
+        applied: Vec<crate::rules::Pin>,
+    ) -> Result<u64, Fault> {
         let id = stamp.id;
         let committed = self.committed.checked_add(1).ok_or(Fault::TooLarge)?;
         let high = self.serial.max(id);
@@ -415,7 +444,7 @@ impl History {
         let mut row = Entry {
             id,
             committed,
-            data: Arc::new(data),
+            data,
             origin,
             protected,
             seen: stamp.seen,
@@ -503,7 +532,7 @@ impl History {
         Ok(id)
     }
 
-    fn favorite_bytes(&self, charged: &mut HashSet<(bool, *const Payload)>) -> usize {
+    fn favorite_bytes(&self, charged: &mut HashSet<(bool, *const HistoryBody)>) -> usize {
         self.rows
             .iter()
             .filter(|e| e.favorite && charged.insert(e.content_id()))
@@ -633,6 +662,33 @@ impl History {
     /// Storage diffs must see rows whose deadline passed since the last commit.
     pub(crate) fn stored_rows(&self) -> Vec<Arc<Entry>> {
         self.rows.iter().cloned().collect()
+    }
+
+    /// Before publishing a database receipt, replace this write's sole
+    /// resident payload with its verified, canonical storage reference.
+    pub(crate) fn compact(&mut self, id: u64, content: Arc<HistoryBody>) -> Result<(), Fault> {
+        let index = self.index(id).ok_or(Fault::Expired)?;
+        let row = &mut self.rows[index];
+        let HistoryBody::Stored(summary) = content.as_ref() else {
+            return Err(Fault::Invalid);
+        };
+        if summary.protected != row.protected || row.size() != content.size() {
+            return Err(Fault::Invalid);
+        }
+        Arc::make_mut(row).data = content;
+        Ok(())
+    }
+
+    /// Directly constructed imports can contain a resident and a previously
+    /// stored copy of identical data. Charge the canonical set once.
+    pub(crate) fn recount_compacted(&mut self) {
+        let mut charged = HashSet::with_capacity(self.rows.len());
+        self.size = self
+            .rows
+            .iter()
+            .filter(|row| charged.insert(row.content_id()))
+            .map(|row| row.size())
+            .sum();
     }
 
     pub fn len(&self) -> usize {

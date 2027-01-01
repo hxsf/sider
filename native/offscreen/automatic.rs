@@ -88,7 +88,10 @@ fn target_rules_wait_for_review_and_copy_the_visible_result_without_asking_the_h
     f.wait(|s| s.output_text() == Some(CLEAN));
     assert!(f.state().preview().unwrap().automatic);
     assert_eq!(f.state().stats(), (1, 0, 0));
-    assert_eq!(f.state().selected_row().unwrap().data.text, LINK);
+    assert_eq!(
+        f.state().selected_row().unwrap().inline().unwrap().text,
+        LINK
+    );
     f.click("跳过处理");
     assert_eq!(f.state().output_text(), Some(LINK));
     f.click("恢复处理");

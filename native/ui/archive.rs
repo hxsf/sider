@@ -310,7 +310,7 @@ impl Panel {
             self.field = None;
             s.cancel_field_paste();
         }
-        if w >= 860. || s.selected_row().is_none() {
+        if w >= 860. || s.selected.entry().is_none() {
             self.archive.detail = false;
         }
         let layout = Layout::new(w, ui.window_size().1, self.archive.detail);
@@ -359,7 +359,7 @@ impl Panel {
                 }
                 if (layout.split || self.archive.detail) && on_archive(s) && self.library.is_none()
                 {
-                    self.archive_detail(ui, s, layout);
+                    self.archive_detail(ui, s, layout, ime);
                 }
             });
         });
@@ -380,6 +380,9 @@ impl Panel {
             s.move_selection(1);
         } else if ui.key_pressed(Key::Space) && s.selected.ready().is_some() {
             if layout.split || self.archive.detail {
+                if !cards::detail_ready(s) {
+                    return;
+                }
                 s.open_preview();
             } else {
                 self.archive.detail = true;
@@ -740,9 +743,7 @@ impl Panel {
                             continue;
                         };
                         let image = row
-                            .data
-                            .image
-                            .as_ref()
+                            .picture_meta()
                             .and_then(|_| self.pictures.bitmap(s, id, false));
                         let app = self.app_icons.source(ui, &row.origin);
                         let hit = ui.key(("archive-event", id), |ui| {
@@ -821,9 +822,13 @@ impl Panel {
         true
     }
 
-    fn archive_detail(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout) {
+    fn archive_detail(&mut self, ui: &mut Ui<'_>, s: &mut State, l: Layout, ime: bool) {
         let width = l.detail_width();
-        let Some(row) = s.selected_row().cloned() else {
+        let Some(row) = s
+            .selected_row()
+            .filter(|row| row.inline().is_some())
+            .cloned()
+        else {
             ui.column()
                 .w(width)
                 .h_fill()
@@ -832,6 +837,21 @@ impl Panel {
                 .gap(8)
                 .bg(WHITE)
                 .children(|ui| {
+                    if cards::awaiting_detail(s) {
+                        glyph(
+                            ui,
+                            if s.detail_loading() {
+                                I::Hourglass
+                            } else {
+                                I::FileSearch
+                            },
+                            28.,
+                            TEAL,
+                        );
+                        cards::detail_status(ui, s, ime, false);
+                        hint(ui, cards::selected_size(s));
+                        return;
+                    }
                     glyph(ui, I::FileSearch, 28., TEAL);
                     ui.text(if s.searching() {
                         "正在搜索…"
@@ -938,7 +958,7 @@ impl Panel {
             }
             ui.row().h(gap);
             ui.key(("archive-view", stamp), |ui| {
-                if let Some(pic) = &row.data.image {
+                if let Some(pic) = row.picture_meta() {
                     let raster = self.pictures.bitmap(s, row.id, true);
                     ui.column()
                         .fill()
@@ -1081,7 +1101,7 @@ fn metadata(
         .items_center()
         .children(|ui| {
             let note = s.message.or_else(|| s.library_note()).or_else(|| {
-                if row.data.image.is_some() {
+                if row.picture_meta().is_some() {
                     Some(pictures::copy_note(s))
                 } else if s.may_fill_empty() {
                     Some("仅在剪贴板仍为空时复制")
@@ -1124,10 +1144,17 @@ fn metadata(
 }
 
 fn kind(row: &Entry) -> (&'static str, I) {
-    if let Some(pic) = &row.data.image {
+    if let Some(pic) = row.picture_meta() {
         return (pic.kind.label(), I::Image);
     }
-    let sample = cards::prefix(&row.data.text, 128).trim_start();
+    if row.text_bytes() > row.excerpt().len() {
+        return if row.has_html() {
+            ("富文本", I::FileText)
+        } else {
+            ("文本", I::AlignLeft)
+        };
+    }
+    let sample = row.excerpt().trim_start();
     if sample.starts_with("https://") || sample.starts_with("http://") {
         ("链接", I::Globe)
     } else if sample.starts_with(['[', '{']) {
@@ -1137,7 +1164,7 @@ fn kind(row: &Entry) -> (&'static str, I) {
         && sample.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
     {
         ("颜色", I::Palette)
-    } else if row.data.html.is_some() {
+    } else if row.has_html() {
         ("富文本", I::FileText)
     } else {
         ("文本", I::AlignLeft)
@@ -1161,7 +1188,7 @@ fn heading(row: &Entry, detail: bool) -> String {
         if !host.is_empty()
             && !host.contains(['@', '\\'])
             && !host.chars().any(char::is_whitespace)
-            && (host.len() < link.len() || title.len() == row.data.text.len())
+            && (host.len() < link.len() || title.len() == row.text_bytes())
         {
             return if detail {
                 host.to_owned()
@@ -1199,7 +1226,7 @@ fn entry(
         .bg(if selected { SELECTED } else { WHITE })
         .hover(|v| v.bg(if selected { SELECTED } else { PALE }))
         .children_with_response(|ui| {
-            if let Some(pic) = &row.data.image {
+            if let Some(pic) = row.picture_meta() {
                 ui.column()
                     .size(34, 34)
                     .center()
@@ -1271,9 +1298,10 @@ fn entry(
                     String::new()
                 };
                 let mut description = format!(
-                    "{label}{repeated}   {}   {}",
+                    "{label}{repeated}   {}   {}   {} 字节",
                     cards::source(row),
-                    cards::age(row)
+                    cards::age(row),
+                    row.size()
                 );
                 if s.current_group().is_none()
                     && let Some(group) = &row.group
@@ -1281,14 +1309,19 @@ fn entry(
                     description.push_str("   ·   ");
                     description.push_str(group);
                 }
-                ui.text(&description)
+                let caption = ui
+                    .text(&description)
                     .text_color(MUTED)
                     .text_size(13)
                     .w_fill()
-                    .truncate()
-                    .tooltip(&description);
+                    .truncate();
+                if row.has_html() {
+                    caption.tooltip(format!("{description}\n{}", cards::size_label(row)));
+                } else {
+                    caption.tooltip(&description);
+                }
             });
-            if row.data.image.is_some() {
+            if row.picture_meta().is_some() {
                 open = tool(ui, I::ChevronRight, &target, busy);
             }
             if s.is_saved() {
@@ -1336,7 +1369,10 @@ fn swatch(text: &str) -> Option<Color> {
 }
 
 fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
-    if let Some(rgb) = swatch(&row.data.text) {
+    let Some(data) = row.inline() else {
+        return;
+    };
+    if let Some(rgb) = swatch(&data.text) {
         ui.row().h(46).w_fill().rounded(7).bg(rgb);
     }
     if !row.applied.is_empty() {
@@ -1358,8 +1394,8 @@ fn text_detail(ui: &mut Ui<'_>, row: &Entry, s: &State) {
             .text_size(13);
         line(ui);
     }
-    let shown = cards::prefix(&row.data.text, 16 * 1024);
-    if shown.len() < row.data.text.len() {
+    let shown = cards::prefix(&data.text, 16 * 1024);
+    if shown.len() < row.text_bytes() {
         ui.text("仅显示前 16 KiB · 复制使用全文")
             .text_size(13)
             .text_color(WARN)

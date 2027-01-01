@@ -35,7 +35,10 @@ impl Panel {
         let can_toggle = p.has_steps() && editable;
         let skipped = p.bypass;
         let mut edit = None;
-        let text = row.data.text.as_str();
+        let Some(data) = row.inline() else {
+            return;
+        };
+        let text = data.text.as_str();
         let source = source_label(s, &row);
         let kind = Self::suggestion(text);
         let category = match kind {
@@ -43,7 +46,7 @@ impl Panel {
             Some(Action::PrettyJson) => "JSON",
             _ if s.is_draft() => "临时副本",
             _ if row.protected => "脱敏内容",
-            _ if row.data.html.is_some() => "富文本",
+            _ if row.has_html() => "富文本",
             _ => "文本",
         };
         let mut context = if p.automatic {

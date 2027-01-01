@@ -93,7 +93,10 @@ fn one_icon_is_shared_between_types_and_the_target_and_does_not_change_the_selec
     f.surface = Offscreen::new(1244., 627., 1.).unwrap().with_buffers(3);
     f.frame();
     f.click("查看第 2 条");
-    assert_eq!(f.state().selected_row().unwrap().data.text, "正文");
+    assert_eq!(
+        f.state().selected_row().unwrap().inline().unwrap().text,
+        "正文"
+    );
     assert_eq!(READS.load(Ordering::SeqCst), 1);
     assert_eq!(f.state().stats(), (3, 0, 0));
 }

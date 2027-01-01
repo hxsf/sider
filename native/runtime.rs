@@ -279,7 +279,7 @@ struct Query {
     rows: Vec<Arc<Entry>>,
 }
 
-fn fold_search(value: &str) -> String {
+pub(crate) fn fold_search(value: &str) -> String {
     use caseless::Caseless;
     use unicode_normalization::UnicodeNormalization;
 
@@ -457,10 +457,11 @@ impl Workers {
                                 let ok = q.rows.iter().all(|r| {
                                     latest.load(Ordering::Acquire) == q.token
                                         && r.protected
-                                        && r.data.html.is_none()
-                                        && r.data.image.is_none()
+                                        && !r.has_html()
+                                        && r.picture_meta().is_none()
                                         && (!checked.insert(Arc::as_ptr(&r.data))
-                                            || !r.data.text.contains(&q.text))
+                                            || r.inline()
+                                                .is_some_and(|data| !data.text.contains(&q.text)))
                                 });
                                 let token = q.token;
                                 drop(q);
@@ -510,7 +511,9 @@ impl Workers {
                                 || *matches
                                     .entry((row.protected, Arc::as_ptr(&row.data)))
                                     .or_insert_with(|| {
-                                        fold_search(&row.data.text).contains(&needle)
+                                        row.inline().is_some_and(|data| {
+                                            fold_search(&data.text).contains(&needle)
+                                        })
                                     })
                             {
                                 ids.push(row.id)
@@ -681,6 +684,10 @@ impl Workers {
         let token = self.query_number.fetch_add(1, Ordering::AcqRel) + 1;
         *self.search.lock().unwrap() = Some(Compute::Transform(token, Box::new(work)));
         let _ = self.query_wake.try_send(());
+    }
+    pub(crate) fn reserve_scan(&self) -> u64 {
+        *self.search.lock().unwrap() = None;
+        self.query_number.fetch_add(1, Ordering::AcqRel) + 1
     }
     pub fn cancel_search(&self) {
         self.query_number.fetch_add(1, Ordering::AcqRel);

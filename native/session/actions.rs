@@ -39,7 +39,7 @@ impl<H: Host> Session<H> {
             }
             return p.result.as_ref().map(|v| v.text.as_str());
         }
-        self.selected_row().map(|r| r.data.text.as_str())
+        Some(self.selected_row()?.inline()?.text.as_str())
     }
     pub(super) fn output_payload(&self, view: ViewKey) -> Result<Arc<Payload>, Fault> {
         let data = if self.actions.shown.is_some() {
@@ -49,7 +49,10 @@ impl<H: Host> Session<H> {
                 .ok_or(Fault::Expired)?;
             p.result.as_ref().ok_or(Fault::Expired)?
         } else {
-            &self.history.get(view.entry).ok_or(Fault::Expired)?.data
+            self.selected_row()
+                .filter(|r| r.id == view.entry && self.history.get(r.id).is_some())
+                .and_then(|r| r.inline())
+                .ok_or(Fault::Expired)?
         };
         Ok(if data.html.is_none() || self.rich_output() {
             data.clone()
@@ -127,9 +130,8 @@ impl<H: Host> Session<H> {
         self.actions.rich_allowed = cfg!(any(windows, target_os = "macos"))
             && self.selected_row().is_some_and(|e| {
                 !e.protected
-                    && e.data
-                        .html
-                        .as_deref()
+                    && e.inline()
+                        .and_then(|d| d.html.as_deref())
                         .is_some_and(crate::transform::can_keep_markup)
             });
         self.rebuild_preview(false)
@@ -169,7 +171,10 @@ impl<H: Host> Session<H> {
         self.actions.auto = Some(crate::transform::Automatic {
             env: self.environment(),
             input: crate::rules::execute::Input {
-                data: row.data.clone(),
+                data: row
+                    .inline()
+                    .expect("selected_row requires a complete representation")
+                    .clone(),
                 source: row.origin.clone(),
                 target: Some(name),
                 answers: vec![],
@@ -295,7 +300,10 @@ impl<H: Host> Session<H> {
             automatic: self.actions.auto.clone(),
             request: self.serial(),
             view,
-            input: row.data.clone(),
+            input: row
+                .inline()
+                .expect("selected_row requires a complete representation")
+                .clone(),
             plan: self.actions.plan.clone(),
             bypass,
             policy: if self.demo {

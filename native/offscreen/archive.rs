@@ -53,6 +53,7 @@ fn offer_from(f: &mut Fixture, data: Payload, origin: Origin) {
 fn enter(f: &mut Fixture) {
     f.toggle();
     assert!(f.state().target_available());
+    f.wait(|s| s.selected_row().is_some());
     let old = f.button("复制纯文本");
     f.click("资料库");
     assert!(f.state().in_archive() && f.state().target_name().is_none());
@@ -144,11 +145,8 @@ fn clicking_the_row_body_then_choosing_rich_text_returns_to_the_open_archive() {
         .0;
     f.press(title);
     f.release();
-    assert!(
-        f.state()
-            .selected_row()
-            .is_some_and(|row| row.data == Arc::new(data.clone()))
-    );
+    f.wait(|s| s.selected_row().is_some());
+    assert!(f.state().selected_row().unwrap().inline().unwrap().as_ref() == &data);
     f.click("预览记录");
     f.click("保留格式");
     assert!(f.state().in_archive() && f.state().rich_output());
@@ -159,6 +157,121 @@ fn clicking_the_row_body_then_choosing_rich_text_returns_to_the_open_archive() {
     assert!(f.state().visible && f.state().in_archive());
     assert!(f.board.0.lock().unwrap().data == data);
     assert_eq!(f.state().sent_count, 0);
+}
+
+// Drive the actual UI before Session receives the storage reply. The worker
+// may already have replied, but we never need to race it or use a sleep.
+fn paint_pending(f: &mut Fixture) {
+    let out = f.ctx.frame(&mut f.surface, &mut f.shell);
+    assert!(out.drawn && out.clipboard.is_none() && out.clipboard_image.is_none());
+    assert!(f.state().detail_loading() && f.state().selected_row().is_none());
+    assert!(f.exposed("正在读取正文"));
+    assert!(!f.exposed("复制纯文本") && !f.exposed("预览记录") && !f.exposed("保留格式"));
+    assert_eq!(f.state().screen, Screen::Cards);
+    assert!(!f.state().busy() && f.state().send_attempt_count == 0);
+    assert_eq!(f.state().stats().1, 0);
+}
+
+#[test]
+fn a_late_detail_does_not_spend_a_queued_key_or_an_old_button_after_reopening() {
+    for w in [1120., 768., 360.] {
+        let mut f = started(w, 360., true);
+        let long = format!("首行\n{}正文末尾", "资料".repeat(320));
+        offer(&mut f, Payload::plain(long.clone()));
+        offer(&mut f, Payload::plain("立即可用"));
+        for key in [InputKey::Enter, InputKey::Space] {
+            f.toggle();
+            assert!(f.state().target_available());
+            let old = f.button("复制纯文本");
+            let id = f.state().matching()[1];
+            assert!(f.state().row(id).unwrap().inline().is_none());
+            f.key(InputKey::Right);
+            assert_eq!(f.state().selected.entry(), Some(id));
+            paint_pending(&mut f);
+            assert!(!f.action(old, Action::Click));
+            assert!(!f.exposed("正文末尾"));
+            let pending = f.state().selected.ready();
+            f.ctx.input.push_shortcut(Shortcut::new(key));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while f.state().detail_loading() {
+                f.shell.session.as_mut().unwrap().pump();
+                assert!(Instant::now() < deadline, "no detail response");
+                if f.state().detail_loading() {
+                    thread::park_timeout(Duration::from_millis(10));
+                }
+            }
+            assert_eq!(
+                f.state().selected_row().unwrap().inline().unwrap().text,
+                long
+            );
+            assert_ne!(f.state().selected.ready(), pending);
+            f.frame();
+            assert!(f.state().visible && f.state().target_available());
+            assert_eq!(f.state().screen, Screen::Cards);
+            assert!(!f.state().busy() && !f.action(old, Action::Click));
+            assert_eq!(f.state().stats(), (2, 0, 0));
+            // A separate, fresh press can open the hydrated preview.
+            f.key(InputKey::Space);
+            assert_eq!(f.state().screen, Screen::Preview);
+            assert!(f.state().output_text() == Some(long.as_str()));
+            assert!(f.state().row(id).unwrap().inline().is_none());
+            f.toggle();
+            assert!(!f.state().visible && f.state().selected_row().is_none());
+        }
+    }
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn rapid_archive_selection_preserves_the_requested_long_text_and_html_not_the_common_prefix() {
+    for w in [1244., 768., 360.] {
+        let mut f = started(w, 525., true);
+        let prefix = format!("同名摘要\n{}", "资料".repeat(120));
+        let first = Payload {
+            text: format!("{prefix}最终选中"),
+            html: Some(format!("<div>{prefix}<strong>最终选中</strong></div>")),
+            image: None,
+        };
+        offer(&mut f, first.clone());
+        offer(&mut f, Payload::plain(format!("{prefix}过时内容")));
+        offer(&mut f, Payload::plain("最近一条"));
+        enter(&mut f);
+        let ids = f.state().matching();
+        let (a, b) = (ids[2], ids[1]);
+        let meta = f.state().row(a).unwrap();
+        assert!(meta.inline().is_none() && meta.has_html());
+        assert_eq!(meta.excerpt(), f.state().row(b).unwrap().excerpt());
+        assert!(meta.excerpt().len() < meta.text_bytes());
+        assert_eq!(meta.size(), first.size());
+        f.click("查看第 2 条");
+        paint_pending(&mut f);
+        assert_eq!(f.state().selected.entry(), Some(b));
+        f.ctx.input.push_shortcut(Shortcut::new(InputKey::Down));
+        paint_pending(&mut f);
+        paint_pending(&mut f);
+        assert_eq!(f.state().selected.entry(), Some(a));
+        assert!(f.exposed(&format!("HTML {} 字节", first.html.as_ref().unwrap().len())));
+        assert!(!f.exposed("过时内容") && !f.exposed("最终选中"));
+        f.wait(|s| {
+            s.selected_row().is_some_and(|row| {
+                assert_eq!(row.id, a);
+                assert!(row.inline().unwrap().as_ref() == &first);
+                true
+            })
+        });
+        assert!(f.exposed("最终选中") && !f.exposed("过时内容"));
+        assert!(!f.state().target_available() && !f.exposed("粘贴到"));
+        f.click("预览记录");
+        f.click("保留格式");
+        assert!(f.exposed("<strong>最终选中</strong>"));
+        f.board.0.lock().unwrap().expected_representation = Some(first.clone());
+        f.click("复制富文本");
+        f.wait(|s| !s.busy() && s.verified_writes() == 1);
+        assert!(f.state().visible && f.state().in_archive());
+        assert!(f.board.0.lock().unwrap().data == first);
+        assert_eq!(f.state().stats(), (3, 1, 0));
+        assert_eq!(f.state().send_attempt_count, 0);
+    }
 }
 
 #[test]
@@ -178,7 +291,7 @@ fn long_groups_and_long_single_lines_do_not_displace_the_detail_actions() {
     assert_eq!(f.state().saved_count(), 0);
     f.click(&format!("筛选分组 · {group}"));
     f.click("查看第 1 条");
-    f.frame();
+    f.wait(|s| s.selected_row().is_some());
     assert!(f.exposed("仅显示前 16 KiB"));
     f.click("复制纯文本");
     f.wait(|s| !s.busy() && s.verified_writes() == 1);
@@ -260,7 +373,7 @@ fn new_copies_do_not_move_the_selection_and_refresh_cannot_rearm_an_old_button()
     assert!(
         f.state()
             .selected_row()
-            .is_some_and(|r| r.data.text.contains("新的外部记录"))
+            .is_some_and(|r| r.inline().unwrap().text.contains("新的外部记录"))
     );
     assert_eq!(f.state().stats(), (RECORDS.len() + 1, 0, 0));
 }
@@ -659,6 +772,28 @@ fn export_archive_ui() {
         std::env::var_os("CLIPLOOM_ARCHIVE_REVIEW").expect("set a fresh directory"),
     );
     std::fs::create_dir(&dir).unwrap();
+    for (name, w, h) in [("reference", 1244., 627.), ("narrow", 360., 360.)] {
+        let mut sample = started(w, h, true);
+        let text = format!(
+            "资料归档清单\n\n{}\n下周一确认最终版本。",
+            "整理资料、检查附件、合并重复项。\n".repeat(16)
+        );
+        offer(
+            &mut sample,
+            Payload {
+                html: Some(format!("<div>{text}</div>")),
+                text,
+                image: None,
+            },
+        );
+        offer(&mut sample, Payload::plain("周五整理文档"));
+        enter(&mut sample);
+        sample.click("查看第 2 条");
+        paint_pending(&mut sample);
+        super::review::save_current(&sample, &dir, &format!("{name}-pending"));
+        sample.wait(|s| s.selected_row().is_some());
+        save(&mut sample, &dir, &format!("{name}-hydrated"));
+    }
     let mut f = last_action(1244., 627.);
     wait_image(&mut f, false);
     save(&mut f, &dir, "u05");

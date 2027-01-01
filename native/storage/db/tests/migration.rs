@@ -110,8 +110,9 @@ fn upgrades_legacy_databases_preserving_content_order_stars_and_versions() {
         assert_eq!(first.committed, 39);
         assert_eq!(peer.committed, 40);
         assert_eq!(first.group.as_deref(), Some("private-test-group"));
-        assert_eq!(first.data.text, SENTINEL);
-        assert_eq!(first.data.html.as_deref(), Some("<b>demo</b>"));
+        let data = detail(&db, 39);
+        assert_eq!(data.text, SENTINEL);
+        assert_eq!(data.html.as_deref(), Some("<b>demo</b>"));
         assert!(Arc::ptr_eq(&first.data, &peer.data));
         if previous == 2 {
             assert_eq!(db.state.history.get(38).unwrap().origin, Origin::Manual);
@@ -119,7 +120,7 @@ fn upgrades_legacy_databases_preserving_content_order_stars_and_versions() {
             assert!(db.state.rules.pinned(first.applied[0]).is_some());
             assert_eq!(db.state.templates.current()[0].body, "{{标题}}");
             assert!(db.state.settings.images);
-            assert!(db.state.history.get(41).unwrap().data.as_ref() == &crate::picture::fixture());
+            assert!(detail(&db, 41).as_ref() == &crate::picture::fixture());
         }
         assert_eq!(append(&mut db, SENTINEL), 42);
         db.finish().unwrap();
@@ -162,7 +163,7 @@ fn interrupted_upgrade_rechecks_sealed_copy_before_and_after_commit() {
             db.state.history.get(39).unwrap().group.as_deref(),
             Some("private-test-group")
         );
-        assert_eq!(db.state.history.get(40).unwrap().data.text, SENTINEL);
+        assert_eq!(detail(&db, 40).text, SENTINEL);
         assert_eq!(version(&db.db), 3);
         db.finish().unwrap();
         assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
@@ -211,8 +212,8 @@ fn abrupt_exit_with_a_hot_rollback_journal_recovers_a_whole_paused_library() {
     let (db, interrupted) = Database::open(&file, &key, ID, false).unwrap();
     assert!(interrupted && db.state.settings.recording == Recording::Paused);
     assert_eq!(db.state.history.len(), 4);
-    assert_eq!(db.state.history.get(39).unwrap().data.text, SENTINEL);
-    assert!(db.state.history.get(41).unwrap().data.as_ref() == &crate::picture::fixture());
+    assert_eq!(detail(&db, 39).text, SENTINEL);
+    assert!(detail(&db, 41).as_ref() == &crate::picture::fixture());
     db.finish().unwrap();
     assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
 }
@@ -256,7 +257,7 @@ fn only_a_verified_sealed_copy_can_recover_a_missing_main_file() {
     assert!(!file.exists() && fs::read(&saved).unwrap() == copy);
     let (db, interrupted) = Database::open(&file, &key, ID, false).unwrap();
     assert!(interrupted && db.state.settings.recording == Recording::Paused);
-    assert_eq!(db.state.history.get(39).unwrap().data.text, SENTINEL);
+    assert_eq!(detail(&db, 39).text, SENTINEL);
     db.finish().unwrap();
     assert!(file.exists() && !saved.exists());
     tmp.check_files();
@@ -408,7 +409,7 @@ fn moving_an_unstarred_event_then_expiring_its_group_preserves_the_shared_body()
     let kept = append(&mut db, BODY);
     let edit = |db: &mut Database, change: Edit| {
         let mut next = db.state.clone();
-        change.apply(&mut next).unwrap();
+        change.apply(&mut next, db).unwrap();
         db.save(next, || true).unwrap();
     };
     let counts = |db: &Database| -> (i64, i64, i64) {
@@ -444,7 +445,7 @@ fn moving_an_unstarred_event_then_expiring_its_group_preserves_the_shared_body()
     let b = db.state.history.get(kept).unwrap();
     assert!(!a.favorite && a.group.as_deref() == Some("临时资料"));
     assert!(b.favorite && b.group.as_deref() == Some("项目跟进"));
-    assert!(Arc::ptr_eq(&a.data, &b.data) && a.data.text == BODY);
+    assert!(Arc::ptr_eq(&a.data, &b.data) && detail(&db, older).text == BODY);
     assert_eq!(
         db.db
             .execute(
@@ -465,8 +466,9 @@ fn moving_an_unstarred_event_then_expiring_its_group_preserves_the_shared_body()
     assert!(db.state.history.get(older).is_none());
     let b = db.state.history.get(kept).unwrap();
     assert!(b.favorite && b.group.as_deref() == Some("项目跟进"));
-    assert_eq!(b.data.text, BODY);
-    assert_eq!(b.data.html.as_deref(), Some("<b>demo</b>"));
+    let data = detail(&db, kept);
+    assert_eq!(data.text, BODY);
+    assert_eq!(data.html.as_deref(), Some("<b>demo</b>"));
     edit(&mut db, Edit::Delete(kept));
     assert_eq!(counts(&db), (0, 0, 0));
     db.finish().unwrap();

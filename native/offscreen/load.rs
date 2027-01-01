@@ -204,7 +204,7 @@ fn daily_archive_latency() {
                 let mut texts = 0;
                 for &id in ids {
                     let row = f.state().row(id).unwrap();
-                    if let Some(pic) = &row.data.image {
+                    if let Some(pic) = row.picture_meta() {
                         assert!(pic.kind == cliploom::picture::ImageKind::Png);
                         widths.insert(pic.width);
                     } else {
@@ -245,7 +245,7 @@ fn daily_archive_latency() {
                     } else {
                         s.matching().len() == 1
                             && s.row(s.matching()[0])
-                                .is_some_and(|r| r.data.text.lines().next() == Some(&expected))
+                                .is_some_and(|r| r.excerpt().lines().next() == Some(&expected))
                     })
                     && painted(f, &expected)
                     && !f.exposed(&latest)

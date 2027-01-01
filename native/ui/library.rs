@@ -36,7 +36,7 @@ impl Panel {
             return;
         }
         let stamp = s.selected.ready().map(|v| (v.session, v.revision, v.entry));
-        let disabled = stamp.is_none() || s.busy() || s.is_saving();
+        let disabled = stamp.is_none() || s.busy() || s.is_saving() || s.detail_loading();
         ui.key(("entry-actions", stamp), |ui| {
             if s.is_saved() {
                 let action = if w > 745. {
@@ -88,7 +88,9 @@ impl Panel {
             return;
         }
         let group = match page {
-            Page::Entry => s.selected_row().and_then(|r| r.group.clone()),
+            Page::Entry => key
+                .and_then(|v| s.row(v.entry))
+                .and_then(|r| r.group.clone()),
             Page::Groups => s
                 .current_group()
                 .map(str::to_owned)

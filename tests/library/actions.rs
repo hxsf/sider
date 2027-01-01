@@ -51,7 +51,7 @@ fn copy_of_a_selected_link_keeps_exact_bytes_and_never_modifies_the_saved_source
         Some((KEPT.into(), WriteMode::User))
     );
     assert_eq!(r.app.count(), 1);
-    assert_eq!(r.app.row(view.entry).unwrap().data.text, LINK);
+    assert_eq!(r.app.row(view.entry).unwrap().inline().unwrap().text, LINK);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn cancelling_or_previewing_an_edit_neither_saves_it_nor_changes_the_clipboard()
     let draft = r.app.selected.ready().unwrap();
     r.app.cards();
     assert_eq!(r.app.count(), 1);
-    assert_eq!(r.app.row(key.entry).unwrap().data.text, LINK);
+    assert_eq!(r.app.row(key.entry).unwrap().inline().unwrap().text, LINK);
     assert_eq!(r.app.stats(), (1, 0, 0));
     assert!(r.app.submit(Intent::Copy, draft).is_err());
     assert!(r.app.row(draft.entry).is_none());
@@ -206,13 +206,18 @@ fn explicit_save_creates_one_independent_manual_item_without_changing_the_board(
     r.app.refresh();
     assert_eq!(r.app.matching().len(), 2);
     let saved = r.app.row(r.app.matching()[0]).unwrap();
-    assert_eq!(saved.data.text, "another title");
+    assert_eq!(saved.inline().unwrap().text, "another title");
     assert_eq!(saved.origin, Origin::Manual);
     assert_eq!(r.app.last_saved_event(), Some(saved.id));
     assert_eq!(r.app.save_count(), 2);
     assert_ne!(saved.id, view.entry);
     assert_eq!(
-        r.app.row(r.app.matching()[1]).unwrap().data.text,
+        r.app
+            .row(r.app.matching()[1])
+            .unwrap()
+            .inline()
+            .unwrap()
+            .text,
         "original"
     );
 }

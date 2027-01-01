@@ -235,6 +235,6 @@ mod tests {
         let big = Payload::picture(ImageKind::Png, bytes).unwrap();
         assert_eq!(h.insert(big, Origin::Unknown, false), Err(Fault::TooLarge));
         assert_eq!((h.newest(), h.total_bytes(), h.len()), (id, 7, 1));
-        assert_eq!(h.get(id).unwrap().data.text, "earlier");
+        assert_eq!(h.get(id).unwrap().inline().unwrap().text, "earlier");
     }
 }

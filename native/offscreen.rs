@@ -559,7 +559,7 @@ fn privacy_form_and_reopened_panel_keep_the_mask_out_of_the_accessibility_tree()
         f.key(InputKey::Space);
         assert_eq!(f.state().screen, Screen::Preview);
         assert!(f.exposed("合成 ••• 🧪") && !f.exposed(MASK));
-        assert!(f.state().selected_row().unwrap().data.html.is_none());
+        assert!(!f.state().selected_row().unwrap().has_html());
         let copy = f.button("复制纯文本");
         (f.signal)(NativeEvent::Lock);
         f.frame();

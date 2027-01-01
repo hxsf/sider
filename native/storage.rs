@@ -5,13 +5,15 @@ mod db;
 mod guest;
 mod keys;
 mod panel;
+mod read;
 use crate::rules::{book::Book, plan};
 use crate::{
-    model::{History, Lease, RecordStamp, now_ms},
-    platform::{Fault, Key, Origin, Payload},
+    model::{History, HistoryBody, Lease, RecordStamp, now_ms},
+    platform::{Fault, Key, Origin, Payload, Permit},
     session::Recording,
 };
 use db::Database;
+pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -155,7 +157,7 @@ impl Edit {
             _ => 0,
         }
     }
-    fn apply(self, state: &mut State) -> Result<Effect, Error> {
+    fn apply(self, state: &mut State, db: &Database) -> Result<Effect, Error> {
         let h = &mut state.history;
         h.prune(now_ms());
         match self {
@@ -174,7 +176,10 @@ impl Edit {
                 {
                     return Err(Error::Cancelled);
                 }
-                let id = h.record_at(stamp, data, origin, protected, applied)?;
+                let body = db
+                    .existing(&data, protected)?
+                    .unwrap_or_else(|| HistoryBody::resident(data));
+                let id = h.record_body(stamp, body, origin, protected, applied)?;
                 return Ok(Effect::Captured { generation, id });
             }
             Self::SaveCopy {
@@ -193,13 +198,10 @@ impl Edit {
                 {
                     return Err(Error::Refused(Fault::Expired));
                 }
-                let id = h.record_at(
-                    stamp,
-                    Payload::plain(data.text.clone()),
-                    Origin::Manual,
-                    protected,
-                    vec![],
-                )?;
+                let body = db
+                    .existing(&data, protected)?
+                    .unwrap_or_else(|| Arc::new(HistoryBody::Resident(data)));
+                let id = h.record_body(stamp, body, Origin::Manual, protected, vec![])?;
                 return Ok(Effect::SavedCopy { request, id });
             }
             Self::Rules { base, next, .. } => {
@@ -273,6 +275,7 @@ pub(crate) enum Command {
     Unlock,
     Lock,
     Edit(Edit),
+    Read(Read, Permit),
     Finish,
 }
 pub(crate) enum Response {
@@ -289,6 +292,7 @@ pub(crate) enum Response {
         Arc<Book>,
     ),
     CopyRefused(u64, Error),
+    Read(Result<ReadResult, Fault>),
     Locked,
     NoChange,
 }
@@ -311,13 +315,14 @@ pub(crate) struct Library {
     count: usize,
     bytes: usize,
     number: u64,
+    reads: std::collections::HashMap<u64, usize>,
 }
 
 impl Library {
     pub fn start(dir: Option<PathBuf>, wake: cpui::Waker) -> Result<Self, Error> {
         // submit() caps ordinary and control jobs at MAX_PENDING + 8.
         // Keep the last slot for an ordered, nonblocking Finish.
-        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8 + 1);
+        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8 + read::READ_PENDING + 1);
         let (done, replies) = mpsc::channel();
         let committed_inserts = Arc::new(AtomicU64::new(0));
         let commits = committed_inserts.clone();
@@ -388,9 +393,13 @@ impl Library {
             count: 0,
             bytes: 0,
             number: 0,
+            reads: Default::default(),
         })
     }
     pub fn submit(&mut self, command: Command) -> Result<u64, Error> {
+        if let Command::Read(read, valid) = command {
+            return self.try_read(read, valid);
+        }
         let size = if let Command::Edit(ref e) = command {
             e.size()
         } else {
@@ -417,11 +426,37 @@ impl Library {
         self.count += 1;
         Ok(self.number)
     }
+    pub fn try_read(&mut self, read: Read, valid: Permit) -> Result<u64, Error> {
+        let cost = read.cost()?;
+        if self.reads.len() >= read::READ_PENDING
+            || self.reads.values().sum::<usize>() + cost > IN_FLIGHT
+        {
+            return Err(Error::Overloaded);
+        }
+        if !valid() {
+            return Err(Error::Cancelled);
+        }
+        self.number += 1;
+        self.sender
+            .as_ref()
+            .ok_or(Error::Io)?
+            .try_send(Job {
+                number: self.number,
+                command: Command::Read(read, valid),
+            })
+            .map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => Error::Overloaded,
+                mpsc::TrySendError::Disconnected(_) => Error::Io,
+            })?;
+        self.reads.insert(self.number, cost);
+        Ok(self.number)
+    }
     pub fn receive(&mut self) -> Option<Reply> {
         let r = match self.replies.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) if self.count > 0 => {
+            Err(TryRecvError::Disconnected) if self.count > 0 || !self.reads.is_empty() => {
+                self.reads.clear();
                 self.count = 1;
                 Reply {
                     number: self.number,
@@ -431,8 +466,10 @@ impl Library {
             }
             _ => return None,
         };
-        self.count -= 1;
-        self.bytes -= r.size;
+        if self.reads.remove(&r.number).is_none() {
+            self.count -= 1;
+            self.bytes -= r.size;
+        }
         Some(r)
     }
     pub fn committed_inserts(&self) -> u64 {
@@ -501,6 +538,12 @@ impl Worker {
                 Ok(Response::Locked)
             }
             Command::Finish => unreachable!(),
+            Command::Read(read, valid) => Ok(Response::Read(
+                self.database
+                    .as_ref()
+                    .ok_or(Fault::Unavailable)
+                    .and_then(|db| db.read(read, &valid)),
+            )),
             Command::Edit(change) => {
                 let db = self
                     .database
@@ -523,7 +566,7 @@ impl Worker {
                 if matches!(change, Edit::Prune) && !state.history.prune(now_ms()) {
                     return Ok(Response::NoChange);
                 }
-                let effect = change.apply(&mut state)?;
+                let effect = change.apply(&mut state, db)?;
                 db.save(state, permit)?;
                 let history = db.state().history.clone();
                 let templates = db.state().templates.clone();

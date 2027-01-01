@@ -19,7 +19,7 @@ fn source_label(s: &State, row: &cliploom::model::Entry) -> &'static str {
         "示例原文"
     } else if !row.applied.is_empty() {
         "历史副本"
-    } else if row.data.html.is_some() {
+    } else if row.has_html() {
         "纯文本备选"
     } else {
         "原文"
@@ -89,7 +89,7 @@ impl Panel {
     }
 
     pub(super) fn action_entry(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32) -> bool {
-        if s.picture_selected() || s.rich_output() {
+        if s.picture_selected() || s.rich_output() || cards::awaiting_detail(s) {
             return true;
         }
         let label = if cfg!(target_os = "macos") {
@@ -121,7 +121,7 @@ impl Panel {
     }
 
     pub(super) fn open_actions(&mut self, ui: &mut Ui<'_>, s: &mut State, first: Option<Action>) {
-        if s.picture_selected() || s.rich_output() {
+        if s.picture_selected() || s.rich_output() || cards::awaiting_detail(s) {
             return;
         }
         if s.screen != Screen::Preview {
@@ -215,7 +215,10 @@ impl Panel {
         let editable = !p.frozen && !s.busy() && s.selected.ready() == Some(p.view);
         let mut edit = None;
         let mut typing = self.editing || ime;
-        let input = &row.data.text;
+        let Some(data) = row.inline() else {
+            return;
+        };
+        let input = &data.text;
         let source = source_label(s, row);
         let narrow = w < 640.;
         let compare = p.has_steps() && !p.bypass;

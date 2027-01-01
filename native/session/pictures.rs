@@ -153,7 +153,10 @@ impl Pictures {
 
 impl<H: Host> Session<H> {
     pub fn picture_selected(&self) -> bool {
-        self.selected_row().is_some_and(|e| e.data.image.is_some())
+        self.selected
+            .entry()
+            .and_then(|id| self.row(id))
+            .is_some_and(|e| e.picture_meta().is_some())
     }
     pub fn picture(&mut self, id: u64, detail: bool) -> Option<Arc<Raster>> {
         if !self.visible
@@ -166,7 +169,7 @@ impl<H: Host> Session<H> {
         {
             return None;
         }
-        let art = self.row(id)?.data.image.clone()?;
+        self.row(id)?.picture_meta()?;
         let key = (id, detail);
         if let Some(i) = self.images.cache.iter().position(|(hit, _)| *hit == key) {
             let pair = self.images.cache.remove(i)?;
@@ -175,17 +178,47 @@ impl<H: Host> Session<H> {
             return Some(raster);
         }
         if !self.images.pending.contains_key(&key) && !self.images.failed.contains(&key) {
-            let wake = self.workers.signals.wake.clone();
-            match self.images.queue(key, art, wake) {
-                Ok(()) => (),
-                Err(Fault::Busy) => (),
-                Err(_) => {
+            if self.selected.entry() == Some(id) {
+                let art = self.selected_row()?.inline()?.image.clone()?;
+                self.enqueue_image(key, art);
+            } else {
+                let row = self.row(id)?.clone();
+                if let Some(art) = row.inline().and_then(|d| d.image.clone()) {
+                    self.enqueue_image(key, art)
+                } else if self.queue_thumbnail(row).is_err() {
                     self.images.failed.push(key);
-                    self.message = Some("暂时无法显示图片");
                 }
             }
         }
         None
+    }
+    fn enqueue_image(&mut self, key: Key, art: Arc<Picture>) {
+        match self
+            .images
+            .queue(key, art, self.workers.signals.wake.clone())
+        {
+            Ok(()) | Err(Fault::Busy) => (),
+            Err(_) => {
+                self.images.failed.push(key);
+                self.message = Some("暂时无法显示图片");
+            }
+        }
+    }
+    pub(super) fn finish_thumbnail(
+        &mut self,
+        id: u64,
+        result: Result<crate::storage::ReadResult, Fault>,
+    ) {
+        let key = (id, false);
+        if self.images.pending.contains_key(&key)
+            || self.images.cache.iter().any(|(k, _)| *k == key)
+        {
+            return;
+        }
+        match result {
+            Ok(crate::storage::ReadResult::Thumbnail(art)) => self.enqueue_image(key, art),
+            _ => self.images.failed.push(key),
+        }
     }
     pub(super) fn receive_picture(&mut self) -> bool {
         let Some(lane) = self.images.lane.as_ref() else {
@@ -248,6 +281,7 @@ impl<H: Host> Session<H> {
             && (self.anchor_ready() || self.may_fill_empty())
             && self.recording != Recording::Off
             && self.picture_selected()
+            && self.selected_row().is_some()
             && self.selected.ready().is_some_and(|key| {
                 self.images
                     .cache

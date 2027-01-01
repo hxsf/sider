@@ -632,7 +632,15 @@ fn t01_background_capture_must_not_remove_unrelated_demo_search_rows() {
     f.start();
     f.app.show_demo();
     let id = f.app.examples.last().unwrap().id;
-    let text = f.app.examples.last().unwrap().data.text.clone();
+    let text = f
+        .app
+        .examples
+        .last()
+        .unwrap()
+        .inline()
+        .unwrap()
+        .text
+        .clone();
     f.notify(2);
     f.until(|a| a.count() == 1);
     f.search(&text);

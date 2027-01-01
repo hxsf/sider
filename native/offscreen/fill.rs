@@ -12,6 +12,7 @@ fn ready(width: f32, height: f32) -> Fixture {
     f.toggle();
     f.publish(SOURCE);
     f.toggle();
+    f.wait(|s| s.selected_row().is_some());
     f.key(InputKey::Space);
     f
 }
@@ -72,7 +73,7 @@ fn a_template_uses_the_processed_input_and_cancel_removes_only_the_unconfirmed_s
             f.state().output_text() == Some("[{{日期}}](https://example.com/guide?id=42#install)")
         );
         assert!(!f.state().can_save_copy());
-        assert!(f.state().selected_row().unwrap().data.text == SOURCE);
+        assert!(f.state().selected_row().unwrap().inline().unwrap().text == SOURCE);
         assert_eq!(f.state().stats(), (1, 0, 0));
         assert_eq!(f.state().count(), 1);
         assert_eq!(f.board.0.lock().unwrap().generation, 2);
@@ -183,7 +184,7 @@ fn a_saved_definition_asks_once_and_editing_its_result_does_not_grant_storage() 
         .as_mut()
         .unwrap()
         .open(Invocation::default());
-    f.frame();
+    f.wait(|s| s.selected_row().is_some());
     f.key(InputKey::Space);
     f.click("套用模板");
     for _ in 0..3 {

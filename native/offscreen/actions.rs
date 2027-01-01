@@ -34,7 +34,12 @@ fn saved(w: f32, h: f32) -> Fixture {
         f.publish(value);
     }
     f.toggle();
-    f.wait(|s| !s.is_saving() && s.target_available() && s.matching().len() == 3);
+    f.wait(|s| {
+        !s.is_saving()
+            && s.target_available()
+            && s.matching().len() == 3
+            && s.selected_row().is_some()
+    });
     f
 }
 
@@ -139,7 +144,10 @@ fn explicit_link_selection_binds_the_output_but_does_not_overwrite_history() {
         let old = f.button("复制结果");
         keep_duplicate(&mut f);
         assert!(!f.action(old, Action::Click));
-        assert_eq!(f.state().selected_row().unwrap().data.text, LINK);
+        assert_eq!(
+            f.state().selected_row().unwrap().inline().unwrap().text,
+            LINK
+        );
         assert_eq!(f.state().stats(), (1, 0, 0));
         f.click("复制结果");
         f.wait(|s| !s.visible && !s.busy());
@@ -148,7 +156,10 @@ fn explicit_link_selection_binds_the_output_but_does_not_overwrite_history() {
         assert_eq!(f.state().sent_count, 0);
         f.toggle();
         assert!(f.state().preview().is_none());
-        assert_eq!(f.state().selected_row().unwrap().data.text, LINK);
+        assert_eq!(
+            f.state().selected_row().unwrap().inline().unwrap().text,
+            LINK
+        );
     }
 }
 

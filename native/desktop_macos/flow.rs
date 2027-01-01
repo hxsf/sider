@@ -89,7 +89,9 @@ impl Flow {
         assert_eq!(s.matching().last().copied(), self.original);
         for (&id, &expected) in s.matching().iter().zip(HISTORY[..n].iter().rev()) {
             let row = s.row(id).unwrap();
-            assert!(row.data.text == expected && row.data.html.is_some() == (expected == FIRST));
+            assert!(
+                row.inline().unwrap().text == expected && row.has_html() == (expected == FIRST)
+            );
         }
     }
 
@@ -257,7 +259,10 @@ impl Flow {
                     click(ctx, "下一条");
                     self.step = Step::Reselect(old, i + 1);
                 } else {
-                    assert!(s.selected_row().is_some_and(|r| r.data.text == SECOND));
+                    assert!(
+                        s.selected_row()
+                            .is_some_and(|r| r.inline().unwrap().text == SECOND)
+                    );
                     preview(ctx);
                     self.step = Step::Reconfirm(old);
                 }

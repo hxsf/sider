@@ -58,6 +58,9 @@ fn editing_then_cancelling_or_saving_never_mutates_the_source_or_uses_its_target
         f.publish("original");
         f.toggle();
         let original = f.state().selected.entry().unwrap();
+        f.wait(|s| s.selected_row().is_some());
+        let original_body = f.state().selected_row().unwrap().inline().unwrap().clone();
+        assert_eq!(original_body.text, "original");
         let generation = f.board.0.lock().unwrap().generation;
         assert!(f.state().target_available());
         f.key(InputKey::Space);
@@ -87,14 +90,17 @@ fn editing_then_cancelling_or_saving_never_mutates_the_source_or_uses_its_target
         f.click("另存到历史");
         f.wait(|s| !s.is_saving() && s.count() == 2);
         assert!(!f.state().can_save_copy());
-        assert!(f.state().row(original).unwrap().data.text == "original");
+        let prior = f.state().row(original).unwrap();
+        assert!(
+            prior.excerpt() == original_body.text && prior.text_bytes() == original_body.text.len()
+        );
         assert_eq!(f.board.0.lock().unwrap().generation, generation);
         assert_eq!(f.state().stats(), (1, 0, 0));
         f.toggle();
         f.toggle();
         let copy = f.state().selected_row().unwrap();
         assert!(copy.id > original && copy.origin == Origin::Manual);
-        assert!(copy.data.text == "new text" && copy.data.html.is_none());
+        assert!(copy.inline().unwrap().text == "new text" && !copy.has_html());
         assert!(!f.exposed("discarded"));
 
         // Re-edit a saved copy. Escape returns through the existing draft
@@ -116,6 +122,8 @@ fn editing_then_cancelling_or_saving_never_mutates_the_source_or_uses_its_target
         assert_eq!(f.state().selected.entry(), Some(saved));
         f.key(InputKey::Right);
         assert_eq!(f.state().selected.entry(), Some(original));
+        f.wait(|s| s.selected_row().is_some());
+        assert!(f.state().selected_row().unwrap().inline() == Some(&original_body));
         f.key(InputKey::Space);
         assert_eq!(f.state().screen, Screen::Preview);
         assert!(f.state().output_text() == Some("original"));
@@ -154,7 +162,9 @@ fn manual_input_stays_isolated_and_is_fresh_after_cancel_and_hide() {
     f.toggle();
     f.toggle();
     let row = f.state().selected_row().unwrap();
-    assert!(row.id > 0 && row.origin == Origin::Manual && row.data.text == "manual only");
+    assert!(
+        row.id > 0 && row.origin == Origin::Manual && row.inline().unwrap().text == "manual only"
+    );
     assert_eq!(f.state().stats(), (0, 0, 0));
     assert_eq!(f.board.0.lock().unwrap().generation, 1);
 }
@@ -178,7 +188,7 @@ fn edits_start_from_the_displayed_action_result_and_cancel_restores_that_result(
     f.click("取消");
     assert!(!f.state().editing_copy() && !f.exposed("temporary copy"));
     assert!(f.state().output_text() == Some(clean));
-    assert!(f.state().selected_row().unwrap().data.text == link);
+    assert!(f.state().selected_row().unwrap().inline().unwrap().text == link);
     assert_eq!(f.state().stats(), (1, 0, 0));
 }
 

@@ -2,8 +2,8 @@
 //! outside the panel. CPUI keys its scaled copies by Bitmap identity.
 use super::*;
 use cliploom::{
-    model::Entry,
-    picture::{Picture, Raster},
+    model::{Entry, PictureMeta},
+    picture::Raster,
 };
 use cpui::Bitmap;
 use std::sync::Arc;
@@ -52,13 +52,13 @@ impl Visible {
     }
 }
 
-pub(super) fn description(pic: &Picture) -> String {
+pub(super) fn description(pic: PictureMeta) -> String {
     format!("{} · {} × {} 像素", pic.kind.label(), pic.width, pic.height)
 }
 
 pub(super) fn image(
     ui: &mut Ui<'_>,
-    pic: &Picture,
+    pic: PictureMeta,
     bitmap: Option<&Bitmap>,
     width: f32,
     height: f32,
@@ -74,7 +74,7 @@ pub(super) fn image(
     }
 }
 
-pub(super) fn thumbnail(ui: &mut Ui<'_>, pic: &Picture, bitmap: Option<&Bitmap>, width: f32) {
+pub(super) fn thumbnail(ui: &mut Ui<'_>, pic: PictureMeta, bitmap: Option<&Bitmap>, width: f32) {
     let (w, h) = ui.window_size();
     let (margin, gap) = spacing(w, h);
     let stacked = if w <= 745. { 32. + gap } else { 0. };
@@ -117,7 +117,7 @@ impl Panel {
             s.cards();
             return;
         };
-        let Some(pic) = &row.data.image else {
+        let Some(pic) = row.picture_meta().filter(|_| row.inline().is_some()) else {
             s.cards();
             return;
         };
@@ -136,7 +136,7 @@ impl Panel {
                 ui.text(format!("{} × {} 像素", pic.width, pic.height))
                     .font_medium();
                 if w >= 590. {
-                    hint(ui, format!("{} 字节", pic.bytes.len()));
+                    hint(ui, format!("{} 字节", pic.encoded_bytes));
                 }
                 if let Some(app) = self.app_icons.source(ui, &row.origin) {
                     ui.image(&app.bitmap).size(21, 21);
@@ -292,7 +292,11 @@ impl Panel {
         ime: bool,
         row: &Entry,
     ) {
-        let Some(html) = row.data.html.as_deref() else {
+        let Some(data) = row.inline() else {
+            s.cards();
+            return;
+        };
+        let Some(html) = data.html.as_deref() else {
             s.cards();
             return;
         };
@@ -317,7 +321,7 @@ impl Panel {
                         .text_size(13)
                         .text_color(MUTED);
                 });
-                text_excerpt(ui, &row.data.text, false);
+                text_excerpt(ui, &data.text, false);
                 line(ui);
                 ui.text(format!("HTML 源码 · {} 字节", html.len()))
                     .font_semibold()

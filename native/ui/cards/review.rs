@@ -30,7 +30,7 @@ fn removed(s: &State, p: &Preview) -> Option<usize> {
     if rule_action(s, p) != Some(Op::Transform(Action::CleanLink)) {
         return None;
     }
-    let original = &s.selected_row()?.data.text;
+    let original = &s.selected_row()?.inline()?.text;
     let result = s.output_text()?;
     if original.len() <= result.len() {
         return None;
@@ -59,8 +59,8 @@ pub(super) fn effect(s: &State, p: &Preview) -> String {
     if !p.processed() {
         return "保留原文".into();
     }
-    if let Some(row) = s.selected_row() {
-        let before = &row.data.text;
+    if let Some(data) = s.selected_row().and_then(|row| row.inline()) {
+        let before = &data.text;
         if Some(before.as_str()) == s.output_text() {
             return "与原文相同".into();
         }

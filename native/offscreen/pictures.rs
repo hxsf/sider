@@ -333,6 +333,7 @@ fn empty_clipboard_requires_its_dedicated_button_and_a_fresh_selection() {
             f.wait(Session::may_fill_empty);
             assert!(f.state().selected.ready().is_none());
             f.key(InputKey::Right);
+            f.wait(|s| s.selected_row().is_some());
             f.key(InputKey::Space);
             let label = if images {
                 picture(&mut f, 320, 180);

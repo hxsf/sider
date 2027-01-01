@@ -157,7 +157,7 @@ fn original_and_display_names_find_the_same_event_without_changing_source_eviden
             not,
         };
         assert_eq!(
-            condition.evaluate(&row.data, &row.origin, None),
+            condition.evaluate(row.inline().unwrap(), &row.origin, None),
             Truth::Unknown
         );
     }
