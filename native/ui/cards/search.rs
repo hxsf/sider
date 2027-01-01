@@ -1028,7 +1028,7 @@ fn dark_card(
                                     .text_size(13)
                                     .text_color(LIGHT);
                             } else if ordinary && info.star.is_some() {
-                                reserve_digit(ui, info.slot, false);
+                                reserve_digit(ui, info.slot, 0.);
                             }
                         });
                 });

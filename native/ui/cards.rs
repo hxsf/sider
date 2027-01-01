@@ -148,17 +148,17 @@ fn card_source(ui: &mut Ui<'_>, row: &Entry, color: Color) {
 
 // A click on the star takes focus out of Search. Keep the star under
 // the pointer across that transition without advertising a dead chord.
-fn reserve_digit(ui: &mut Ui<'_>, slot: usize, outlined: bool) {
+fn reserve_digit(ui: &mut Ui<'_>, slot: usize, inset: f32) {
     let font = cpui::Font::ui(13. * ui.theme().text_scale);
-    let (font, pad) = if outlined {
-        (font.weight(cpui::FontWeight::MEDIUM), 16.)
+    let font = if inset > 0. {
+        font.weight(cpui::FontWeight::MEDIUM)
     } else {
-        (font, 0.)
+        font
     };
     let width = ui
         .font_system()
         .measure(font, &format!("{} 选中", digit(slot)));
-    ui.row().w(width + pad);
+    ui.row().w(width + 2. * inset);
 }
 
 const ENTER_RESULTS: &str = "回车进入结果";
@@ -2981,11 +2981,17 @@ fn card(
                                     );
                                 }
                             }
+                            // Leave the same space for the chord while search owns focus.
+                            // On a narrow card the count can use a second line in the
+                            // existing footer instead of squeezing the match to an ellipsis.
+                            let dense = width < 235. && (match_hint.is_some() || repeat > 1);
+                            let key_inset = if dense { 4. } else { 8. };
+                            let stack_count = dense && repeat > 1;
                             ui.row()
                                 .w_fill()
                                 .h(32)
                                 .items_center()
-                                .gap(5)
+                                .gap(if dense { 3 } else { 5 })
                                 .children(|ui| {
                                     let label = match kind {
                                         Kind::Json => "JSON",
@@ -3001,11 +3007,39 @@ fn card(
                                         label.into()
                                     };
                                     let info = format!("{info} · {}", size_label(row));
-                                    if let Some(reason) = match_hint
+                                    if stack_count {
+                                        let title = match_hint.unwrap_or(label);
+                                        let short = title.strip_suffix("匹配").unwrap_or(title);
+                                        let info = if match_hint.is_some() {
+                                            format!("{title} · {info}")
+                                        } else {
+                                            info
+                                        };
+                                        ui.column().w_fill().gap(0).children(|ui| {
+                                            ui.text(short)
+                                                .w_fill()
+                                                .truncate()
+                                                .aria_label(title)
+                                                .text_size(12)
+                                                .line_height(15)
+                                                .text_color(if match_hint.is_some() {
+                                                    TEAL
+                                                } else {
+                                                    MUTED
+                                                })
+                                                .font_medium()
+                                                .tooltip(info);
+                                            ui.text(format!("×{repeat}"))
+                                                .w_fill()
+                                                .line_height(15)
+                                                .text_size(12)
+                                                .text_color(TEAL);
+                                        });
+                                    } else if let Some(reason) = match_hint
                                         && badge.is_none()
-                                        && (width < 235. || repeat > 1)
+                                        && (dense || repeat > 1)
                                     {
-                                        let short = if width < 220. && repeat > 1 {
+                                        let short = if dense {
                                             reason.strip_suffix("匹配").unwrap_or(reason)
                                         } else {
                                             reason
@@ -3040,7 +3074,7 @@ fn card(
                                             .text_color(MUTED)
                                             .tooltip(info);
                                     }
-                                    if repeat > 1 {
+                                    if repeat > 1 && !stack_count {
                                         ui.text(format!("×{repeat}"))
                                             .text_color(TEAL)
                                             .text_size(12);
@@ -3083,13 +3117,13 @@ fn card(
                                     }
                                     if !numbered {
                                         if star.is_some() {
-                                            reserve_digit(ui, slot, true);
+                                            reserve_digit(ui, slot, key_inset);
                                         }
                                         return;
                                     }
                                     ui.row()
                                         .rounded(6)
-                                        .px(8)
+                                        .px(key_inset)
                                         .py(3)
                                         .border(1, Color::hex(0xc5d1ce))
                                         .bg(Color::hex(0xfcfdfc))

@@ -1,5 +1,6 @@
 //! T10/T11. Type against the real search worker with synthetic, in-memory records.
 use super::*;
+mod dense;
 
 const FIELD: &str = "搜索文字或来源";
 const ENTER: &str = "回车进入结果";
