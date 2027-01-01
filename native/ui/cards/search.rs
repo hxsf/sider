@@ -524,6 +524,7 @@ impl Panel {
                     continue;
                 };
                 let info = CardInfo {
+                    tight: false,
                     direct: false,
                     application: self.app_icons.source(ui, &row.origin),
                     slot: i - self.first,

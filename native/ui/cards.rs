@@ -558,6 +558,10 @@ impl Panel {
             ui.clear_focus();
             self.editing = false;
         }
+        // With a destination both footer rows carry actions. Reserve an
+        // independent line so even a named paste cannot hide the reason.
+        let note = recovery::active(s);
+        let separate = note.filter(|_| s.target_name().is_some() && s.send_enabled);
         let mut over_cards = false;
         if count == 0 {
             self.empty(ui, s, n)
@@ -590,6 +594,9 @@ impl Panel {
                                     None
                                 },
                                 CardInfo {
+                                    tight: separate.is_some()
+                                        && !desktop
+                                        && ui.window_size().1 < 325.,
                                     slot: i - self.first,
                                     direct: self
                                         .digits
@@ -641,10 +648,15 @@ impl Panel {
         // A one-column panel must still let a pointer reach older cards.
         let stacked = count > 0
             && (w <= 745.
+                || !desktop && separate.is_some()
                 || w < 950. && s.recording == Recording::Paused && s.target_name().is_some());
-        // At 360 pt pagination can leave only 28 pt for status in the
-        // navigation row. Use the existing spacer beside Preview instead.
-        let lower_note = stacked.then(|| recovery::active(s)).flatten();
+        if let Some(note) = separate {
+            ui.text(note)
+                .w_fill()
+                .line_height(if desktop { 24 } else { 18 })
+                .text_color(WARN)
+                .text_size(if desktop { 14 } else { 13 });
+        }
         let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
         if stacked {
             ui.row()
@@ -653,7 +665,7 @@ impl Panel {
                 .gap(6)
                 .items_center()
                 .children(|ui| {
-                    self.navigation(ui, s, w, status, count, lower_note.is_some());
+                    self.navigation(ui, s, w, status, count, note.is_some());
                     self.entry_actions(ui, s, w);
                     if self.library.is_none() {
                         keyboard &= self.action_entry(ui, s, w);
@@ -682,13 +694,13 @@ impl Panel {
             .items_center()
             .children(|ui| {
                 if stacked {
-                    if let Some(note) = lower_note {
+                    if let Some(note) = note.filter(|_| separate.is_none()) {
                         recovery::show(ui, note, 13, WARN);
                     } else {
                         ui.spacer();
                     }
                 } else {
-                    self.navigation(ui, s, w, status, count, false);
+                    self.navigation(ui, s, w, status, count, separate.is_some());
                     if s.screen != original {
                         return;
                     }
@@ -799,7 +811,7 @@ impl Panel {
         w: f32,
         status: Option<usize>,
         count: usize,
-        lower_note: bool,
+        note_elsewhere: bool,
     ) {
         let desktop = w >= 1000.;
         let many = count > ((w - 30.) / 246.).round() as usize;
@@ -821,6 +833,12 @@ impl Panel {
                 ui.clear_focus()
             }
             match status {
+                Some(i) if w < 520. && note_elsewhere && s.target_name().is_some() => {
+                    ui.text(format!("{}/{count}", i + 1))
+                        .text_size(12)
+                        .line_height(15)
+                        .text_color(MUTED);
+                }
                 Some(i) => hint(ui, format!("{} / {count}", i + 1)),
                 None if s.current_group().is_some() => hint(ui, format!("共 {count} 张")),
                 None => hint(ui, format!("共 {count} 条")),
@@ -1029,7 +1047,7 @@ impl Panel {
                     }
                 }
             });
-        } else if lower_note {
+        } else if note_elsewhere {
             ui.spacer();
         } else if let Some(note) = recovery::active(s) {
             recovery::show(ui, note, if desktop { 14 } else { 13 }, WARN);
@@ -2522,6 +2540,7 @@ fn code_excerpt(ui: &mut Ui<'_>, text: &str) {
 }
 
 struct CardInfo {
+    tight: bool,
     slot: usize,
     direct: bool,
     demo: bool,
@@ -2546,6 +2565,7 @@ fn card(
     info: CardInfo,
 ) -> CardHit {
     let CardInfo {
+        tight,
         slot,
         direct,
         demo,
@@ -2591,7 +2611,7 @@ fn card(
                         .gap(7)
                         .px(10)
                         .items_center()
-                        .h(44)
+                        .h(if tight { 36 } else { 44 })
                         .bg(paint.bar)
                         .rounded_t(11)
                         .children(|ui| {
@@ -2630,10 +2650,10 @@ fn card(
                         });
                     ui.column()
                         .fill()
-                        .gap(8)
+                        .gap(if tight { 3 } else { 8 })
                         .px(12)
-                        .pt(8)
-                        .pb(10)
+                        .pt(if tight { 4 } else { 8 })
+                        .pb(if tight { 4 } else { 10 })
                         .children(|ui| {
                             match kind {
                                 Kind::Picture => {
@@ -2642,13 +2662,18 @@ fn card(
                                     }
                                 }
                                 Kind::Color(c) => {
-                                    ui.column().fill().bg(c).rounded(8).p(13).children(|ui| {
-                                        ui.spacer();
-                                        ui.text(text)
-                                            .text_size(23)
-                                            .font_medium()
-                                            .text_color(swatch_ink(c));
-                                    });
+                                    ui.column()
+                                        .fill()
+                                        .bg(c)
+                                        .rounded(8)
+                                        .p(if tight { 4 } else { 13 })
+                                        .children(|ui| {
+                                            ui.spacer();
+                                            ui.text(text)
+                                                .text_size(23)
+                                                .font_medium()
+                                                .text_color(swatch_ink(c));
+                                        });
                                 }
                                 Kind::Link => {
                                     let clean = text.split_once("://").map_or(text, |(_, v)| v);
