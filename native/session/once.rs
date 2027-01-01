@@ -54,10 +54,10 @@ impl<H: Host> Session<H> {
         self.empty_destination = false;
         self.deferred_destination = None;
         let id = self.serial();
-        let deadline = Instant::now() + IO_LIMIT;
+        let started = Instant::now();
         let active = Arc::new(());
         let view = Arc::downgrade(&active);
-        let permit = lease.permit(deadline);
+        let permit = lease.permit(started + IO_LIMIT);
         let inbox = self.workers.events.clone();
         self.workers.read(ReadCommand::DirectInput(
             id,
@@ -70,7 +70,7 @@ impl<H: Host> Session<H> {
             generation,
             scope: self.scope,
             lease,
-            deadline,
+            deadline: self.clock.at(started) + IO_LIMIT,
             _active: active,
         });
         self.workers.pace(true);
@@ -87,7 +87,7 @@ impl<H: Host> Session<H> {
 
     pub(super) fn expire_once(&mut self) {
         if let Some(p) = &self.once
-            && (Instant::now() >= p.deadline || !p.lease.valid())
+            && (self.clock.now() >= p.deadline || !p.lease.valid())
         {
             self.cancel_once();
             self.message = Some("本次读取已结束 · 没有新增记录");
@@ -95,6 +95,7 @@ impl<H: Host> Session<H> {
     }
 
     pub(super) fn finish_once(&mut self, snapshot: Result<Snapshot, Fault>) {
+        self.expire_once();
         let Some(p) = self.once.take() else { return };
         self.workers.pace(false);
         if p.scope != self.scope || !self.can_use_once() || !p.lease.valid() {
@@ -112,7 +113,7 @@ impl<H: Host> Session<H> {
             self.message = Some("剪贴板已变化 · 请重新选择是否读取");
             return;
         }
-        if !self.can_use_once() || !p.lease.valid() || Instant::now() >= p.deadline {
+        if !self.can_use_once() || !p.lease.valid() || self.clock.now() >= p.deadline {
             self.message = Some(Fault::Expired.message());
             return;
         }

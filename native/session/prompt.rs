@@ -90,7 +90,7 @@ impl<H: Host> Session<H> {
             target,
             generation,
             lease,
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: self.clock.now() + Duration::from_secs(30),
         });
         self.wake();
         Ok(())
@@ -99,6 +99,7 @@ impl<H: Host> Session<H> {
     /// Presentation may read only the change token. Never revive this
     /// question if access or the original context is lost.
     pub fn direct_once_prompt(&mut self) -> Option<u64> {
+        self.expire_prompt();
         let p = self.prompt.as_ref()?;
         let id = p.token;
         if self.visible
@@ -109,14 +110,31 @@ impl<H: Host> Session<H> {
             && self.allow_question()
             && self.host.as_ref().and_then(Host::current_generation) == Some(p.generation)
             && p.lease.valid()
-            && Instant::now() < p.deadline
+            && self.clock.now() < p.deadline
         {
             return Some(id);
         }
+        self.retire_prompt();
+        None
+    }
+
+    // A queued callback and the next paint may arrive in either order.
+    // Expiry alone never requires another platform generation probe.
+    pub(super) fn expire_prompt(&mut self) {
+        if self
+            .prompt
+            .as_ref()
+            .is_some_and(|p| !p.lease.valid() || self.clock.now() >= p.deadline)
+        {
+            self.retire_prompt();
+        }
+    }
+
+    fn retire_prompt(&mut self) {
         self.prompt = None;
+        self.anchor = None;
         self.forget();
         self.message = Some("这次确认已失效 · 请回到目标窗口重新唤出");
-        None
     }
 
     pub fn confirm_direct_once(&mut self, token: u64) -> Result<(), Fault> {
@@ -124,13 +142,16 @@ impl<H: Host> Session<H> {
             return Err(Fault::Expired);
         }
         let p = self.prompt.take().ok_or(Fault::Expired)?;
-        let ticket = Ticket::new(
+        let mut ticket = Ticket::new(
             self.serial(),
             Intent::Direct,
             Some(p.target),
             p.generation,
             p.lease,
         )?;
+        // A held key, delayed return or worker receipt must not buy a fresh
+        // three seconds beyond the original one-use confirmation window.
+        ticket.deadline = ticket.deadline.min(p.deadline);
         self.operation = Some(Operation {
             ticket,
             step: Step::AwaitOnceRelease,

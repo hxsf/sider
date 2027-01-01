@@ -327,7 +327,7 @@ impl<H: Host> Session<H> {
         };
         self.policy.allows(&original).is_ok()
             && f.lease.valid()
-            && Instant::now() < f.deadline
+            && self.clock.now() < f.deadline
             && self.field_allowed()
     }
 

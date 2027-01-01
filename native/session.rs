@@ -3,6 +3,7 @@
 mod capabilities;
 pub use capabilities::{Availability, Capabilities, Capability};
 mod actions;
+mod clock;
 mod compose;
 mod details;
 mod digits;
@@ -103,6 +104,7 @@ struct Conflict {
 pub struct Session<H: Host> {
     host: Option<H>,
     workers: Workers,
+    clock: clock::Clock,
     pub screen: Screen,
     pub visible: bool,
     pub quit: bool,
@@ -201,6 +203,7 @@ impl<H: Host> Session<H> {
         let mut app = Self {
             host,
             workers,
+            clock: clock::Clock::default(),
             screen: Screen::Start,
             visible: true,
             quit: false,
@@ -613,7 +616,7 @@ impl<H: Host> Session<H> {
             && self.conflict.as_ref().is_some_and(|c| {
                 c.observed.is_some()
                     && Some(c.key) == self.selected.ready()
-                    && Instant::now() < c.deadline
+                    && self.clock.now() < c.deadline
             })
     }
     pub fn set_binding(&mut self, binding: Binding, key: Option<Key>) -> Result<(), Fault> {
@@ -1296,7 +1299,7 @@ impl<H: Host> Session<H> {
             lease,
             proof: None,
             text: None,
-            deadline: Instant::now() + IO_LIMIT,
+            deadline: self.clock.now() + IO_LIMIT,
         });
         Ok(token)
     }
@@ -1307,7 +1310,7 @@ impl<H: Host> Session<H> {
     pub fn field_pending(&self, token: u64) -> bool {
         self.field
             .as_ref()
-            .is_some_and(|v| v.token == token && v.lease.valid() && Instant::now() < v.deadline)
+            .is_some_and(|v| v.token == token && v.lease.valid() && self.clock.now() < v.deadline)
     }
     pub fn apply_filter(&mut self) {
         if self.checking_mask() {
@@ -1386,7 +1389,7 @@ impl<H: Host> Session<H> {
         self.visible_serial = self.serial();
         self.selected.select(Some(old.entry));
         self.rebind_output();
-        let now = Instant::now();
+        let now = self.clock.now();
         // A later change, including one caught by the writer, retires the
         // button identity without renewing the original confirmation budget.
         let deadline = self
@@ -1413,7 +1416,7 @@ impl<H: Host> Session<H> {
         if self
             .conflict
             .as_ref()
-            .is_some_and(|c| Instant::now() >= c.recheck_at)
+            .is_some_and(|c| self.clock.now() >= c.recheck_at)
         {
             self.check_replace_confirmation();
         }
@@ -1435,7 +1438,7 @@ impl<H: Host> Session<H> {
             self.enter_conflict(old, current);
             return false;
         }
-        let now = Instant::now();
+        let now = self.clock.now();
         conflict.recheck_at = now + Duration::from_secs(1);
         now < conflict.deadline
     }
@@ -2207,6 +2210,7 @@ impl<H: Host> Session<H> {
         {
             self.dismiss_notice();
         }
+        self.expire_prompt();
         self.expire_once();
         let sending = self
             .operation
@@ -2244,7 +2248,7 @@ impl<H: Host> Session<H> {
         if self
             .field
             .as_ref()
-            .is_some_and(|f| Instant::now() >= f.deadline)
+            .is_some_and(|f| self.clock.now() >= f.deadline)
         {
             self.cancel_field_paste();
             self.message = Some("读取超时 · 搜索内容未改动");
