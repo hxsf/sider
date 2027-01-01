@@ -813,6 +813,52 @@ mod tests {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    use windows_sys::Win32::{
+        Foundation::ERROR_HOTKEY_ALREADY_REGISTERED,
+        UI::Input::KeyboardAndMouse::{
+            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+        },
+    };
+
+    // Thread registrations use a NULL owner and distinct IDs, independent
+    // of Cliploom's hidden HWND. This is not a second process or a key press.
+    struct Other(i32);
+    impl Other {
+        fn claim(id: i32, modifiers: u32, key: u8) -> Result<Self, u32> {
+            // SAFETY: this disposable test owns the calling thread and IDs.
+            if unsafe { RegisterHotKey(ptr::null_mut(), id, modifiers | MOD_NOREPEAT, key.into()) }
+                == 0
+            {
+                return Err(unsafe { GetLastError() });
+            }
+            Ok(Self(id))
+        }
+    }
+    impl Drop for Other {
+        fn drop(&mut self) {
+            // SAFETY: acquired by claim() on this same thread.
+            let removed = unsafe { UnregisterHotKey(ptr::null_mut(), self.0) };
+            assert!(removed != 0 || thread::panicking());
+        }
+    }
+
+    fn competing_registration(host: &mut Desktop) {
+        assert!(host.state.next_shortcut.get() < 0x6b01);
+        let old = || Other::claim(0x6b02, MOD_CONTROL | MOD_ALT, b'K');
+        let new = || Other::claim(0x6b01, MOD_CONTROL | MOD_ALT | MOD_SHIFT, b'G');
+        let next = Some(Key::new(Key::CTRL | Key::ALT | Key::SHIFT, 'G').unwrap());
+        let original_id = host.state.shortcuts[0].get().unwrap().id;
+        let held = new().expect("T03 candidate was not free");
+        assert_eq!(host.bind(Binding::Panel, next), Err(Fault::Conflict));
+        assert_eq!(host.state.shortcuts[0].get().unwrap().id, original_id);
+        assert!(matches!(old(), Err(ERROR_HOTKEY_ALREADY_REGISTERED)));
+        drop(held);
+        host.bind(Binding::Panel, next).unwrap();
+        drop(old().expect("T03 previous key was not released"));
+        assert!(matches!(new(), Err(ERROR_HOTKEY_ALREADY_REGISTERED)));
+        host.bind(Binding::Panel, Some(Key::H)).unwrap();
+        drop(new().expect("T03 new key was not released"));
+    }
 
     fn pump_until<T>(worker: thread::JoinHandle<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -845,7 +891,7 @@ mod tests {
             Err(Fault::Conflict)
         );
         assert_eq!(host.state.shortcuts[1].get().unwrap().key, u16::from(b'J'));
-        host.bind(Binding::Panel, Some(Key::H)).unwrap();
+        competing_registration(&mut host);
         host.bind(Binding::Direct, Some(Key::K)).unwrap();
         let old_id = host.state.shortcuts[1].get().unwrap().id;
         host.bind(Binding::Direct, None).unwrap();
@@ -920,5 +966,9 @@ mod tests {
         let mut next = Desktop::start(Arc::new(|_| {})).unwrap();
         next.bind(Binding::Panel, Some(Key::H)).unwrap();
         next.bind(Binding::Direct, Some(Key::K)).unwrap();
+        drop(next);
+        println!(
+            "\nPASS T03_HOTKEY os=windows other_registration=1 conflict=1 retained=1 rebound=1 released=1 sent=0"
+        );
     }
 }

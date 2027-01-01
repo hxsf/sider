@@ -1,6 +1,6 @@
-//! Real AppKit window, in-process commands and a fresh, unique pasteboard.
-//! This harness has no general-board fallback, system keystrokes, AX probes,
-//! global key binding or application instance handoff. Never run implicitly.
+//! Named modes use in-process commands and a fresh, unique pasteboard.
+//! Only the separate, double opt-in hotkey probe registers global shortcuts.
+//! No general-board access, keystrokes, AX probes or instance handoff.
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
@@ -22,6 +22,9 @@ mod brand;
 #[cfg(target_os = "macos")]
 #[path = "desktop_macos/driver.rs"]
 mod driver;
+#[cfg(target_os = "macos")]
+#[path = "desktop_macos/hotkey.rs"]
+mod hotkey;
 #[cfg(target_os = "macos")]
 #[path = "platform/macos/notice.rs"]
 mod notice;
@@ -47,6 +50,13 @@ fn main() {
     if env::var("CLIPLOOM_TEST_MACOS_PASTEBOARD").as_deref() != Ok("named-only") {
         println!("SKIP desktop_macos (named-only opt-in required)");
         return;
+    }
+    if matches!(args.as_slice(), [arg] if arg == "--isolated-hotkey") {
+        if env::var("CLIPLOOM_DISPOSABLE_DESKTOP").as_deref() != Ok("1") {
+            println!("SKIP desktop_macos (disposable desktop required)");
+            return;
+        }
+        return hotkey::probe();
     }
     if matches!(args.as_slice(), [arg] if arg == "--named-notice") {
         return notice::probe();

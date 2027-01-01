@@ -761,6 +761,80 @@ fn pending_platform_work_rechecks_revocation_and_focus_before_commit() {
 }
 
 #[test]
+fn t07_verified_paste_rechecks_the_board_before_dispatch() {
+    for replaced in [false, true] {
+        let mut r = Rig::open("A");
+        let first = r.key().entry;
+        let before = r.host.publish("B");
+        (r.notify)(NativeEvent::Changed);
+        r.wait(|s| s.count() == 2);
+        r.app.open(r.host.invocation());
+        r.app.select(first);
+        let view = r.key();
+        let deadline = Instant::now() + OP_LIMIT;
+        r.submit(Intent::Paste);
+        // No pump until the real writer has verified both the generation and
+        // ownership. An actual write alone is too early for this interleaving.
+        while r.app.verified_writes() == 0 {
+            assert!(Instant::now() < deadline);
+            thread::park_timeout(Duration::from_millis(20));
+        }
+        assert!(r.app.busy() && !r.app.visible && !r.app.stalled());
+        let written = {
+            let b = r.host.state();
+            assert!(b.own && b.text == "A" && b.sends.is_empty());
+            assert_eq!(b.writes, [(before, WriteMode::User)]);
+            b.generation
+        };
+        // Withhold the change notification too: the coordinator must use
+        // the live board at settlement, not its previous observation.
+        let current = if replaced {
+            r.host.publish_formats("C", Some("<b>C</b>"))
+        } else {
+            written
+        };
+        r.settled();
+        assert!(Instant::now() < deadline);
+        let expected = if replaced {
+            Receipt::Replaced
+        } else {
+            Receipt::Dispatched
+        };
+        assert_eq!(r.app.last_receipt, Some(expected));
+        r.app.show_pending_notice();
+        r.app.show_pending_notice();
+        if replaced {
+            (r.notify)(NativeEvent::Changed);
+            r.wait(|s| s.count() == 3);
+        }
+        r.app.open(r.host.invocation());
+        assert_eq!(r.app.submit(Intent::Paste, view), Err(Fault::Expired));
+        r.app.pump();
+        assert!(!r.app.busy());
+        assert_eq!((r.app.verified_writes(), r.app.stats().1), (1, 1));
+        assert_eq!(r.app.send_attempt_count, u64::from(!replaced));
+        assert_eq!(r.app.sent_count, u64::from(!replaced));
+        assert_eq!(r.app.send_unknown_count, 0);
+        assert_eq!(r.app.last_paste_operation().is_some(), !replaced);
+        let b = r.host.state();
+        assert_eq!(b.restores, 1);
+        assert_eq!(b.notices, [expected]);
+        assert_eq!(b.writes, [(before, WriteMode::User)]);
+        assert_eq!(b.generation, current);
+        if replaced {
+            assert!(b.sends.is_empty());
+            assert!(!b.own && b.text == "C" && b.html.as_deref() == Some("<b>C</b>"));
+        } else {
+            assert_eq!(b.sends, [written]);
+            assert!(b.own && b.text == "A" && b.html.is_none());
+        }
+    }
+    println!(
+        "\nT07_VERIFIED controls=1 replaced=1 writes=2 verified=2 dispatch_calls=1 replacement_calls=0 retries=0"
+    );
+}
+
+#[test]
 fn losing_focus_after_a_write_never_retries_restore_or_dispatch() {
     let mut r = Rig::open("first");
     r.submit(Intent::Paste);
