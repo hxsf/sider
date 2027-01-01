@@ -103,3 +103,8 @@ harness = false
 name = "desktop_macos"
 path = "native/desktop_macos.rs"
 harness = false
+
+[[test]]
+name = "desktop_load"
+path = "native/desktop_load.rs"
+harness = false
