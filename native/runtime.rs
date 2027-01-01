@@ -1,6 +1,6 @@
 //! Bounded worker lanes. New work never waits for an unresponsive clipboard
 //! owner, spare queue capacity, or the UI thread.
-use crate::{engine::*, instance::Instance, model::*, platform::*};
+use crate::{engine::*, instance::Instance, model::*, platform::*, wake::Wake};
 use std::{
     collections::VecDeque,
     sync::{
@@ -84,7 +84,7 @@ pub enum Message {
 #[derive(Clone)]
 pub struct Signals {
     pub epoch: Epoch,
-    pub wake: cpui::Waker,
+    pub wake: Wake,
     pub native: Sink,
     poll: SyncSender<ReadCommand>,
     pending: Arc<AtomicBool>,
@@ -233,7 +233,8 @@ pub struct Events {
 }
 
 impl Events {
-    pub fn new(wake: cpui::Waker) -> Self {
+    pub fn new(wake: impl Into<Wake>) -> Self {
+        let wake = wake.into();
         let native = NativeInbox::default();
         let pending = Arc::new(AtomicBool::new(false));
         let (poll, reader) = mpsc::sync_channel(4);
@@ -348,7 +349,7 @@ pub struct Workers {
 #[derive(Clone)]
 struct Results {
     channel: SyncSender<Message>,
-    wake: cpui::Waker,
+    wake: Wake,
     stats: Arc<Stats>,
 }
 impl Results {
@@ -954,7 +955,7 @@ mod shutdown {
     #[test]
     fn a_retained_callback_cannot_swallow_the_final_reader_wakeup() {
         let (report, activity) = mpsc::channel();
-        let events = Events::new(cpui::Waker::new(|| {}));
+        let events = Events::new(Wake::new(|| {}));
         let callback = events.signals.native.clone();
         // Model the instant between dequeuing a Poll and clearing the flag.
         // A failed try_send on a previously full queue can leave the same state.

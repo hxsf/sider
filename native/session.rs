@@ -17,7 +17,7 @@ mod prompt;
 mod rules;
 mod shortcuts;
 mod templates;
-use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*};
+use crate::{engine::*, instance::Instance, model::*, platform::*, runtime::*, wake::Wake};
 use library::Local;
 use std::{
     sync::{Arc, atomic::Ordering},
@@ -188,7 +188,8 @@ impl Clipboard for Offline {
     }
 }
 impl<H: Host> Session<H> {
-    pub fn start(wake: cpui::Waker, instance: Option<Instance>) -> std::io::Result<Self> {
+    pub fn start(wake: impl Into<Wake>, instance: Option<Instance>) -> std::io::Result<Self> {
+        let wake = wake.into();
         let profile = instance.as_ref().and_then(|i| i.library.clone());
         let events = Events::new(wake.clone());
         let host = H::start(events.signals.native.clone()).ok();
@@ -1651,7 +1652,7 @@ impl<H: Host> Session<H> {
                 .local
                 .worker
                 .as_ref()
-                .map_or(0, crate::storage::Library::committed_inserts)
+                .map_or(0, crate::storage::Port::committed_inserts)
     }
     pub fn last_saved_event(&self) -> Option<u64> {
         self.last_saved_event
@@ -2261,7 +2262,7 @@ impl<H: Host> Session<H> {
                 .local
                 .worker
                 .as_mut()
-                .and_then(crate::storage::Library::receive)
+                .and_then(crate::storage::Port::receive)
             {
                 self.receive_storage(reply);
             } else if let Ok(message) = self.workers.messages.try_recv() {

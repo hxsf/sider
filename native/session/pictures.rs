@@ -28,7 +28,7 @@ struct Lane {
     space_needed: Arc<AtomicBool>,
 }
 impl Lane {
-    fn start(wake: cpui::Waker) -> Result<Self, Fault> {
+    fn start(wake: Wake) -> Result<Self, Fault> {
         let (sender, requests) = mpsc::sync_channel::<Render>(8);
         let (results, output) = mpsc::sync_channel(2);
         let space_needed = Arc::new(AtomicBool::new(false));
@@ -112,7 +112,7 @@ impl Pictures {
         });
         self.failed.retain(|(id, _)| history.get(*id).is_some());
     }
-    fn queue(&mut self, key: Key, source: Arc<Picture>, wake: cpui::Waker) -> Result<(), Fault> {
+    fn queue(&mut self, key: Key, source: Arc<Picture>, wake: Wake) -> Result<(), Fault> {
         if self.lane.is_none() {
             self.lane = Some(Lane::start(wake)?)
         }

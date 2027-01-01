@@ -1,7 +1,7 @@
 //! The panel sees committed history only. The storage worker, never a UI
 //! callback, owns the database. No display index crosses this boundary.
 use super::*;
-use crate::storage::{Command, Edit, Effect, Error, Library, Reply, Response, Settings, State};
+use crate::storage::{Command, Edit, Effect, Error, Port, Reply, Response, Settings, State};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +14,7 @@ enum Mode {
 }
 #[derive(Default)]
 pub(super) struct Local {
-    pub(super) worker: Option<Library>,
+    pub(super) worker: Option<Port>,
     pub(super) panel: shortcuts::PanelPreference,
     mode: Mode,
     floor: u64,
@@ -36,8 +36,8 @@ pub(super) struct Local {
 }
 
 impl<H: Host> Session<H> {
-    pub(super) fn connect_storage(&mut self, root: Option<std::path::PathBuf>, wake: cpui::Waker) {
-        match Library::start(root, wake) {
+    pub(super) fn connect_storage(&mut self, root: Option<std::path::PathBuf>, wake: Wake) {
+        match crate::storage::connect(root, wake) {
             Ok(worker) => {
                 self.local.worker = Some(worker);
                 self.local.mode = Mode::Opening;
@@ -50,7 +50,8 @@ impl<H: Host> Session<H> {
     /// Isolated UI harness with a fresh in-memory database. This entry point
     /// has no system path or key, and is not used by the shipping launcher.
     #[doc(hidden)]
-    pub fn start_library_fixture(wake: cpui::Waker) -> std::io::Result<Self> {
+    pub fn start_library_fixture(wake: impl Into<Wake>) -> std::io::Result<Self> {
+        let wake = wake.into();
         let mut session = Self::start(wake.clone(), None)?;
         session.connect_storage(None, wake);
         Ok(session)
@@ -58,7 +59,10 @@ impl<H: Host> Session<H> {
     /// Replay a saved startup choice through the in-memory worker. No system
     /// profile, file or keychain is available to this fixture.
     #[doc(hidden)]
-    pub fn start_panel_fixture(wake: cpui::Waker, choice: Option<Key>) -> std::io::Result<Self> {
+    pub fn start_panel_fixture(
+        wake: impl Into<Wake>,
+        choice: Option<Key>,
+    ) -> std::io::Result<Self> {
         let mut session = Self::start_library_fixture(wake)?;
         // The profile-less harness starts with an immediate binding. Model
         // the deferred launch state before accepting any discovery result.
@@ -128,7 +132,7 @@ impl<H: Host> Session<H> {
         self.local.mode == Mode::Saved
     }
     pub fn is_saving(&self) -> bool {
-        self.checking_manual() || self.local.worker.as_ref().is_some_and(Library::pending)
+        self.checking_manual() || self.local.worker.as_ref().is_some_and(Port::pending)
     }
     pub fn library_blocked(&self) -> bool {
         matches!(self.local.mode, Mode::Failed(_))

@@ -5,25 +5,24 @@ mod db;
 mod guest;
 mod keys;
 mod panel;
+mod port;
 mod read;
 use crate::rules::{book::Book, plan};
 use crate::{
     model::{History, HistoryBody, Lease, RecordStamp, now_ms},
     platform::{Fault, Key, Origin, Payload, Permit},
     session::Recording,
+    wake::Wake,
 };
 use db::Database;
+use port::Job;
+pub(crate) use port::Port;
 pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    thread::{self, JoinHandle},
 };
 use zeroize::Zeroizing;
 
@@ -314,213 +313,8 @@ pub(crate) struct Reply {
     pub result: Result<Response, Error>,
     size: usize,
 }
-struct Job {
-    number: u64,
-    command: Command,
-}
-const MAX_PENDING: usize = 16;
-const IN_FLIGHT: usize = 24 * 1024 * 1024;
-pub(crate) struct Library {
-    sender: Option<SyncSender<Job>>,
-    replies: Receiver<Reply>,
-    committed_inserts: Arc<AtomicU64>,
-    join: Option<JoinHandle<Result<(), Error>>>,
-    count: usize,
-    bytes: usize,
-    number: u64,
-    reads: std::collections::HashMap<u64, usize>,
-}
-
-impl Library {
-    pub fn start(dir: Option<PathBuf>, wake: cpui::Waker) -> Result<Self, Error> {
-        Self::own(Worker::new(dir), wake)
-    }
-
-    fn own(mut worker: Worker, wake: cpui::Waker) -> Result<Self, Error> {
-        // submit() caps ordinary and control jobs at MAX_PENDING + 8.
-        // Keep the last slot for an ordered, nonblocking Finish.
-        let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING + 8 + read::READ_PENDING + 1);
-        let (done, replies) = mpsc::channel();
-        let committed_inserts = Arc::new(AtomicU64::new(0));
-        let commits = committed_inserts.clone();
-        let join = thread::Builder::new()
-            .name("clip-library".into())
-            .spawn(move || {
-                while let Ok(Job { number, command }) = rx.recv() {
-                    if matches!(command, Command::Finish) {
-                        return worker.finish();
-                    }
-                    let size = if let Command::Edit(ref edit) = command {
-                        edit.size()
-                    } else {
-                        0
-                    };
-                    let copy = if let Command::Edit(Edit::SaveCopy { request, .. }) = &command {
-                        Some(*request)
-                    } else {
-                        None
-                    };
-                    let result = match (copy, worker.execute(command)) {
-                        (Some(request), Err(error @ (Error::Refused(_) | Error::Cancelled))) => {
-                            Ok(Response::CopyRefused(request, error))
-                        }
-                        (_, other) => other,
-                    };
-                    // A later clear or lock can retire the UI receipt. Count
-                    // actual inserts at the owner, independently of delivery.
-                    if matches!(
-                        &result,
-                        Ok(Response::Committed(
-                            _,
-                            Effect::Captured { .. } | Effect::SavedCopy { .. },
-                            _,
-                            _
-                        ))
-                    ) {
-                        commits.fetch_add(1, Ordering::Release);
-                    }
-                    if let Err(e) = &result
-                        && !matches!(e, Error::Cancelled | Error::Refused(_))
-                    {
-                        worker.database = None;
-                        worker.last_error = Some(*e);
-                    }
-                    if done
-                        .send(Reply {
-                            number,
-                            result,
-                            size,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    wake.wake();
-                }
-                // Sender loss, including a shutdown with unsettled IO, must
-                // leave the last transaction marked as interrupted.
-                Ok(())
-            })?;
-        Ok(Self {
-            sender: Some(tx),
-            replies,
-            committed_inserts,
-            join: Some(join),
-            count: 0,
-            bytes: 0,
-            number: 0,
-            reads: Default::default(),
-        })
-    }
-    pub fn submit(&mut self, command: Command) -> Result<u64, Error> {
-        if let Command::Read(read, valid) = command {
-            return self.try_read(read, valid);
-        }
-        let size = if let Command::Edit(ref e) = command {
-            e.size()
-        } else {
-            0
-        };
-        let control = matches!(
-            command,
-            Command::Edit(Edit::Configure(..) | Edit::PauseIfRecording | Edit::StopAll)
-                | Command::Lock
-                | Command::Unlock
-        );
-        if self.count >= MAX_PENDING + if control { 8 } else { 0 } || self.bytes + size > IN_FLIGHT
-        {
-            return Err(Error::Overloaded);
-        }
-        self.number += 1;
-        self.sender
-            .as_ref()
-            .ok_or(Error::Io)?
-            .try_send(Job {
-                number: self.number,
-                command,
-            })
-            .map_err(|_| Error::Overloaded)?;
-        self.bytes += size;
-        self.count += 1;
-        Ok(self.number)
-    }
-    pub fn try_read(&mut self, read: Read, valid: Permit) -> Result<u64, Error> {
-        let cost = read.cost()?;
-        if self.reads.len() >= read::READ_PENDING
-            || self.reads.values().sum::<usize>() + cost > IN_FLIGHT
-        {
-            return Err(Error::Overloaded);
-        }
-        if !valid() {
-            return Err(Error::Cancelled);
-        }
-        self.number += 1;
-        self.sender
-            .as_ref()
-            .ok_or(Error::Io)?
-            .try_send(Job {
-                number: self.number,
-                command: Command::Read(read, valid),
-            })
-            .map_err(|e| match e {
-                mpsc::TrySendError::Full(_) => Error::Overloaded,
-                mpsc::TrySendError::Disconnected(_) => Error::Io,
-            })?;
-        self.reads.insert(self.number, cost);
-        Ok(self.number)
-    }
-    pub fn receive(&mut self) -> Option<Reply> {
-        let r = match self.replies.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) if self.count > 0 || !self.reads.is_empty() => {
-                self.reads.clear();
-                self.count = 1;
-                Reply {
-                    number: self.number,
-                    result: Err(Error::Io),
-                    size: self.bytes,
-                }
-            }
-            _ => return None,
-        };
-        if self.reads.remove(&r.number).is_none() {
-            self.count -= 1;
-            self.bytes -= r.size;
-        }
-        Some(r)
-    }
-    pub fn committed_inserts(&self) -> u64 {
-        self.committed_inserts.load(Ordering::Acquire)
-    }
-    pub fn pending(&self) -> bool {
-        self.count != 0
-    }
-
-    pub fn close(&mut self) {
-        // Explicit exit is distinct from a dropped or interrupted owner.
-        // Drop joins only after CPUI has left the active application loop.
-        if let Some(tx) = self.sender.take()
-            && tx
-                .try_send(Job {
-                    number: 0,
-                    command: Command::Finish,
-                })
-                .is_err()
-        {
-            eprintln!("Cliploom: history shutdown request unavailable");
-        }
-    }
-}
-impl Drop for Library {
-    fn drop(&mut self) {
-        self.sender.take();
-        if let Some(j) = self.join.take()
-            && !matches!(j.join(), Ok(Ok(())))
-        {
-            eprintln!("Cliploom: history shutdown not confirmed");
-        }
-    }
+pub(crate) fn connect(dir: Option<PathBuf>, wake: Wake) -> Result<Port, Error> {
+    Worker::new(dir).spawn(wake)
 }
 
 struct Worker {
@@ -543,6 +337,65 @@ impl Worker {
             fixture_panel: None,
         }
     }
+    fn spawn(mut self, wake: Wake) -> Result<Port, Error> {
+        Port::spawn(move |rx, done, commits| {
+            while let Ok(Job { number, command }) = rx.recv() {
+                if matches!(command, Command::Finish) {
+                    return self.finish();
+                }
+                let size = if let Command::Edit(ref edit) = command {
+                    edit.size()
+                } else {
+                    0
+                };
+                let copy = if let Command::Edit(Edit::SaveCopy { request, .. }) = &command {
+                    Some(*request)
+                } else {
+                    None
+                };
+                let result = match (copy, self.execute(command)) {
+                    (Some(request), Err(error @ (Error::Refused(_) | Error::Cancelled))) => {
+                        Ok(Response::CopyRefused(request, error))
+                    }
+                    (_, other) => other,
+                };
+                // A later clear or lock can retire the UI receipt. Count
+                // actual inserts at the owner, independently of delivery.
+                if matches!(
+                    &result,
+                    Ok(Response::Committed(
+                        _,
+                        Effect::Captured { .. } | Effect::SavedCopy { .. },
+                        _,
+                        _
+                    ))
+                ) {
+                    commits.fetch_add(1, Ordering::Release);
+                }
+                if let Err(e) = &result
+                    && !matches!(e, Error::Cancelled | Error::Refused(_))
+                {
+                    self.database = None;
+                    self.last_error = Some(*e);
+                }
+                if done
+                    .send(Reply {
+                        number,
+                        result,
+                        size,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                wake.wake();
+            }
+            // Sender loss, including a shutdown with unsettled IO, must
+            // leave the last transaction marked as interrupted.
+            Ok(())
+        })
+    }
+
     fn execute(&mut self, command: Command) -> Result<Response, Error> {
         match command {
             // A preference failure is independent of library health. Never

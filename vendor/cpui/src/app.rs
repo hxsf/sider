@@ -587,6 +587,12 @@ impl Waker {
         Waker(Arc::new(wake))
     }
 
+    /// Transfers the existing callback to a UI-independent event loop adapter.
+    /// This neither schedules a wake nor allocates another callback.
+    pub fn into_callback(self) -> Arc<dyn Fn() + Send + Sync> {
+        self.0
+    }
+
     /// Wakes the app.
     ///
     /// # Examples

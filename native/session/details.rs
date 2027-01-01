@@ -531,18 +531,6 @@ impl<H: Host> Session<H> {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn fail_pending_detail(&mut self) {
-        let number = self
-            .reads
-            .selection
-            .as_ref()
-            .expect("a detail must already be in flight")
-            .job
-            .number;
-        self.receive_read(number, Err(Fault::Unavailable));
-    }
-
     pub(super) fn drive_reads(&mut self) {
         self.drive_field();
         self.drive_detail();

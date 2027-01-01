@@ -8,7 +8,7 @@ use crate::{
         Spec,
         book::{Book, Change},
     },
-    storage::{Command, Edit, Library, Worker},
+    storage::{Command, Edit, Port, Worker},
 };
 use std::{
     io::{Read as _, Write as _},
@@ -17,17 +17,15 @@ use std::{
     thread,
 };
 
-fn owner(db: Database) -> (Library, mpsc::Receiver<()>) {
+fn owner(db: Database) -> (Port, mpsc::Receiver<()>) {
     let mut worker = Worker::new(None);
     worker.database = Some(db);
     let (wake, notice) = mpsc::channel();
-    let lib = Library::own(
-        worker,
-        cpui::Waker::new(move || {
+    let lib = worker
+        .spawn(crate::wake::Wake::new(move || {
             let _ = wake.send(());
-        }),
-    )
-    .unwrap();
+        }))
+        .unwrap();
     (lib, notice)
 }
 

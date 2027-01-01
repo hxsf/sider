@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     model::{Epoch, RecordStamp},
     platform::{FORMAT_LIMIT, Fault, Permit},
-    storage::{Command, Edit, Library, READ_ROWS, Read, ReadResult, Response, Worker},
+    storage::{Command, Edit, Port, READ_ROWS, Read, ReadResult, Response, Worker},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -440,8 +440,9 @@ fn memory_worker_receipts_never_own_large_payloads_and_an_old_read_cannot_cross_
 #[test]
 fn read_budget_is_separate_from_writes_and_ordered_close() {
     let thread = std::thread::current();
-    let mut lib = Library::start(None, cpui::Waker::new(move || thread.unpark())).unwrap();
-    let next = |lib: &mut Library, number| {
+    let mut lib =
+        crate::storage::connect(None, crate::wake::Wake::new(move || thread.unpark())).unwrap();
+    let next = |lib: &mut Port, number| {
         let until = Instant::now() + Duration::from_secs(8);
         loop {
             if let Some(reply) = lib.receive() {

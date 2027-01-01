@@ -1,7 +1,10 @@
 //! §19 / T09, T15. Use actual capture jobs and a real per-session SQL store,
 //! with an in-memory source and a latch on the same single decoder as preview.
 use super::*;
-use crate::picture;
+use crate::{
+    picture,
+    storage::{Effect, ReadResult, Response},
+};
 use std::{sync::Mutex, thread};
 
 #[derive(Clone)]
@@ -97,7 +100,7 @@ fn until(s: &mut Session<Device>, done: impl Fn(&Session<Device>) -> bool) {
 }
 fn started(persistent: bool) -> Session<Device> {
     let main = thread::current();
-    let wake = cpui::Waker::new(move || main.unpark());
+    let wake = Wake::new(move || main.unpark());
     let mut s = if persistent {
         let mut s = Session::start_library_fixture(wake).unwrap();
         until(&mut s, |s| !s.is_saving() && !s.library_loading());
@@ -191,8 +194,7 @@ fn t04_t14_t15_clearing_during_admission_blocks_the_old_image_and_does_not_reuse
 #[test]
 fn t14_t15_an_already_committed_event_is_counted_but_never_redisplayed_after_clear() {
     let mut s = started(true);
-    // Simulate the short gap between commit and the next UI turn with a
-    // withheld worker reply, not with a guessed storage delay.
+    let (receipts, deliver) = s.local.worker.as_mut().unwrap().intercept_replies();
     s.observed_copy(
         19,
         Snapshot {
@@ -202,22 +204,33 @@ fn t14_t15_an_already_committed_event_is_counted_but_never_redisplayed_after_cle
             complete: false,
         },
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let receipt = loop {
-        if let Some(reply) = s.local.worker.as_mut().unwrap().receive() {
-            break reply;
-        }
-        let wait = deadline
-            .checked_duration_since(Instant::now())
-            .expect("missing commit");
-        thread::park_timeout(wait);
-    };
+    let receipt = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        receipt.result,
+        Ok(Response::Committed(
+            _,
+            Effect::Captured { generation: 19, .. },
+            _,
+            _
+        ))
+    ));
     assert_eq!(s.save_count(), 1);
     assert_eq!(s.count(), 0);
+    assert!(s.is_saving());
     s.clear();
-    s.receive_storage(receipt);
+    let cleared = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        cleared.result,
+        Ok(Response::Committed(_, Effect::Control, _, _))
+    ));
+    // Even when both transactions have completed, the old receipt must
+    // not flash the cleared entry for one frame before the second arrives.
+    deliver.send(receipt).unwrap();
+    s.pump();
+    assert!(s.is_saving() && s.count() == 0 && s.matching().is_empty());
     assert_eq!(s.last_saved_event(), None);
     assert!(s.selected.ready().is_none());
+    deliver.send(cleared).unwrap();
     until(&mut s, |s| s.primed() && !s.is_saving());
     s.refresh();
     assert_eq!(s.save_count(), 1);
@@ -255,18 +268,62 @@ fn a_stale_or_future_observation_cannot_emit_a_phantom_commit() {
     }
 }
 
-// Return a failing response before the real worker response is pumped.
-// Retrying explicitly must never reuse a previous selection or issue IO.
+#[test]
+fn t35_a_completed_detail_cannot_unlock_the_same_card_after_reopening() {
+    let mut s = started(true);
+    let body = "合成内容".repeat(150);
+    publish(&s, Payload::plain(body.clone()));
+    until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    let (receipts, deliver) = s.local.worker.as_mut().unwrap().intercept_replies();
+    s.open(Invocation::default());
+    let before = s.selected.ready().unwrap();
+    let old = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Ok(Response::Read(Ok(ReadResult::Detail(row)))) = &old.result else {
+        panic!("expected a complete detail before cancellation");
+    };
+    let discarded = Arc::downgrade(row.inline().unwrap());
+    s.dismiss();
+    s.open(Invocation::default());
+    let waiting = s.selected.ready().unwrap();
+    assert_eq!(before.entry, waiting.entry);
+    assert_ne!(before, waiting);
+    let fresh = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(fresh.number > old.number);
+    deliver.send(old).unwrap();
+    s.pump();
+    assert!(discarded.upgrade().is_none());
+    assert!(s.detail_loading() && s.selected_row().is_none());
+    assert_eq!(s.selected.ready(), Some(waiting));
+    assert_eq!(s.submit(Intent::Copy, before), Err(Fault::Expired));
+    assert_eq!(s.submit(Intent::Copy, waiting), Err(Fault::Busy));
+    deliver.send(fresh).unwrap();
+    until(&mut s, |s| !s.detail_loading());
+    assert_eq!(s.output_text(), Some(body.as_str()));
+    assert_eq!(s.submit(Intent::Copy, waiting), Err(Fault::Expired));
+    assert_eq!(s.stats(), (1, 0, 0));
+}
+
+// Inject a failure through the same port. An explicit retry must issue
+// another detail request without repeating the user's copy gesture.
 #[test]
 fn t35_failed_detail_waits_for_explicit_retry_and_retires_the_old_reply() {
     let mut s = started(true);
     let body = "样本".repeat(270);
     publish(&s, Payload::plain(body.clone()));
     until(&mut s, |s| s.count() == 1 && !s.is_saving());
+    let (receipts, deliver) = s.local.worker.as_mut().unwrap().intercept_replies();
     s.open(Invocation::default());
     assert!(s.detail_loading() && s.selected_row().is_none() && !s.is_saving());
     let old = s.selected.ready().unwrap();
-    s.fail_pending_detail();
+    let mut failed = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(
+        failed.result,
+        Ok(Response::Read(Ok(ReadResult::Detail(_))))
+    ));
+    let number = failed.number;
+    failed.result = Ok(Response::Read(Err(Fault::Unavailable)));
+    deliver.send(failed).unwrap();
+    s.pump();
     assert!(s.detail_failed() && !s.detail_loading());
     assert!(s.submit(Intent::Copy, old).is_err());
     s.open_preview();
@@ -276,6 +333,9 @@ fn t35_failed_detail_waits_for_explicit_retry_and_retires_the_old_reply() {
     s.retry_detail();
     let retried = s.selected.ready().unwrap();
     assert!(s.detail_loading() && old != retried);
+    let success = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(success.number > number);
+    deliver.send(success).unwrap();
     until(&mut s, |s| !s.detail_loading());
     assert!(!s.detail_failed());
     assert_eq!(s.output_text(), Some(body.as_str()));
