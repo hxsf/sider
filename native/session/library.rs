@@ -26,6 +26,7 @@ pub(super) struct Local {
     pub(super) ended_rules: bool,
     enabling: Option<u64>,
     reload_on_unlock: bool,
+    interrupted: bool,
     favorites: bool,
     group: Option<String>,
     // Each visible representative owns only the other event IDs from its
@@ -136,6 +137,26 @@ impl<H: Host> Session<H> {
     }
     pub fn library_blocked(&self) -> bool {
         matches!(self.local.mode, Mode::Failed(_))
+    }
+    // Do not latch an interrupted startup into the clipboard receipt. The
+    // first panel invocation may occur long after the profile was opened.
+    pub(super) fn recovery_note(&self) -> Option<&'static str> {
+        if !self.is_saved() || self.demo {
+            return None;
+        }
+        match self.recording {
+            Recording::Stopped if self.local.interrupted => Some("上次未正常退出，仍为全部停止"),
+            Recording::Paused if self.local.interrupted && self.mask_reset_required => {
+                Some("上次未正常退出，已暂停。请先重新设置遮盖词")
+            }
+            Recording::Paused if self.local.interrupted => {
+                Some("上次未正常退出，记录已暂停。请核对后继续")
+            }
+            Recording::Paused | Recording::Stopped if self.mask_reset_required => {
+                Some("请重新设置遮盖词，再继续记录")
+            }
+            _ => None,
+        }
     }
     pub fn library_note(&self) -> Option<&'static str> {
         if self.demo {
@@ -387,6 +408,7 @@ impl<H: Host> Session<H> {
         let settings = self.settings();
         self.enqueue(Command::Edit(Edit::Configure(settings, clear)), clear);
         if self.recording == Recording::Off && self.is_saved() {
+            self.local.interrupted = false;
             self.history = History::default();
             self.templates = Default::default();
             self.automation = Default::default();
@@ -501,6 +523,7 @@ impl<H: Host> Session<H> {
                 unreadable,
             }) => {
                 self.local.control = None;
+                self.local.interrupted = false;
                 self.local.mode = Mode::Temporary;
                 self.local.enabling = None;
                 self.recording = Recording::Off;
@@ -529,6 +552,8 @@ impl<H: Host> Session<H> {
                 let initial_enable = self.local.enabling.take();
                 self.local.ended_rules = false;
                 self.local.mode = Mode::Saved;
+                self.local.interrupted =
+                    interrupted || (self.local.interrupted && settings.recording != Recording::On);
                 self.local.next_expiry = Some(Instant::now() + Duration::from_secs(60));
                 self.history = history;
                 self.policy.images = settings.images;
@@ -565,21 +590,14 @@ impl<H: Host> Session<H> {
                 {
                     self.open(Invocation::default())
                 }
-                self.message = if interrupted && self.recording == Recording::Stopped {
-                    Some("上次未正常退出，仍为全部停止")
-                } else if interrupted {
-                    Some("上次没有正常退出，记录已暂停，请确认后继续")
-                } else if self.mask_reset_required {
-                    Some("请重新设置遮盖词，再继续记录")
-                } else {
-                    self.panel_shortcut_note()
-                };
+                self.message = self.recovery_note().or_else(|| self.panel_shortcut_note());
                 self.wake();
             }
             Ok(Response::Committed(history, effect, templates, rules)) => {
                 if effect == Effect::Control && self.local.control == Some(reply.number) {
                     self.local.control = None;
                     if self.recording == Recording::On {
+                        self.local.interrupted = false;
                         self.resume_monitor();
                     }
                     self.wake();

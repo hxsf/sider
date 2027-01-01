@@ -8,6 +8,7 @@ use crate::{
 use std::{sync::Mutex, thread};
 
 mod publication;
+mod recovery;
 
 #[derive(Clone)]
 struct Device(Arc<Mutex<(u64, Payload, Sink)>>);

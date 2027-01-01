@@ -1117,6 +1117,7 @@ impl<H: Host> Session<H> {
             self.wake();
             return;
         }
+        self.message = self.recovery_note();
         if self.recording == Recording::Stopped {
             self.screen = Screen::Cards;
             self.forget();
