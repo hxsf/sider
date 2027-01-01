@@ -3,6 +3,8 @@
 use super::*;
 
 #[cfg(any(windows, target_os = "macos"))]
+mod code;
+#[cfg(any(windows, target_os = "macos"))]
 mod formats;
 
 const RECORDS: [&str; 11] = [
@@ -104,17 +106,7 @@ fn visible_rows(f: &Fixture) -> Vec<usize> {
 #[cfg(any(windows, target_os = "macos"))]
 fn code_rows(w: f32, h: f32) -> Fixture {
     let mut f = started(w, h, true);
-    for text in [
-        r#"{"theme":"forest","padding":16}"#,
-        "{\n  \"主题\": \"雪松\",\n  \"间距\": 12\n}",
-        "[\r\n  {\r\n    \"主题\": \"海盐\",\r\n    \"间距\": 18\r\n  }\r\n]",
-    ] {
-        offer_from(
-            &mut f,
-            Payload::plain(text),
-            Origin::Verified("VS Code".into()),
-        );
-    }
+    code::offer_examples(&mut f);
     enter(&mut f);
     f
 }

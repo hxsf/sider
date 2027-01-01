@@ -2328,9 +2328,47 @@ pub(super) fn summary(text: &str) -> &str {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("空白文字")
 }
+
+// Use the first useful line of the existing excerpt for both the shelf
+// and confirmations. Don't show the same field again as the subtitle.
+fn summary_parts(text: &str) -> (&str, &str) {
+    let title = summary(text);
+    let detail = text.trim().split_once('\n').map_or("", |(_, s)| s.trim());
+    let opener = |s: &str| {
+        s.chars()
+            .all(|c| c.is_whitespace() || matches!(c, '{' | '['))
+    };
+    if opener(title) {
+        let mut rest = detail;
+        while !rest.is_empty() {
+            let (line, tail) = rest.split_once('\n').unwrap_or((rest, ""));
+            rest = tail.trim_start();
+            let line = line.trim();
+            if line.starts_with(['}', ']']) {
+                break;
+            }
+            if !opener(line) {
+                // Drop standalone closing lines from the subtitle, never
+                // brackets that are part of a value on the same line.
+                while !rest.is_empty() {
+                    let (head, end) = rest.rsplit_once('\n').unwrap_or(("", rest));
+                    if !matches!(end.trim(), "}" | "]") {
+                        break;
+                    }
+                    rest = head.trim_end();
+                }
+                return (line.strip_suffix(',').unwrap_or(line), rest);
+            }
+        }
+    }
+    (title, detail)
+}
+
 pub(super) fn entry_summary(row: &Entry) -> String {
-    row.picture_meta()
-        .map_or_else(|| summary(row.excerpt()).to_owned(), pictures::description)
+    row.picture_meta().map_or_else(
+        || summary_parts(row.excerpt()).0.to_owned(),
+        pictures::description,
+    )
 }
 pub(super) fn source(row: &Entry) -> String {
     short_name(row.origin.application_name(), 24, "未知")
@@ -2554,7 +2592,60 @@ fn note_excerpt(ui: &mut Ui<'_>, body: &str, width: f32) {
     }
 }
 
-fn code_excerpt(ui: &mut Ui<'_>, text: &str) {
+// A line break hint for the bounded excerpt, not another JSON parser.
+// Keep the delimiter and never split quoted commas or escaped quotes.
+fn code_fields(text: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    text.split_inclusive(move |ch| {
+        if escaped {
+            escaped = false;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        }
+        !quoted && ch == ','
+    })
+}
+
+pub(super) fn code_break(text: &str) -> Option<(&str, &str)> {
+    let first = code_fields(text).next()?;
+    let rest = text[first.len()..].trim_start();
+    (!rest.is_empty()).then_some((first, rest))
+}
+
+fn code_lines(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\r', '\n']) || !text.contains(',') || measure(text) <= width {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 5);
+    let mut used = 0.;
+    let mut breaks = 0;
+    for part in code_fields(text) {
+        // Preserve the remaining excerpt for accessibility without measuring
+        // any more fields once the visible five lines are full.
+        if breaks == 5 {
+            out.push_str(part);
+            continue;
+        }
+        let size = measure(part);
+        if used > 0. && used + size > width {
+            out.push('\n');
+            breaks += 1;
+            used = 0.;
+        }
+        out.push_str(part);
+        used += size;
+    }
+    out.into()
+}
+
+fn code_excerpt(ui: &mut Ui<'_>, text: &str, width: f32) {
+    let font = cpui::Font::mono(13.4 * ui.theme().text_scale);
+    let text = code_lines(text, width - 2. * (12. + 9.), |part| {
+        ui.font_system().measure(font, part)
+    });
     let accents = [TEAL, Color::hex(0x3d5cb7), Color::hex(0x79509f)];
     ui.rich_text::<()>(|t| {
         for (i, line) in text.split_inclusive('\n').take(6).enumerate() {
@@ -2738,7 +2829,7 @@ fn card(
                                         .overflow_hidden()
                                         .children(|ui| {
                                             if matches!(kind, Kind::Json) {
-                                                code_excerpt(ui, text);
+                                                code_excerpt(ui, text, width);
                                             } else {
                                                 ui.text(text)
                                                     .w_fill()
@@ -2909,6 +3000,34 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_skips_standalone_brackets_but_keeps_inline_values_and_note_titles() {
+        assert_eq!(
+            summary_parts("[{\r\n \"a\": [1,2],\r\n \"b\": {}\r\n }\r\n]"),
+            (r#""a": [1,2]"#, r#""b": {}"#)
+        );
+        assert_eq!(summary_parts("{\n}\n别的段落"), ("{", "}\n别的段落"));
+        assert_eq!(summary_parts("标题,\n正文"), ("标题,", "正文"));
+    }
+
+    #[test]
+    fn code_wrap_preserves_escaped_commas_spacing_and_already_formatted_text() {
+        let width = |s: &str| s.chars().count() as f32;
+        let input = r#"{"v":"a,\"b,c\"","n":2, "m":3}"#;
+        assert_eq!(
+            code_lines(input, 17., width),
+            "{\"v\":\"a,\\\"b,c\\\"\",\n\"n\":2, \"m\":3}"
+        );
+        for unchanged in [r#"["a,b"]"#, "[1,\r\n 2]", "{\"x\":1,\n \"y\":2}"] {
+            assert_eq!(code_lines(unchanged, 2., width), unchanged);
+        }
+        assert_eq!(code_lines(input, width(input), width), input);
+        let many = "[1,2,3,4,5,6,7,8,9]";
+        let wrapped = code_lines(many, 3., width);
+        assert_eq!(wrapped.replace('\n', ""), many);
+        assert_eq!(wrapped.lines().count(), 6);
+    }
+
     #[test]
     fn array_hints_are_bounded_and_never_treat_json_string_data_as_markup() {
         for input in [

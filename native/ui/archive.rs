@@ -1198,21 +1198,10 @@ enum EntryHit {
 fn heading(row: &Entry, detail: bool) -> String {
     let title = cards::entry_summary(row);
     let trimmed = title.trim_start();
-    // A pretty-printed object often starts with just "{" or "[\n  {".
-    // Use a line already in the excerpt, without parsing or fetching a body.
-    if matches!(trimmed.trim_end(), "{" | "[")
-        && let Some(line) = row
-            .excerpt()
-            .lines()
-            .map(str::trim)
-            .find(|line| !matches!(*line, "" | "{" | "["))
-        && !line.starts_with(['}', ']'])
-    {
-        return line.strip_suffix(',').unwrap_or(line).to_owned();
-    }
     if let Some(link) = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
+        && row.excerpt().trim_start().starts_with(trimmed)
     {
         let host = link.split(['/', '?', '#']).next().unwrap_or_default();
         // Keep ambiguous or truncated authorities visible verbatim.
@@ -1231,28 +1220,6 @@ fn heading(row: &Entry, detail: bool) -> String {
     title
 }
 
-// This is a line break hint for a bounded excerpt, not a validity check.
-// Leave commas and escaped quotes inside string literals together.
-fn code_break(title: &str) -> Option<(&str, &str)> {
-    let mut quoted = false;
-    let mut chars = title.char_indices();
-    while let Some((at, ch)) = chars.next() {
-        match ch {
-            '\\' if quoted => {
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => {
-                let (a, b) = title.split_at(at + 1);
-                let b = b.trim_start();
-                return (!b.is_empty()).then_some((a, b));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 fn entry_title(ui: &mut Ui<'_>, row: &Entry, l: Layout, code: bool) {
     let title = heading(row, false);
     let size = if l.compact { 15 } else { 16 };
@@ -1262,7 +1229,7 @@ fn entry_title(ui: &mut Ui<'_>, row: &Entry, l: Layout, code: bool) {
     if code
         && l.list_width() < 480.
         && title.len() > 24
-        && let Some((a, b)) = code_break(&title)
+        && let Some((a, b)) = cards::code_break(&title)
     {
         ui.column().w_fill().gap(0).children(|ui| {
             for line in [a, b] {

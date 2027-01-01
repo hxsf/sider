@@ -867,7 +867,9 @@ fn dark_card(
 ) -> CardHit {
     let mut star = false;
     let wide = w >= 266.;
+    let horizontal_padding = if wide { 19. } else { 13. };
     let paint = CardPaint::for_icon(info.application.as_ref(), true);
+    let (kind, icon, kind_label, _) = card_kind(row);
     let ((), tile) = ui
         .column()
         .w(w)
@@ -891,7 +893,7 @@ fn dark_card(
                     let fallback = if row.picture_meta().is_some() {
                         I::Image
                     } else {
-                        card_kind(row).1
+                        icon
                     };
                     app_mark(ui, info.application.as_ref(), fallback, paint.text);
                     let label = source(row);
@@ -919,7 +921,7 @@ fn dark_card(
                 });
             ui.column()
                 .fill()
-                .px(if wide { 19 } else { 13 })
+                .px(horizontal_padding)
                 .pt(7)
                 .pb(10)
                 .children(|ui| {
@@ -933,13 +935,26 @@ fn dark_card(
                             .overflow_hidden()
                             .children(|ui| {
                                 let text = row.excerpt();
-                                ui.text(summary(text))
+                                let size = if wide { 20. } else { 18. };
+                                let (title, detail) = if matches!(kind, Kind::Json)
+                                    && !text.contains(['\r', '\n'])
+                                    && let Some(parts) = code_break(text)
+                                    && ui.font_system().measure(
+                                        cpui::Font::ui(size * ui.theme().text_scale).bold(),
+                                        text,
+                                    ) > w - 2. * horizontal_padding
+                                {
+                                    parts
+                                } else {
+                                    summary_parts(text)
+                                };
+                                ui.text(title)
                                     .w_fill()
                                     .truncate()
                                     .font_bold()
-                                    .text_size(if wide { 20 } else { 18 });
-                                if let Some((_, detail)) = text.trim().split_once('\n') {
-                                    ui.text(detail.trim())
+                                    .text_size(size);
+                                if !detail.is_empty() {
+                                    ui.text(detail)
                                         .w_fill()
                                         .text_size(15)
                                         .line_height(21)
@@ -959,7 +974,7 @@ fn dark_card(
                             } else if row.has_html() {
                                 "富文本"
                             } else {
-                                card_kind(row).2
+                                kind_label
                             };
                             ui.text(label)
                                 .w_fill()
