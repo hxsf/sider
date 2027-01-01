@@ -444,6 +444,50 @@ fn a_stale_or_future_observation_cannot_emit_a_phantom_commit() {
 }
 
 #[test]
+fn t35_shared_text_fits_one_receipt_but_source_and_query_stay_independent() {
+    let mut s = started(true);
+    let text = format!("{}TAIL", "x".repeat(FORMAT_LIMIT / 2));
+    for (generation, app) in [(2, "Notes"), (3, "Editor"), (4, "Notes")] {
+        s.observed_copy(
+            generation,
+            Snapshot {
+                data: Payload::plain(&text),
+                origin: Origin::Inferred(app.into()),
+                protected: false,
+                complete: false,
+            },
+        );
+        until(&mut s, |s| !s.is_saving());
+    }
+    s.open(Invocation::default());
+    until(&mut s, |s| s.selected_row().is_some());
+    assert_eq!(s.matching(), [43, 42, 41]);
+    assert_eq!(s.history.total_bytes(), text.len());
+    let (receipts, deliver) = s.local.worker.as_mut().unwrap().intercept_replies();
+    let start = |s: &mut Session<Device>, query: &str, ids: &[u64]| {
+        s.query = query.into();
+        s.apply_filter();
+        s.pump();
+        let reply = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(&reply.result, Ok(Response::Read(Ok(ReadResult::Found(found)))) if found == ids)
+        );
+        reply
+    };
+    let old = start(&mut s, "tail", &[43, 42, 41]);
+    let current = start(&mut s, "editor", &[42]);
+    deliver.send(old).unwrap();
+    s.pump();
+    assert!(s.searching() && s.matching().is_empty());
+    deliver.send(current).unwrap();
+    s.pump();
+    assert!(!s.searching() && s.selected.entry().is_none());
+    assert_eq!(s.matching(), [42]);
+    assert_eq!(s.workers.budget.levels(), (0, 0, 0));
+    assert_eq!(s.stats(), (0, 0, 0));
+}
+
+#[test]
 fn t35_a_completed_detail_cannot_unlock_the_same_card_after_reopening() {
     let mut s = started(true);
     let body = "合成内容".repeat(150);

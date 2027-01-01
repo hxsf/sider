@@ -19,7 +19,9 @@ use db::Database;
 pub(crate) use db::tests::reopen_after;
 use port::Job;
 pub(crate) use port::{EXIT_GRACE, Port};
-pub(crate) use read::{READ_BYTES, READ_ROWS, Read, ReadResult};
+#[cfg(test)]
+pub(crate) use read::{READ_BYTES, READ_ROWS};
+pub(crate) use read::{Read, ReadResult};
 use std::sync::{Arc, OnceLock, atomic::Ordering};
 use std::{
     fs::{self, File, OpenOptions},

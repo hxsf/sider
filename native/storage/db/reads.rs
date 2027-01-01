@@ -77,6 +77,16 @@ impl Database {
         request.cost().map_err(read_fault)?;
         let check = || if valid() { Ok(()) } else { Err(Fault::Expired) };
         check()?;
+        // Compare every live member with the owner's immutable metadata
+        // before reading even the first body against the reserved budget.
+        if let Read::Search(rows, _) | Read::Mask(rows, _) = &request
+            && rows.iter().any(|expected| {
+                self.current(expected)
+                    .is_some_and(|row| row.text_bytes() != expected.text_bytes())
+            })
+        {
+            return Err(Fault::Invalid);
+        }
         let result = match request {
             Read::Detail(ref expected) => {
                 let row = self.current(expected).ok_or(Fault::Expired)?;
@@ -145,7 +155,7 @@ impl Database {
                     let hit = if app_match || row.picture_meta().is_some() {
                         app_match
                     } else {
-                        let key = meta(row)?.key;
+                        let key = Read::search_key(row)?;
                         if let Some(&known) = checked.get(&key) {
                             known
                         } else {

@@ -1,7 +1,7 @@
 //! Only the library owner reads SQL. A successful result can make a body
 //! available to the selection. It must never replay a gesture.
 use super::*;
-use crate::storage::{Error, READ_BYTES, READ_ROWS, Read, ReadResult};
+use crate::storage::{Error, Read, ReadResult};
 use std::{
     collections::{HashMap, VecDeque},
     sync::atomic::AtomicBool,
@@ -422,22 +422,11 @@ impl<H: Host> Session<H> {
             return;
         }
         if scan.request.is_none() {
-            let mut bytes = 0;
-            let rows: Vec<_> = scan
-                .todo
-                .iter()
-                .take(READ_ROWS)
-                .take_while(|r| {
-                    bytes += r.text_bytes();
-                    bytes <= READ_BYTES
-                })
-                .cloned()
-                .collect();
-            let count = rows.len();
-            if count == 0 {
+            let Ok((count @ 1.., _)) = Read::scan_prefix(scan.todo.iter(), scan.mask) else {
                 self.reject_scan(scan);
                 return;
-            }
+            };
+            let rows = scan.todo.iter().take(count).cloned().collect();
             let read = if scan.mask {
                 Read::Mask(rows, scan.query.clone())
             } else {
