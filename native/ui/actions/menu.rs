@@ -74,12 +74,12 @@ fn action_row(
     enabled && (click || row.clicked())
 }
 
-fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
+fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview, edit: &mut Option<Edit>) {
     if !p.automatic {
         return;
     }
     let roomy = ui.window_size().1 >= 580. && p.matched.len() == 1;
-    ui.row().w_fill().items_center().children(|ui| {
+    ui.row().w_fill().items_center().gap(5).children(|ui| {
         ui.text("规则带入")
             .font_bold()
             .text_size(if roomy { 17 } else { 16 });
@@ -87,6 +87,7 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
         if let [pin] = p.matched_pins.as_slice() {
             chip(ui, &format!("已启用 v{}", pin.revision), TEAL, PALE);
         }
+        inspect_matches(ui, s, p, edit);
     });
     if p.matched.is_empty() {
         hint(
@@ -111,7 +112,7 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
             .map(|(index, step)| format!("{:02}    {}", index + 1, step.action.title()))
             .collect::<Vec<_>>();
         let title = if !executed.is_empty() {
-            executed.join("  ·  ")
+            executed.join("\n")
         } else if p.ready() && !p.frozen {
             "本次未执行转换".into()
         } else {
@@ -143,8 +144,7 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
                         .font_bold()
                         .text_color(TEAL)
                         .w_fill()
-                        .truncate()
-                        .tooltip(&title);
+                        .line_height(21);
                     if let Some(pin) = pin
                         && p.matched_pins.len() > 1
                     {
@@ -155,8 +155,7 @@ fn rule_prefix(ui: &mut Ui<'_>, s: &State, p: &Preview) {
                     .text_size(if roomy { 15 } else { 13 })
                     .text_color(MUTED)
                     .w_fill()
-                    .truncate()
-                    .tooltip(name);
+                    .line_height(18);
             });
     }
     ui.text("自动步骤只可在规则管理中修改。")
@@ -365,7 +364,7 @@ pub(super) fn draw(ui: &mut Ui<'_>, s: &State, query: &str, tall: bool, edit: &m
                     action_hint(ui, reason);
                 }
                 if q.is_empty() {
-                    rule_prefix(ui, s, p);
+                    rule_prefix(ui, s, p, edit);
                 }
                 if stacked {
                     ui.collapsible("继续添加动作")

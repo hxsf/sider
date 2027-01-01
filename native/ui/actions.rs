@@ -134,6 +134,7 @@ pub(super) fn bypass_label(p: &Preview) -> String {
 
 enum Edit {
     Order(cliploom::model::ViewKey),
+    Inspect(cliploom::model::ViewKey, u64),
     Add(Action),
     Keep(usize, bool),
     Undo,
@@ -275,6 +276,7 @@ impl Panel {
         self.presented_action = None;
         match change {
             Edit::Order(key) => self.order = Order::new(s, key),
+            Edit::Inspect(key, request) => self.open_matched_rules(ui, s, key, request),
             Edit::Add(step) => s.apply_step(step),
             Edit::Keep(index, keep) => s.set_link_keep(index, keep),
             Edit::Undo => s.undo_step(),
@@ -718,6 +720,33 @@ fn status(ui: &mut Ui<'_>, p: &Preview) {
         .tooltip(text);
 }
 
+fn inspect_matches(ui: &mut Ui<'_>, s: &State, p: &Preview, edit: &mut Option<Edit>) {
+    if p.paste_conditions(s.rules()).is_empty() {
+        return;
+    }
+    let note = "按命中顺序查看条件和版本，查看后释放粘贴目标";
+    let blocked = !ui.window_focused()
+        || !ui.input().preedit.is_empty()
+        || s.busy()
+        || s.updating_rules()
+        || s.selected.ready() != Some(p.view)
+        || !s.target_available();
+    if ui.key(
+        ("inspect", p.request, p.view.session, p.view.revision),
+        |ui| {
+            ui.button("查看规则")
+                .small()
+                .outline()
+                .aria_description(note)
+                .tooltip(note)
+                .disabled(blocked)
+                .clicked()
+        },
+    ) {
+        *edit = Some(Edit::Inspect(p.view, p.request));
+    }
+}
+
 fn toolbar(
     ui: &mut Ui<'_>,
     s: &State,
@@ -759,12 +788,15 @@ fn toolbar(
                 steps
             };
             let compact;
-            ui.text(if !p.paste_actions().is_empty() {
+            let inspect = !p.paste_conditions(s.rules()).is_empty();
+            ui.text(if inspect {
                 let name = cards::source(row);
-                compact = match p.matched_pins.as_slice() {
-                    [pin] if p.steps.is_empty() => format!("{name} · 规则 v{}", pin.revision),
+                compact = match (p.matched_pins.as_slice(), p.matched.as_slice()) {
+                    _ if !p.steps.is_empty() && narrow => format!("追加 {} 步", p.steps.len()),
                     _ if !p.steps.is_empty() => format!("{name} · 手动追加 {} 步", p.steps.len()),
-                    _ => format!("{name} · 规则带入"),
+                    ([pin], [rule]) if narrow => format!("{rule} v{}", pin.revision),
+                    ([pin], [rule]) => format!("{name} · {rule} v{}", pin.revision),
+                    _ => format!("命中 {} 条规则", p.matched_pins.len()),
                 };
                 &compact
             } else if (p.steps.len() == 1 && !p.automatic) || narrow {
@@ -777,30 +809,39 @@ fn toolbar(
             .truncate()
             .tooltip(&steps);
             ui.key((p.request, p.pending), |ui| {
+                inspect_matches(ui, s, p, edit);
                 order::entry(ui, s, p, true, edit);
-                let undo = ui
-                    .button("撤销一步")
-                    .small()
-                    .ghost()
-                    .icon(I::Undo)
-                    .aria_label("撤销一步")
-                    .tooltip("撤销一步")
-                    .disabled(!editable || p.steps.is_empty());
-                if (if narrow { undo.icon_only() } else { undo }).clicked() {
-                    *edit = Some(Edit::Undo);
-                }
-                if ui
-                    .button("清空步骤")
-                    .small()
-                    .ghost()
-                    .icon(I::RotateCcw)
-                    .icon_only()
-                    .aria_label("清空步骤")
-                    .tooltip("清空步骤")
-                    .disabled(!editable || p.steps.is_empty())
+                if !inspect || !p.steps.is_empty() {
+                    let undo = ui
+                        .button("撤销一步")
+                        .small()
+                        .ghost()
+                        .icon(I::Undo)
+                        .aria_label("撤销一步")
+                        .tooltip("撤销一步")
+                        .disabled(!editable || p.steps.is_empty());
+                    if (if narrow || inspect {
+                        undo.icon_only()
+                    } else {
+                        undo
+                    })
                     .clicked()
-                {
-                    *edit = Some(Edit::Reset);
+                    {
+                        *edit = Some(Edit::Undo);
+                    }
+                    if ui
+                        .button("清空步骤")
+                        .small()
+                        .ghost()
+                        .icon(I::RotateCcw)
+                        .icon_only()
+                        .aria_label("清空步骤")
+                        .tooltip("清空步骤")
+                        .disabled(!editable || p.steps.is_empty())
+                        .clicked()
+                    {
+                        *edit = Some(Edit::Reset);
+                    }
                 }
                 let label = if p.bypass {
                     "恢复处理"

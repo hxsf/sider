@@ -3,13 +3,13 @@
 use super::*;
 use crate::ui::actions::{bypass_label, source_label};
 use cliploom::{
-    rules::{Op, Pin},
+    rules::Op,
     transform::{Action, Preview, links},
 };
 
 enum Change {
     Skip(bool),
-    Inspect(Pin),
+    Inspect,
     Expand,
 }
 
@@ -129,6 +129,7 @@ impl Panel {
     ) {
         let Some(p) = s.preview() else { return };
         let key = p.view;
+        let request = p.request;
         let ready = p.ready() && !s.busy() && s.selected.ready() == Some(key);
         let can_toggle = ready && (p.bypass || p.processed());
         let skip = p.bypass;
@@ -193,7 +194,7 @@ impl Panel {
             self.presented_action = None;
             match change {
                 Change::Skip(skip) => s.set_bypass(skip),
-                Change::Inspect(pin) => self.open_published_rule(ui, s, pin),
+                Change::Inspect => self.open_matched_rules(ui, s, key, request),
                 Change::Expand => self.open_actions(ui, s, None),
             }
             ui.clear_focus();
@@ -212,7 +213,7 @@ fn strip(
     ready: bool,
 ) -> Option<Change> {
     let mut next = None;
-    let pin = p.matched_pins.first().copied();
+    let matched = !p.matched_pins.is_empty();
     let skip = p.bypass;
     let width = if skip { 892. } else { 663. };
     let gap: f32 = if skip { 77. } else { 161. };
@@ -220,19 +221,20 @@ fn strip(
         "正在核对粘贴规则".to_owned()
     } else if skip {
         bypass_label(p)
-    } else if let Some(name) = p.matched.first() {
-        if p.matched.len() > 1 {
-            format!("{} 等 {} 条规则", name, p.matched.len())
-        } else {
-            name.clone()
-        }
     } else {
-        "没有匹配的粘贴规则".to_owned()
+        match p.matched.as_slice() {
+            [] => "没有匹配的粘贴规则".to_owned(),
+            [name] => name.clone(),
+            [first, second] => format!("{first} → {second}"),
+            [first, second, ..] => format!("{first} → {second} → …"),
+        }
     };
     let version = if skip {
         "规则仍启用".to_owned()
-    } else if let Some(pin) = pin {
+    } else if let [pin] = p.matched_pins.as_slice() {
         format!("已启用 v{}", pin.revision)
+    } else if matched {
+        format!("命中 {} 条", p.matched_pins.len())
     } else if p.pending {
         "处理中".into()
     } else {
@@ -254,6 +256,12 @@ fn strip(
             Op::Transform(action) => format!("动作   {}", action.title()),
             Op::Template(_) => "动作   套用模板".into(),
             Op::Workflow(_) => "动作   执行工作流".into(),
+        }
+    } else if p.matched.len() > 1 {
+        match p.verified_rule_steps() {
+            Some(0) => "本次未执行转换".into(),
+            Some(n) => format!("自动处理 {n} 步"),
+            None => "可逐条查看命中条件".into(),
         }
     } else {
         format!("已应用 {} 条规则", p.matched.len())
@@ -338,7 +346,7 @@ fn strip(
                                 }
                             }
                             if !skip {
-                                let show = if pin.is_some() {
+                                let show = if matched {
                                     "查看规则"
                                 } else {
                                     "查看详情"
@@ -351,10 +359,19 @@ fn strip(
                                     ui.button(show)
                                         .w(116)
                                         .primary()
-                                        .disabled(!ready || s.updating_rules())
+                                        .disabled(
+                                            !ready
+                                                || s.updating_rules()
+                                                || matched
+                                                    && p.paste_conditions(s.rules()).is_empty(),
+                                        )
                                         .clicked()
                                 }) {
-                                    next = Some(pin.map_or(Change::Expand, Change::Inspect));
+                                    next = Some(if matched {
+                                        Change::Inspect
+                                    } else {
+                                        Change::Expand
+                                    });
                                 }
                             }
                         });

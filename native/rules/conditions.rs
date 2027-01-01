@@ -209,21 +209,37 @@ impl Conditions {
         source: &Origin,
         target: Option<&str>,
     ) -> (Truth, bool, Option<Field>) {
+        let (result, target_only, at) = self.decision_index(data, source, target);
+        (result, target_only, at.map(|i| self.tests[i].field))
+    }
+
+    // Keep the exact row rather than just its field: several predicates
+    // may concern the same application, text or regular expression.
+    pub(super) fn decision_index(
+        &self,
+        data: &Payload,
+        source: &Origin,
+        target: Option<&str>,
+    ) -> (Truth, bool, Option<usize>) {
         if self.check_limits().is_err() {
             return (Truth::Unknown, false, None);
         }
         let mut result = Truth::from(self.mode == MatchMode::All);
         let mut unknown = None;
-        for test in &self.tests {
+        let mut target_match = None;
+        for (index, test) in self.tests.iter().enumerate() {
             match (self.mode, test.evaluate(data, source, target)) {
-                (MatchMode::All, Truth::No) => return (Truth::No, false, Some(test.field)),
+                (MatchMode::All, Truth::No) => return (Truth::No, false, Some(index)),
                 (MatchMode::Any, Truth::Yes) if test.field != Field::Target => {
-                    return (Truth::Yes, false, Some(test.field));
+                    return (Truth::Yes, false, Some(index));
                 }
-                (MatchMode::Any, Truth::Yes) => result = Truth::Yes,
+                (MatchMode::Any, Truth::Yes) => {
+                    result = Truth::Yes;
+                    target_match.get_or_insert(index);
+                }
                 (_, Truth::Unknown) if self.mode == MatchMode::All || result != Truth::Yes => {
                     result = Truth::Unknown;
-                    unknown.get_or_insert(test.field);
+                    unknown.get_or_insert(index);
                 }
                 _ => (),
             }
@@ -232,11 +248,7 @@ impl Conditions {
         (
             result,
             target_only,
-            if target_only {
-                Some(Field::Target)
-            } else {
-                unknown
-            },
+            if target_only { target_match } else { unknown },
         )
     }
 }
@@ -453,6 +465,50 @@ mod tests {
         assert_eq!(
             c.evaluate_with_reason(&data, &Origin::Unknown, Some("Notes")),
             (Truth::Unknown, false)
+        );
+    }
+
+    #[test]
+    fn reason_keeps_the_actual_predicate_without_mistaking_unknown_for_a_negated_match() {
+        let data = Payload::plain("approved");
+        let unknown = Test {
+            not: true,
+            ..test(Field::Source, "Private")
+        };
+        let target = Test {
+            not: true,
+            ..test(Field::Target, "Other")
+        };
+        let mut c = group(
+            MatchMode::Any,
+            vec![unknown, target, test(Field::Target, "Notes")],
+        );
+        assert_eq!(
+            c.decision_index(&data, &Origin::Unknown, None),
+            (Truth::Unknown, false, Some(0))
+        );
+        assert_eq!(
+            c.decision_index(&data, &Origin::Unknown, Some("Notes")),
+            (Truth::Yes, true, Some(1))
+        );
+        c.tests.extend([
+            test(Field::Contains, "missing"),
+            test(Field::Contains, "approved"),
+            test(Field::Contains, "app"),
+        ]);
+        assert_eq!(
+            c.decision_index(&data, &Origin::Unknown, Some("Notes")),
+            (Truth::Yes, false, Some(4))
+        );
+        c.mode = MatchMode::All;
+        assert_eq!(
+            c.decision_index(&data, &Origin::Unknown, Some("Notes")),
+            (Truth::No, false, Some(3))
+        );
+        c.tests.remove(3);
+        assert_eq!(
+            c.decision_index(&data, &Origin::Unknown, Some("Notes")),
+            (Truth::Unknown, false, Some(0))
         );
     }
 

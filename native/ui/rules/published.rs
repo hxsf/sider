@@ -21,10 +21,8 @@ impl Panel {
             || !s.preview().is_some_and(|p| {
                 !p.pending
                     && Some(p.view) == s.selected.ready()
-                    && (p.matched_pins.contains(&pin)
-                        || s.selected_row().is_some_and(|row| {
-                            row.id == p.view.entry && row.applied.contains(&pin)
-                        }))
+                    && s.selected_row()
+                        .is_some_and(|row| row.id == p.view.entry && row.applied.contains(&pin))
             })
         {
             return;
@@ -52,6 +50,7 @@ pub(super) fn detail(
     from_versions: bool,
     busy: bool,
     w: f32,
+    reason: Option<matches::Reason>,
 ) -> Event {
     let book = s.rules();
     let (Some(r), Some(spec)) = (book.record(pin.id), book.pinned(pin)) else {
@@ -60,6 +59,15 @@ pub(super) fn detail(
     let current = r.active == Some(pin.revision);
     let flow = spec.hook == Hook::Flow;
     let compact = w < 640.;
+    let multiple = reason.is_some_and(|r| r.multiple);
+    let back_label = if multiple {
+        "返回命中列表"
+    } else if from_versions {
+        "返回版本列表"
+    } else {
+        "返回规则列表"
+    };
+    let name_in_body = compact || reason.is_some() && spec.name.chars().count() > 16;
     let cannot_test = save::issue(spec, s.is_saved(), true).is_some();
     let full = management::shows_rail(ui.window_size().0, ui.window_size().1);
     let (status, color, bg) = if !current {
@@ -82,21 +90,11 @@ pub(super) fn detail(
         .gap(12)
         .items_center()
         .children(|ui| {
-            if !full
-                && icon_btn(
-                    ui,
-                    I::ArrowLeft,
-                    if from_versions {
-                        "返回版本列表"
-                    } else {
-                        "返回规则列表"
-                    },
-                )
-            {
+            if !full && icon_btn(ui, I::ArrowLeft, back_label) {
                 next = Event::Back;
             }
             let title = ui
-                .text(if !compact {
+                .text(if !name_in_body {
                     spec.name.as_str()
                 } else if spec.hook == Hook::Save {
                     "保存前整理 · 只读"
@@ -125,15 +123,7 @@ pub(super) fn detail(
                 .text_size(15)
                 .text_color(MUTED)
                 .font_medium();
-                if icon_btn(
-                    ui,
-                    I::ArrowLeft,
-                    if from_versions {
-                        "返回版本列表"
-                    } else {
-                        "返回规则列表"
-                    },
-                ) {
+                if icon_btn(ui, I::ArrowLeft, back_label) {
                     next = Event::Back;
                 }
             } else if !compact {
@@ -150,11 +140,18 @@ pub(super) fn detail(
             .py(if full { 12 } else { 3 })
             .gap(if full { 10 } else { 3 })
             .children(|ui| {
-                if compact {
+                if name_in_body {
                     ui.text(&spec.name).w_fill().font_semibold();
-                    if spec.hook != Hook::Save {
+                    if compact && spec.hook != Hook::Save && reason.is_none() {
                         hint(ui, format!("只读   /   {}", spec.hook.label()));
                     }
+                }
+                if let Some(why) = reason {
+                    ui.text(format!("本次命中 · {}", why.label(spec)))
+                        .w_fill()
+                        .text_size(if full { 16 } else { 13 })
+                        .font_semibold()
+                        .text_color(TEAL);
                 }
                 if !current && let Some(active) = r.active {
                     ui.text(format!(
@@ -165,16 +162,20 @@ pub(super) fn detail(
                     .w_fill()
                     .text_size(14);
                 }
-                if r.draft.is_some() {
-                    ui.text("另有未发布草稿。继续编辑会打开已有草稿，不会覆盖它。")
-                        .text_color(WARN)
-                        .w_fill()
-                        .text_size(14);
+                if r.draft.is_some() && !multiple {
+                    ui.text(if reason.is_some() {
+                        "另有未发布草稿。继续编辑会打开草稿。"
+                    } else {
+                        "另有未发布草稿。继续编辑会打开已有草稿，不会覆盖它。"
+                    })
+                    .text_color(WARN)
+                    .w_fill()
+                    .text_size(14);
                 }
                 if flow {
                     hint(ui, "此工作流仅供规则或其他工作流按指定版本引用。");
                 } else {
-                    conditions(ui, spec, compact, full);
+                    conditions(ui, spec, compact, full, reason.and_then(|r| r.at));
                 }
                 if spec.hook == Hook::Save {
                     save_policy(ui, spec, full);
@@ -207,6 +208,10 @@ pub(super) fn detail(
             });
     });
     line(ui);
+    if multiple {
+        hint(ui, "仅查看本次命中。粘贴需重新呼出面板。");
+        return next;
+    }
     ui.key(
         (
             "version-actions",
@@ -317,7 +322,7 @@ pub(super) fn detail(
     next
 }
 
-fn conditions(ui: &mut Ui<'_>, spec: &Spec, compact: bool, full: bool) {
+fn conditions(ui: &mut Ui<'_>, spec: &Spec, compact: bool, full: bool, decisive: Option<usize>) {
     let conditions = &spec.conditions;
     if conditions.tests.is_empty() {
         hint(
@@ -361,6 +366,9 @@ fn conditions(ui: &mut Ui<'_>, spec: &Spec, compact: bool, full: bool) {
                 .font_medium()
                 .text_color(MUTED);
             ui.rich_text::<()>(|t| {
+                if Some(i) == decisive {
+                    t.text("命中 · ").font_bold();
+                }
                 t.text(&value).font_bold();
                 if !detail.is_empty() {
                     t.text(format!("    ·    {detail}"));

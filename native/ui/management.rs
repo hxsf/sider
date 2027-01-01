@@ -38,7 +38,8 @@ impl Panel {
                 133 => (section, title, "已发布版本"),
                 135 => (section, title, "保存中"),
                 141 => (section, "冲突示例", "只读"),
-                140 => (
+                142 => (section, "本次命中", "只读   /   资料库"),
+                140 | 143 => (
                     section,
                     if self.workflows {
                         "工作流详情"

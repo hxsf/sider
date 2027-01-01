@@ -2,6 +2,8 @@
 //! its record. Test data and host state are private to the fixture.
 use super::*;
 
+mod matches;
+
 const FIRST: &str = "Chrome 至 Obsidian 净化链接";
 const SECOND: &str = "第二版链接规则";
 const LINK: &str = "https://example.com/guide?id=42&utm_source=sample#install";

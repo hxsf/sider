@@ -11,6 +11,7 @@ use cliploom::rules::{
 
 mod lab;
 mod list;
+mod matches;
 mod published;
 
 use lab::Lab;
@@ -37,6 +38,7 @@ enum Page {
     Edit(Box<Editor>, Option<Reuse>),
     Versions(u64),
     Published(Pin, bool),
+    Matches(matches::Matches),
     StopExample(Pin, bool),
     Confirm(Confirm),
     Simulate(Box<Lab>),
@@ -127,6 +129,7 @@ impl Panel {
                 Page::Index => 132,
                 Page::Versions(_) => 133,
                 Page::Published(..) => 140,
+                Page::Matches(matches) => matches.tag(),
                 Page::StopExample(..) => 141,
                 Page::Confirm(_) => 134,
                 Page::Simulate(lab) => lab.tag(),
@@ -159,6 +162,10 @@ impl Panel {
             {
                 s.reset_rule_sample();
                 lab.reset_fields();
+                m.notice = None;
+            } else if let Page::Matches(matches) = &mut m.page
+                && matches.back()
+            {
                 m.notice = None;
             } else {
                 s.discard_simulation();
@@ -315,10 +322,15 @@ impl Manager {
         if self.retire_expired_editor(s) {
             return Event::Stay;
         }
-        if self.revision != s.rules().revision {
+        if self.revision != s.rules().revision
+            || matches!(&self.page, Page::Matches(matches) if !matches.valid(s))
+        {
             s.discard_simulation();
-            self.notice =
-                (!matches!(self.page, Page::Index)).then_some(("规则已变化，请重新选择", WARN));
+            self.notice = match self.page {
+                Page::Index => None,
+                Page::Matches(_) => Some(("本次命中已过期，请重新预览", WARN)),
+                _ => Some(("规则已变化，请重新选择", WARN)),
+            };
             self.page = Page::Index;
             self.revision = s.rules().revision;
             ui.request_repaint();
@@ -338,8 +350,9 @@ impl Manager {
             }
             Page::Versions(id) => list::versions(ui, s, *id, busy, w),
             Page::Published(pin, from_versions) => {
-                published::detail(ui, s, *pin, *from_versions, busy, w)
+                published::detail(ui, s, *pin, *from_versions, busy, w, None)
             }
+            Page::Matches(matches) => matches.draw(ui, s, busy, w),
             Page::StopExample(pin, _) => published::example(ui, s, *pin, w),
             Page::Confirm(action) => list::confirm(ui, s, *action, busy),
             Page::Edit(editor, _) => match editor.draw(ui, s, w, ime) {

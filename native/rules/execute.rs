@@ -56,6 +56,9 @@ pub(crate) struct Outcome {
     pub trace: Vec<String>,
     pub matched: Vec<String>,
     pub matched_pins: Vec<Pin>,
+    // One condition index per matched paste rule. All has no single
+    // decisive predicate. Never persist these indices or sample values.
+    pub paste_conditions: Vec<Option<usize>>,
     /// Successful expanded steps in the paste preview, excluding protection skips.
     pub paste_steps: usize,
     pub paste_actions: Vec<transform::PasteAction>,
@@ -79,6 +82,7 @@ impl Outcome {
             trace: vec![],
             matched: vec![],
             matched_pins: vec![],
+            paste_conditions: vec![],
             paste_steps: 0,
             paste_actions: vec![],
             applied: vec![],
@@ -420,9 +424,11 @@ impl Environment {
                     continue;
                 }
                 // Evaluate every predicate against the original approved input.
-                let (match_state, target_only, field) =
-                    spec.conditions
-                        .decision(&input.data, &input.source, input.target.as_deref());
+                let (match_state, target_only, index) = spec.conditions.decision_index(
+                    &input.data,
+                    &input.source,
+                    input.target.as_deref(),
+                );
                 if simulation {
                     if let Some(t) = &mut trial {
                         t.condition(
@@ -430,7 +436,7 @@ impl Environment {
                             proposal == Some(record.id),
                             match_state,
                             target_only,
-                            field,
+                            index.map(|i| spec.conditions.tests[i].field),
                         );
                     }
                     job.result.trace.push(format!(
@@ -452,6 +458,9 @@ impl Environment {
                 };
                 job.result.matched.push(spec.name.clone());
                 job.result.matched_pins.push(root);
+                if hook == Hook::Paste && !simulation {
+                    job.result.paste_conditions.push(index);
+                }
                 let steps = match plan::resolve(spec, &self.book, &self.templates) {
                     Ok(items) => items,
                     Err(e) => {

@@ -92,6 +92,8 @@ pub struct Preview {
     pub frozen: bool,
     pub matched: Vec<String>,
     pub matched_pins: Vec<crate::rules::Pin>,
+    paste_revision: Option<u64>,
+    paste_conditions: Vec<Option<usize>>,
     paste_actions: Vec<PasteAction>,
     json_check: Option<JsonCheck>,
     damaged_json: bool,
@@ -101,6 +103,19 @@ pub struct Preview {
     pub transient: bool,
 }
 impl Preview {
+    /// Evaluated with the pinned rule, never reconstructed from the result.
+    /// An All match needs no single index, even for an empty condition set.
+    pub fn paste_conditions(&self, book: &crate::rules::book::Book) -> &[Option<usize>] {
+        if self.paste_revision == Some(book.revision)
+            && !self.pending
+            && !self.bypass
+            && !self.frozen
+        {
+            &self.paste_conditions
+        } else {
+            &[]
+        }
+    }
     /// Executed, successful rule steps only. Never infer them from the
     /// number of matching rules, workflow pins or requested manual steps.
     pub fn verified_rule_steps(&self) -> Option<usize> {
@@ -209,6 +224,8 @@ impl Work {
             frozen: false,
             matched: vec![],
             matched_pins: vec![],
+            paste_revision: None,
+            paste_conditions: vec![],
             paste_actions: vec![],
             json_check: None,
             damaged_json: false,
@@ -242,6 +259,8 @@ impl Work {
                 .run(crate::rules::Hook::Paste, &auto.input, None, &live)?;
             preview.matched = evaluated.matched;
             preview.matched_pins = evaluated.matched_pins;
+            preview.paste_revision = Some(auto.env.book.revision);
+            preview.paste_conditions = evaluated.paste_conditions;
             preview.transient = evaluated.transient;
             if let Some(output) = evaluated.output {
                 preview.paste_actions = evaluated.paste_actions;
