@@ -137,10 +137,14 @@ impl<H: Host> Session<H> {
         self.rebuild_preview(false)
     }
 
+    // Rule eligibility is independent of the host's current send permission.
+    // Losing a target must never turn an unreviewed paste into a raw paste.
+    pub(super) fn paste_rules_pending(&self) -> bool {
+        self.has_paste_rules() && self.actions.auto.is_none()
+    }
     pub fn paste_review_required(&self) -> bool {
-        self.has_paste_rules()
+        self.paste_rules_pending()
             && self.target_available()
-            && self.actions.auto.is_none()
             && !self.demo
             && !self.is_draft()
             && matches!(self.screen, Screen::Cards | Screen::Preview)

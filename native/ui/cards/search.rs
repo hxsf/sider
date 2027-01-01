@@ -623,7 +623,7 @@ impl Panel {
             } else if ui.key_pressed(Key::Space) && s.selected.ready().is_some() && detail_ready(s)
             {
                 s.open_preview();
-            } else if Self::actions_shortcut(ui)
+            } else if self.card_actions_shortcut(ui, s)
                 && detail_ready(s)
                 && !s.picture_selected()
                 && s.selected.ready().is_some()

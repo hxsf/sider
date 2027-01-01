@@ -147,6 +147,55 @@ fn a_loaded_dark_shelf_result_needs_a_new_tab_and_an_explicit_copy() {
 }
 
 #[test]
+fn actions_require_a_fresh_shortcut_after_a_targeted_card_loads() {
+    queued_action(false);
+}
+
+#[test]
+fn actions_require_a_fresh_shortcut_after_a_dark_shelf_card_loads() {
+    queued_action(true);
+}
+
+fn queued_action(dark: bool) {
+    let mut f = normal(768., 324.);
+    if !dark {
+        f.shell.session.as_mut().unwrap().set_send(true);
+        f.wait(Session::primed);
+    }
+    f.toggle();
+    let long = "sheet ".repeat(250);
+    offer(&mut f, "资料", &long);
+    offer(&mut f, "记事本", "ready");
+    f.toggle();
+    f.shell.panel.search_mode = dark;
+    f.frame();
+    assert_eq!(f.state().target_available(), !dark);
+    f.key(InputKey::Right);
+    let output = f.ctx.frame(&mut f.surface, &mut f.shell);
+    assert!(output.clipboard.is_none() && f.state().detail_loading() && f.exposed("正在读取正文"));
+    // Queue the command against the placeholder, then deliver the reply
+    // without painting the new controls until the command is dispatched.
+    f.ctx.input.push_shortcut(Shortcut::command('k'));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.state().detail_loading() {
+        f.shell.session.as_mut().unwrap().pump();
+        assert!(Instant::now() < deadline);
+        if f.state().detail_loading() {
+            thread::park_timeout(Duration::from_millis(10));
+        }
+    }
+    f.frame();
+    assert_eq!(f.state().screen, Screen::Cards);
+    assert!(f.state().preview().is_none() && f.state().selected_row().is_some());
+    f.ctx.input.push_shortcut(Shortcut::command('k'));
+    f.frame();
+    assert_eq!(f.state().screen, Screen::Preview);
+    assert!(f.exposed("搜索动作") && f.state().output_text() == Some(long.as_str()));
+    assert_eq!(f.state().target_available(), !dark);
+    assert_eq!(f.state().stats(), (5, 0, 0));
+}
+
+#[test]
 fn new_input_during_confirmation_revokes_the_old_button() {
     let mut f = pending(768., 324.);
     refresh(&mut f);

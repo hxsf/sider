@@ -1326,7 +1326,7 @@ impl<H: Host> Session<H> {
         if self.selected.ready() != Some(view) {
             return Err(Fault::Expired);
         }
-        if intent == Intent::Paste && (self.paste_review_required() || self.updating_rules()) {
+        if intent == Intent::Paste && (self.paste_rules_pending() || self.updating_rules()) {
             return Err(Fault::Denied);
         }
         let generation = if intent == Intent::Replace {

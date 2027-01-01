@@ -55,6 +55,7 @@ struct Fake {
     focus: Arc<AtomicU64>,
     released: Arc<AtomicBool>,
     missing_generation: Arc<AtomicBool>,
+    deny_send_once: Arc<AtomicBool>,
     missing_tray: Arc<AtomicBool>,
     notice_visible: Arc<AtomicBool>,
 }
@@ -188,7 +189,7 @@ impl Host for Fake {
         (!self.missing_generation.load(SeqCst)).then(|| self.state().generation)
     }
     fn send_available(&self) -> bool {
-        true
+        !self.deny_send_once.swap(false, SeqCst)
     }
     fn released(&self) -> bool {
         self.released.load(SeqCst)
@@ -991,6 +992,209 @@ fn direct_only_skips_the_write_for_a_proven_unchanged_payload() {
         assert_eq!(s.writes.len(), writes);
         assert_eq!(s.sends, [sent]);
     }
+}
+
+fn rule_library() -> Rig {
+    let main = thread::current();
+    let app = Session::start_library_fixture(cpui::Waker::new(move || main.unpark())).unwrap();
+    let (host, notify) = STARTED.take().unwrap();
+    let mut r = Rig { app, host, notify };
+    r.wait(|s| !s.library_loading() && !s.is_saving());
+    r.app.enable_library();
+    r.wait(|s| s.is_saved() && s.primed() && !s.is_saving());
+    r.app.set_send(true);
+    r.wait(Session::primed);
+    r.app.show_settings();
+    r
+}
+
+fn publish_library_rule(
+    r: &mut Rig,
+    spec: cliploom::rules::Spec,
+    titles: usize,
+) -> cliploom::rules::Pin {
+    use cliploom::rules::{Pin, Sample, book::Change};
+    r.app.change_rule(Change::Draft { id: None, spec }).unwrap();
+    r.wait(|s| !s.is_saving());
+    let id = r.app.rules().entries.last().unwrap().id;
+    let request = r
+        .app
+        .simulate_rule(
+            Change::Publish(id),
+            &Sample {
+                text: "abc".into(),
+                answers: vec![vec![Some("trial".into())]; titles],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    r.wait(|s| s.simulation().is_some_and(|trial| trial.positive));
+    r.app.publish_rule(request).unwrap();
+    r.wait(|s| s.primed() && !s.is_saving());
+    Pin {
+        id,
+        revision: r.app.rules().record(id).unwrap().active.unwrap(),
+    }
+}
+
+fn select_unloaded(r: &mut Rig) -> String {
+    r.app.dismiss();
+    let text = "fixture ".repeat(300);
+    r.host.publish(&text);
+    (r.notify)(NativeEvent::Changed);
+    r.wait(|s| s.count() == 1 && !s.is_saving());
+    r.app.open(r.host.invocation());
+    assert!(r.app.detail_loading());
+    text
+}
+
+#[test]
+fn transient_send_denial_cannot_let_an_unreviewed_loaded_card_skip_paste_rules() {
+    use cliploom::{
+        rules::{Hook, Op, Spec, Step, conditions::Conditions},
+        transform::Action,
+    };
+    let mut r = rule_library();
+    publish_library_rule(
+        &mut r,
+        Spec {
+            hook: Hook::Paste,
+            conditions: Conditions::default(),
+            steps: vec![Step::new(Op::Transform(Action::Upper))],
+            ..Default::default()
+        },
+        0,
+    );
+    let text = select_unloaded(&mut r);
+    let placeholder = r.key();
+    r.wait(|s| s.selected_row().is_some());
+    assert!(r.app.target_available() && r.app.paste_review_required());
+    assert_eq!(
+        r.app.submit(Intent::Paste, placeholder),
+        Err(Fault::Expired)
+    );
+
+    // The same submission must not interpret a failed permission probe
+    // as "no rules" and then accept the raw text on the next probe.
+    r.host.deny_send_once.store(true, SeqCst);
+    assert_eq!(r.app.submit(Intent::Paste, r.key()), Err(Fault::Denied));
+    r.no_commit();
+    assert_eq!(r.host.state().restores, 0);
+    r.host.deny_send_once.store(false, SeqCst);
+    r.app.review_paste();
+    r.wait(|s| s.preview().is_some_and(|p| p.ready()));
+    assert!(r.app.output_text() == Some(text.to_uppercase().as_str()));
+    r.submit(Intent::Paste);
+    r.settled();
+    let state = r.host.state();
+    assert!(state.text == text.to_uppercase());
+    assert_eq!(
+        (state.restores, state.writes.len(), state.sends.len()),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn cancelled_detail_and_nested_template_replies_never_authorize_a_new_paste() {
+    use cliploom::{
+        rules::{Hook, Op, Pin, Spec, Step},
+        template::catalog::Change,
+    };
+    let mut r = rule_library();
+    r.app
+        .change_template(Change::Create {
+            name: "heading".into(),
+            body: "{{标题}} · {{内容}}".into(),
+        })
+        .unwrap();
+    r.wait(|s| !s.is_saving());
+    let d = r.app.templates().current().pop().unwrap();
+    let pin = Pin {
+        id: d.id,
+        revision: d.revision,
+    };
+    let flow = publish_library_rule(
+        &mut r,
+        Spec {
+            name: "nested".into(),
+            hook: Hook::Flow,
+            conditions: Default::default(),
+            stop: false,
+            steps: vec![Step::new(Op::Template(pin))],
+        },
+        1,
+    );
+    let rule = publish_library_rule(
+        &mut r,
+        Spec {
+            name: "twice".into(),
+            hook: Hook::Paste,
+            conditions: Default::default(),
+            stop: false,
+            steps: vec![Step::new(Op::Workflow(flow)); 2],
+        },
+        2,
+    );
+    let text = select_unloaded(&mut r);
+    let old = r.key();
+    r.app.review_paste();
+    assert!(r.app.preview().is_none());
+    // Avoid pumping between the old request and dismissal. An early worker
+    // completion still reaches the coordinator only after the next open.
+    r.app.dismiss();
+    r.app.open(r.host.invocation());
+    r.wait(|s| s.selected_row().is_some());
+    assert!(r.app.preview().is_none() && r.app.paste_review_required());
+    assert_eq!(r.app.submit(Intent::Paste, old), Err(Fault::Expired));
+    r.app.review_paste();
+    r.wait(|s| s.preview().is_some_and(|p| p.missing.is_some()));
+    let missing = r.app.preview().unwrap().missing.clone().unwrap();
+    assert_eq!(missing.invocation.root, rule);
+    assert_eq!(missing.invocation.calls[0].flow, flow);
+    r.app
+        .try_template(pin.id, pin.revision, &[Some("cancelled".into())])
+        .unwrap();
+    let stale = r.key();
+    r.app.cancel_template();
+    r.wait(|s| s.preview().is_some_and(|p| p.missing.is_some()));
+    assert!(!r.app.trying_template() && r.app.output_text().is_none());
+    assert_eq!(
+        r.app
+            .preview()
+            .unwrap()
+            .missing
+            .as_ref()
+            .unwrap()
+            .invocation,
+        missing.invocation
+    );
+    assert!(r.app.submit(Intent::Paste, stale).is_err());
+    r.app
+        .try_template(pin.id, pin.revision, &[Some("first".into())])
+        .unwrap();
+    r.wait(Session::next_rule_field);
+    r.app.confirm_template().unwrap();
+    let second = r.app.preview().unwrap().missing.as_ref().unwrap();
+    assert_ne!(second.invocation, missing.invocation);
+    assert_eq!(second.pin, missing.pin);
+    assert!(r.app.output_text().is_none());
+    r.app
+        .try_template(pin.id, pin.revision, &[Some("second".into())])
+        .unwrap();
+    r.wait(|s| s.preview().is_some_and(|p| p.ready()));
+    r.app.confirm_template().unwrap();
+    let ready = r.key();
+    let expected = format!("second · first · {text}");
+    assert!(r.app.output_text() == Some(expected.as_str()) && !r.app.can_save_copy());
+    r.host.deny_send_once.store(true, SeqCst);
+    r.app.pump();
+    assert!(!r.app.target_available() && r.app.preview().is_some_and(|p| p.frozen));
+    assert!(r.app.output_text() == Some(expected.as_str()));
+    assert!(r.app.submit(Intent::Paste, ready).is_err());
+    assert!(r.app.submit(Intent::Paste, r.key()).is_err());
+    assert_eq!(r.host.state().restores, 0);
+    assert_eq!(r.app.count(), 1);
+    r.no_commit();
 }
 
 #[test]

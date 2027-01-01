@@ -159,6 +159,12 @@ impl DeckScroll {
 }
 
 impl Panel {
+    // The full payload was not visible when this frame's keys were queued.
+    // Include every CPUI layout pass, just like the Enter/Space guard.
+    fn card_actions_shortcut(&self, ui: &Ui<'_>, s: &State) -> bool {
+        self.detail_ready_frame != Some((s.scope, ui.elapsed())) && Self::actions_shortcut(ui)
+    }
+
     pub(super) fn deck(&mut self, ui: &mut Ui<'_>, s: &mut State, w: f32, ime: bool) {
         let compact = w < 850.;
         let desktop = w >= 1000.;
@@ -729,7 +735,7 @@ impl Panel {
                     s.cards();
                 }
                 s.open_preview()
-            } else if enabled && !s.picture_selected() && Self::actions_shortcut(ui) {
+            } else if enabled && !s.picture_selected() && self.card_actions_shortcut(ui, s) {
                 self.open_actions(ui, s, None);
             } else if ui.key_pressed(Key::Enter)
                 && enabled
