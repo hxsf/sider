@@ -187,6 +187,8 @@ struct Probe {
 
 #[derive(Default)]
 struct FrameTrace {
+    layout: (f32, f32),
+    resizing: Option<Phase>,
     attempts: usize,
     start: Option<Instant>,
     last_shown: Option<(Instant, usize, usize)>,
@@ -265,6 +267,36 @@ fn click(ctx: &mut Context, label: &str) -> NodeId {
         data: None,
     }));
     id
+}
+
+// A wide shelf with every result visible has no next-arrow button.
+// Hit the actual card at its on-screen ordinal in the isolated CPUI input,
+// never a session shortcut or a native mouse event.
+fn next_card(ctx: &mut Context, ordinal: usize) {
+    let tree = ctx.accessibility();
+    if tree
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == Role::Button && n.label() == Some("下一条"))
+    {
+        click(ctx, "下一条");
+        return;
+    }
+    let label = format!("本屏第 {ordinal} 张");
+    let rect = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Label && n.label() == Some(&label))
+        .and_then(|(_, n)| n.bounds())
+        .expect("missing unselected card");
+    assert!(rect.width() > 0. && rect.height() > 0.);
+    ctx.input.pointer = Some((
+        ((rect.x0 + rect.x1) / 2.) as f32,
+        ((rect.y0 + rect.y1) / 2.) as f32,
+    ));
+    ctx.input.pressed = true;
+    ctx.input.released = true;
+    ctx.input.down = false;
 }
 
 fn check(s: &Session<Desktop>, synthetic_target: bool) {
@@ -414,6 +446,7 @@ impl App for Probe {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.trace.layout = ui.window_size();
         if let Some(rule) = &mut self.rule {
             rule.layout(ui);
         }
@@ -491,6 +524,28 @@ impl App for Probe {
         ) {
             assert_eq!(self.bridge.private.generation(), Some(self.seed));
             assert_eq!(s.stats(), (0, 0, 0));
+        }
+        // AppKit can resize the window after painting the old layout. In
+        // particular the compact and wide setup pages have distinct AX IDs.
+        // Defer the first action until the matching tree, never replay it.
+        if s.visible && matches!(stage, Phase::Demo | Phase::Back | Phase::Flow) {
+            let zoom = f64::from(ctx.zoom());
+            let (w, h) = self.trace.layout;
+            let frame = native.frame().size;
+            if (f64::from(w) * zoom - frame.width).abs() > 1.
+                || (f64::from(h) * zoom - frame.height).abs() > 1.
+            {
+                if self.trace.resizing != Some(stage) {
+                    self.trace.resizing = Some(stage);
+                    println!(
+                        "WAIT_LAYOUT stage={stage:?} layout={w}x{h} native={}x{}",
+                        frame.width, frame.height
+                    );
+                    s.wake();
+                }
+                return;
+            }
+            self.trace.resizing = None;
         }
         match stage {
             Phase::Start => {
@@ -595,7 +650,7 @@ impl App for Probe {
                         .is_some_and(|r| r.inline().unwrap().text == SECOND)
                 );
                 assert_eq!(s.stats(), (2, 0, 0));
-                click(ctx, "下一条");
+                next_card(ctx, 2);
                 self.stage = Phase::Select;
             }
             Phase::Select

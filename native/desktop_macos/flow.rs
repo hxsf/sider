@@ -250,13 +250,13 @@ impl Flow {
                         .any(|(_, n)| n.label() == Some("复制纯文本") && n.is_disabled())
                 );
                 stale_click(ctx, old);
-                click(ctx, "下一条");
+                next_card(ctx, 1);
                 self.step = Step::Reselect(old, 0);
             }
             Step::Reselect(old, i) if s.selected.entry() == Some(s.matching()[i]) => {
                 self.unchanged(b, s, 4, 0);
                 if i < 2 {
-                    click(ctx, "下一条");
+                    next_card(ctx, i + 2);
                     self.step = Step::Reselect(old, i + 1);
                 } else {
                     assert!(
