@@ -127,6 +127,33 @@ fn digit(slot: usize) -> Shortcut {
     Shortcut::command(char::from(b'1' + slot as u8))
 }
 
+fn card_position(slot: usize, selected: bool) -> String {
+    format!(
+        "本屏第 {} 张{}",
+        slot + 1,
+        if selected { "，已选中" } else { "" }
+    )
+}
+
+// Keep one real, hit-testable label for every visible card. When there
+// is no local chord the source text still has its own value and tooltip.
+fn card_source(ui: &mut Ui<'_>, row: &Entry, color: Color, slot: usize, on: bool, numbered: bool) {
+    let label = source(row);
+    let text = ui
+        .text(&label)
+        .w_fill()
+        .truncate()
+        .font_semibold()
+        .text_size(14)
+        .text_color(color);
+    (if numbered {
+        text
+    } else {
+        text.aria_label(card_position(slot, on))
+    })
+    .tooltip(&label);
+}
+
 // A click on the star takes focus out of Search. Keep the star under
 // the pointer across that transition without advertising a dead chord.
 fn reserve_digit(ui: &mut Ui<'_>, slot: usize, outlined: bool) {
@@ -2822,14 +2849,7 @@ fn card(
                         .rounded_t(11)
                         .children(|ui| {
                             app_mark(ui, application.as_ref(), icon, tint);
-                            let label = source(row);
-                            ui.text(&label)
-                                .font_semibold()
-                                .w_fill()
-                                .truncate()
-                                .text_size(14)
-                                .text_color(paint.text)
-                                .tooltip(&label);
+                            card_source(ui, row, paint.text, slot, on, numbered);
                             if row.protected {
                                 glyph(ui, I::ShieldCheck, 16., paint.text);
                             }
@@ -3068,11 +3088,7 @@ fn card(
                                             let shortcut = digit(slot);
                                             let label = if direct { "直贴" } else { "选中" };
                                             ui.text(format!("{shortcut} {label}"))
-                                                .aria_label(format!(
-                                                    "本屏第 {} 张{}",
-                                                    slot + 1,
-                                                    if on { "，已选中" } else { "" }
-                                                ))
+                                                .aria_label(card_position(slot, on))
                                                 .aria_description(if direct {
                                                     format!("{shortcut} 松开后粘贴到原窗口")
                                                 } else {
