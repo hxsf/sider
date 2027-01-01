@@ -42,12 +42,20 @@ fn main() {
         [mode] if mode == "--burst" && !cfg!(debug_assertions) => {
             driver::run(driver::Mode::Burst, 1)
         }
-        [mode, _] if mode == "--round" && cfg!(debug_assertions) => {
+        [mode, _] if (mode == "--round" || mode == "--first") && cfg!(debug_assertions) => {
             panic!("formal measurement requires release");
         }
-        [mode, n] if mode == "--round" && matches!(n.to_str(), Some("1" | "2" | "3")) => {
-            driver::run(driver::Mode::Round, n.to_str().unwrap().parse().unwrap())
+        [mode, n]
+            if (mode == "--round" || mode == "--first")
+                && matches!(n.to_str(), Some("1" | "2" | "3")) =>
+        {
+            let mode = if mode == "--first" {
+                driver::Mode::First
+            } else {
+                driver::Mode::Round
+            };
+            driver::run(mode, n.to_str().unwrap().parse().unwrap())
         }
-        _ => println!("SKIP desktop_load (use --quick, --burst or --round 1, 2, 3)"),
+        _ => println!("SKIP desktop_load (use --quick, --burst, --first or --round 1, 2, 3)"),
     }
 }

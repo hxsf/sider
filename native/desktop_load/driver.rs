@@ -29,6 +29,7 @@ use std::{
 pub(super) enum Mode {
     Quick,
     Burst,
+    First,
     Round,
 }
 impl Mode {
@@ -36,6 +37,7 @@ impl Mode {
         match self {
             Self::Quick => "quick",
             Self::Burst => "burst",
+            Self::First => "first",
             Self::Round => "round",
         }
     }
@@ -451,6 +453,14 @@ impl Run {
                         "T08_FIRST native={}x{} first_us={elapsed} frame={} missed={}",
                         self.shape.0, self.shape.1, self.frames, self.missed
                     );
+                    if self.mode == Mode::First {
+                        // Use this mode for the first 19 fresh processes.
+                        // Process 20 runs --round through the same checks and
+                        // keeps its original window for all warm samples.
+                        self.phase = Phase::Finish;
+                        self.source.quit();
+                        return;
+                    }
                 }
                 self.rows.push(Sample {
                     open: elapsed,
