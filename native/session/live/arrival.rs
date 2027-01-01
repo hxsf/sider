@@ -10,6 +10,7 @@ mod before_save;
 
 mod publication;
 mod recovery;
+mod refine;
 mod save_pressure;
 mod wake_handoff;
 
@@ -470,7 +471,7 @@ fn t35_shared_text_fits_one_receipt_but_source_and_query_stay_independent() {
         s.pump();
         let reply = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(
-            matches!(&reply.result, Ok(Response::Read(Ok(ReadResult::Found(found)))) if found == ids)
+            matches!(&reply.result, Ok(Response::Read(Ok(ReadResult::Found { ids: found, .. }))) if found == ids)
         );
         reply
     };

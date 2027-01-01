@@ -20,7 +20,14 @@ pub(crate) enum ReadResult {
     Detail(Arc<Entry>),
     Field(String),
     Thumbnail(Arc<Picture>),
-    Found(Vec<u64>),
+    Found {
+        ids: Vec<u64>,
+        // A missing, expired or replaced event is not a proven miss. Weak
+        // identity keeps neither the payload nor the source label alive.
+        misses: Vec<(u64, std::sync::Weak<Entry>)>,
+        #[cfg(test)]
+        reads: [usize; 3],
+    },
     Compatible(bool),
 }
 

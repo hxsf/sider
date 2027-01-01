@@ -24,7 +24,7 @@ fn add(db: &mut Database, payload: Payload, origin: Origin, protected: bool) -> 
 }
 
 fn found(db: &Database, rows: &[Arc<Entry>], text: &str) -> Vec<u64> {
-    let ReadResult::Found(ids) = db
+    let ReadResult::Found { ids, .. } = db
         .read(Read::Search(rows.to_vec(), text.into()), &allow())
         .unwrap()
     else {

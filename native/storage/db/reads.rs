@@ -136,8 +136,11 @@ impl Database {
                 )
             }
             Read::Search(rows, query) => {
+                #[cfg(test)]
+                let before = summary::reads();
                 let needle = fold_search(&query);
                 let mut found = Vec::new();
+                let mut misses = Vec::new();
                 let mut checked = HashMap::new();
                 for expected in rows {
                     check()?;
@@ -166,11 +169,25 @@ impl Database {
                             hit
                         }
                     };
-                    if hit && self.current(&expected).is_some() {
+                    if self.current(&expected).is_none() {
+                        continue;
+                    }
+                    if hit {
                         found.push(row.id);
+                    } else if row.inline().is_none() && row.picture_meta().is_none() {
+                        // Both the event's source and its approved text missed.
+                        misses.push((row.id, Arc::downgrade(row)));
                     }
                 }
-                ReadResult::Found(found)
+                ReadResult::Found {
+                    ids: found,
+                    misses,
+                    #[cfg(test)]
+                    reads: {
+                        let after = summary::reads();
+                        std::array::from_fn(|i| after[i] - before[i])
+                    },
+                }
             }
             Read::Mask(rows, mask) => {
                 let mut tested = std::collections::HashSet::new();

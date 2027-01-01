@@ -39,6 +39,11 @@ thread_local! {
 }
 
 #[cfg(test)]
+pub(super) fn reads() -> [usize; 3] {
+    FIELDS.get()
+}
+
+#[cfg(test)]
 pub(super) fn take_reads() -> [usize; 3] {
     FIELDS.replace([0; 3])
 }

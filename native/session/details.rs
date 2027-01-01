@@ -54,6 +54,16 @@ struct Miniature {
     job: Pending,
 }
 
+// Evidence from successful SQL slices only. A folded substring that did
+// not occur in either searchable field cannot occur inside a longer match.
+// Use exact event identity: two events sharing text can have different apps.
+struct Refinement {
+    scope: u64,
+    lease: Lease,
+    needle: String,
+    misses: HashMap<u64, std::sync::Weak<Entry>>,
+}
+
 struct Scan {
     token: u64,
     lease: Lease,
@@ -71,6 +81,7 @@ pub(super) struct Reads {
     field: Option<(u64, Pending)>,
     thumbs: HashMap<u64, Miniature>,
     scan: Option<Scan>,
+    refinement: Option<Refinement>,
 }
 impl Reads {
     pub(super) fn clear(&mut self) {
@@ -79,8 +90,13 @@ impl Reads {
     pub(super) fn cancel_field(&mut self) {
         self.field = None
     }
+    pub(super) fn supersede_query(&mut self) {
+        // Revoke a queued slice before gathering rows for the new input.
+        self.scan = None;
+    }
     pub(super) fn cancel_scan(&mut self) {
-        self.scan = None
+        self.supersede_query();
+        self.refinement = None;
     }
     pub(super) fn forget(&mut self, id: u64) {
         if self.selected.as_ref().is_some_and(|s| s.row.id == id) {
@@ -363,7 +379,21 @@ impl<H: Host> Session<H> {
         Some(text)
     }
 
-    pub(super) fn start_scan(&mut self, query: String, rows: Vec<Arc<Entry>>, mask: bool) -> u64 {
+    pub(super) fn change_search_scope(&mut self) {
+        // Switching between cards and archive preserves visible results, but
+        // a pending narrowed scan must be reissued in the new scope.
+        if self.reads.refinement.take().is_some() && self.searching() {
+            self.apply_filter();
+        }
+    }
+
+    pub(super) fn start_scan(
+        &mut self,
+        query: String,
+        mut rows: Vec<Arc<Entry>>,
+        mask: bool,
+    ) -> u64 {
+        let previous = self.reads.refinement.take();
         self.reads.cancel_scan();
         // Small plain entries and image-only source hits require no SQL.
         // Resident jobs retain the fast shared worker path.
@@ -380,9 +410,44 @@ impl<H: Host> Session<H> {
             };
         }
         let token = self.workers.reserve_scan();
+        let lease = self.epoch().lease();
+        // Fold at most the editor's 256 characters on the UI thread.
+        // Oversized requests still go through the SQL owner's normal limits.
+        if !mask
+            && self.screen == Screen::Cards
+            && self.reading_allowed()
+            && query.chars().nth(256).is_none()
+        {
+            // Compare after normalization: appending a combining mark can
+            // replace the previous final letter (e + acute becomes é).
+            let needle = fold_search(&query);
+            let mut misses = HashMap::new();
+            if let Some(mut old) = previous
+                && old.scope == self.scope
+                && old.lease.valid()
+                && needle.contains(&old.needle)
+            {
+                misses.reserve(old.misses.len());
+                rows.retain(|row| {
+                    if let Some(proof) = old.misses.remove(&row.id)
+                        && proof.as_ptr() == Arc::as_ptr(row)
+                    {
+                        misses.insert(row.id, proof);
+                        return false;
+                    }
+                    true
+                });
+            }
+            self.reads.refinement = Some(Refinement {
+                scope: self.scope,
+                lease: lease.clone(),
+                needle,
+                misses,
+            });
+        }
         self.reads.scan = Some(Scan {
             token,
-            lease: self.epoch().lease(),
+            lease,
             mask,
             query,
             todo: rows.into(),
@@ -406,6 +471,7 @@ impl<H: Host> Session<H> {
         if scan.mask {
             self.finish_mask_check(scan.token, false);
         } else if self.filter == Some(scan.token) {
+            self.reads.refinement = None;
             self.filter = None;
             self.matches.clear();
             if self.visible && scan.lease.valid() && self.query == scan.query {
@@ -423,6 +489,12 @@ impl<H: Host> Session<H> {
             return;
         }
         if scan.request.is_none() {
+            if !scan.mask && scan.todo.is_empty() {
+                // Even an all-miss refinement needs a fresh token and the
+                // usual permit check before clearing the pending UI state.
+                self.complete_search(scan);
+                return;
+            }
             let Ok((count @ 1.., _)) = Read::scan_prefix(scan.todo.iter(), scan.mask) else {
                 self.reject_scan(scan);
                 return;
@@ -456,7 +528,12 @@ impl<H: Host> Session<H> {
         }
         match result {
             Ok(ReadResult::Compatible(true)) if scan.mask => (),
-            Ok(ReadResult::Found(ids)) if !scan.mask => scan.found.extend(ids),
+            Ok(ReadResult::Found { ids, misses, .. }) if !scan.mask => {
+                scan.found.extend(ids);
+                if let Some(current) = &mut self.reads.refinement {
+                    current.misses.extend(misses);
+                }
+            }
             _ => {
                 self.reject_scan(scan);
                 return;
@@ -467,9 +544,12 @@ impl<H: Host> Session<H> {
         } else if scan.mask {
             self.finish_mask_check(scan.token, true)
         } else {
-            self.workers.stats.searches.fetch_add(1, Ordering::Relaxed);
-            self.receive(Message::Results(scan.token, scan.found));
+            self.complete_search(scan);
         }
+    }
+    fn complete_search(&mut self, scan: Scan) {
+        self.workers.stats.searches.fetch_add(1, Ordering::Relaxed);
+        self.receive(Message::Results(scan.token, scan.found));
     }
     pub(super) fn receive_read(&mut self, number: u64, result: Result<ReadResult, Fault>) {
         if self

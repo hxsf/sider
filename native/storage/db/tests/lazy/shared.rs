@@ -81,6 +81,21 @@ fn one_shared_body_is_read_once_and_source_matches_stay_per_event() {
     db.save(next, || true).unwrap();
     assert_eq!(found(&db, &rows, "tail"), &expected[..READ_ROWS - 1]);
     assert_eq!(summary::take_reads(), [1, 0, 0]);
+
+    // A missing event cannot be certified as a miss. Even a retained
+    // receipt must allow every live row to be reclaimed after close.
+    let ReadResult::Found { ids, misses, .. } = db
+        .read(Read::Search(rows.clone(), "not found".into()), &allow())
+        .unwrap()
+    else {
+        panic!("expected search results")
+    };
+    assert!(ids.is_empty());
+    assert_eq!(misses.len(), READ_ROWS - 1);
+    assert!(misses.iter().all(|(id, _)| *id != 1));
+    drop(rows);
+    drop(db);
+    assert!(misses.iter().all(|(_, row)| row.upgrade().is_none()));
 }
 
 #[test]

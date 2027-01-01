@@ -1296,6 +1296,7 @@ impl<H: Host> Session<H> {
             self.host.as_ref().and_then(Host::current_generation)
         };
         self.conflict = None;
+        self.reads.cancel_scan();
         self.freeze(false);
         self.apply_filter();
         // Reapplying a filter clears notices for the old list. A paused
@@ -1362,11 +1363,12 @@ impl<H: Host> Session<H> {
         self.cancel_field_paste();
         self.cancel_conflict();
         self.selected.select(None);
-        self.reads.cancel_scan();
+        self.reads.supersede_query();
         self.drive_detail();
         self.filter = None;
         self.message = None;
         if self.query.is_empty() {
+            self.reads.cancel_scan();
             self.workers.cancel_search();
             self.matches = self.ids.clone();
             return;

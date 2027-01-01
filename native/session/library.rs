@@ -103,6 +103,7 @@ impl<H: Host> Session<H> {
         self.discard_preview();
         self.scope = self.scope.wrapping_add(1);
         self.archive = true;
+        self.change_search_scope();
         if self.recording == Recording::Stopped {
             self.freeze(false);
         }
@@ -124,6 +125,7 @@ impl<H: Host> Session<H> {
         self.cards();
         self.archive = false;
         self.scope = self.scope.wrapping_add(1);
+        self.change_search_scope();
         self.message = None;
         self.wake()
     }
@@ -801,6 +803,7 @@ impl<H: Host> Session<H> {
             self.selected
                 .select(active.filter(|id| self.ids.contains(id)));
         } else {
+            self.reads.cancel_scan();
             self.apply_filter();
         }
     }
