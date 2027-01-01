@@ -3,7 +3,7 @@
 use super::*;
 use cliploom::{
     model::{Lease, ViewKey},
-    rules::conditions::MatchMode,
+    rules::conditions::{Field, MatchMode},
 };
 
 struct Hit {
@@ -26,6 +26,11 @@ pub(super) struct Reason {
 impl Reason {
     pub fn label(self, spec: &Spec) -> String {
         match self.at {
+            // Any prefers a proven non-target predicate, even when a
+            // target test matched earlier. Only the fallback points here.
+            Some(i) if spec.conditions.tests[i].field == Field::Target => {
+                format!("仅目标命中 · 第 {} 项", i + 1)
+            }
             Some(i) => format!("满足任一 · 第 {} 项命中", i + 1),
             None if spec.conditions.tests.is_empty() => "未设条件 · 匹配全部".into(),
             None => format!("{} 项条件全部满足", spec.conditions.tests.len()),

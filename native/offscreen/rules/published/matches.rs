@@ -11,6 +11,30 @@ const CLEAN: &str = "https://example.com/guide?id=42#install";
 const DRAFT: &str = "尚未发布的替代配置";
 
 fn prepare(w: f32, h: f32, multiple: bool) -> Fixture {
+    // The first predicate is unknown even when negated. The third
+    // predicate matches only the original, not the cleaned link.
+    let f = preview(
+        w,
+        h,
+        multiple.then_some([
+            (Field::Source, "Chrome", true),
+            (Field::Contains, "utm_campaign=", false),
+            (Field::Contains, "utm_source=", false),
+        ]),
+    );
+    if multiple {
+        assert_eq!(
+            f.state()
+                .preview()
+                .unwrap()
+                .paste_conditions(f.state().rules()),
+            [None, Some(2)]
+        );
+    }
+    f
+}
+
+fn preview(w: f32, h: f32, any: Option<[(Field, &str, bool); 3]>) -> Fixture {
     let mut f = Fixture::new(w, h);
     f.click("开启本次记录");
     f.wait(Session::primed);
@@ -25,26 +49,20 @@ fn prepare(w: f32, h: f32, multiple: bool) -> Fixture {
     publish(&mut f, Some(first), rule.clone());
     rule.name = DRAFT.into();
     stage(&mut f, Some(first), rule);
-    if multiple {
-        // The first predicate is unknown even when negated. The third
-        // predicate matches only the original, not the cleaned link.
+    if let Some(predicates) = any {
         let rule = Spec {
             name: NEXT.into(),
             hook: Hook::Paste,
             conditions: Conditions {
                 mode: MatchMode::Any,
-                tests: [
-                    (Field::Source, "Chrome", true),
-                    (Field::Contains, "utm_campaign=", false),
-                    (Field::Contains, "utm_source=", false),
-                ]
-                .into_iter()
-                .map(|(field, value, not)| Test {
-                    field,
-                    value: value.into(),
-                    not,
-                })
-                .collect(),
+                tests: predicates
+                    .into_iter()
+                    .map(|(field, value, not)| Test {
+                        field,
+                        value: value.into(),
+                        not,
+                    })
+                    .collect(),
             },
             steps: vec![
                 Step::new(Op::Transform(Transform::Trim)),
@@ -67,7 +85,7 @@ fn prepare(w: f32, h: f32, multiple: bool) -> Fixture {
     }));
     f.frame();
     f.click("预览粘贴规则");
-    let result = if multiple {
+    let result = if any.is_some() {
         CLEAN.to_uppercase()
     } else {
         CLEAN.into()
@@ -78,8 +96,7 @@ fn prepare(w: f32, h: f32, multiple: bool) -> Fixture {
     let p = f.state().preview().unwrap();
     assert_eq!(p.matched_pins[0].revision, 2);
     assert_eq!(p.paste_conditions(f.state().rules()).first(), Some(&None));
-    if multiple {
-        assert_eq!(p.paste_conditions(f.state().rules()), [None, Some(2)]);
+    if any.is_some() {
         assert_eq!(p.verified_rule_steps(), Some(3));
         assert!(f.exposed("自动处理 3 步"));
     }
@@ -192,6 +209,48 @@ fn every_matched_rule_is_inspectable_in_order_and_unknown_does_not_win_any() {
 }
 
 #[test]
+fn only_a_decisive_target_counts_as_a_target_only_match() {
+    for (w, h) in [(360., 300.), (1244., 627.)] {
+        for also_text in [false, true] {
+            let mut f = target_match(w, h, also_text);
+            inspect(&mut f);
+            let check = |f: &Fixture| {
+                assert_eq!(f.exposed("仅目标命中"), !also_text);
+                assert!(f.exposed(if also_text {
+                    "第 3 项命中"
+                } else {
+                    "仅目标命中 · 第 2 项"
+                }));
+            };
+            check(&f);
+            f.click(NEXT_BUTTON);
+            check(&f);
+            f.click("返回命中列表");
+            f.click(FIRST_BUTTON);
+            assert!(f.exposed("2 项条件全部满足") && !f.exposed("仅目标命中"));
+            no_io(&f);
+        }
+    }
+}
+
+fn target_match(w: f32, h: f32, also_text: bool) -> Fixture {
+    let expected = if also_text {
+        "utm_source="
+    } else {
+        "utm_campaign="
+    };
+    preview(
+        w,
+        h,
+        Some([
+            (Field::Source, "Chrome", true),
+            (Field::Target, "Obsidian", false),
+            (Field::Contains, expected, false),
+        ]),
+    )
+}
+
+#[test]
 fn losing_the_destination_or_revoking_while_reviewing_retires_the_match() {
     let mut f = prepare(360., 300., true);
     let stale = f.button("查看规则");
@@ -234,6 +293,13 @@ fn export_match_review() {
     save(&mut f, "narrow-manual");
     f.click("跳过处理");
     save(&mut f, "narrow-skip");
+    for (name, also_text) in [("target-only", false), ("target-and-text", true)] {
+        let mut f = target_match(360., 300., also_text);
+        inspect(&mut f);
+        save(&mut f, &format!("{name}-hits"));
+        f.click(NEXT_BUTTON);
+        save(&mut f, &format!("{name}-detail"));
+    }
     for (name, w, h) in [
         ("narrow", 360., 300.),
         ("compact", 768., 324.),

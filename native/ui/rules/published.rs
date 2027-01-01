@@ -147,7 +147,7 @@ pub(super) fn detail(
                     }
                 }
                 if let Some(why) = reason {
-                    ui.text(format!("本次命中 · {}", why.label(spec)))
+                    ui.text(format!("本次判定 · {}", why.label(spec)))
                         .w_fill()
                         .text_size(if full { 16 } else { 13 })
                         .font_semibold()
