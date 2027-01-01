@@ -307,6 +307,9 @@ impl Presenter {
         CATransaction::commit();
         (self.shown, self.spare) = (None, None);
         self.detached = true;
+        // Give Core Animation one idle interval to retire outstanding
+        // frames. An immediate reopen still reuses the ordinary pool.
+        self.idle_since = (!self.surfaces.is_empty()).then(Instant::now);
     }
 
     /// Picks a surface, creating or waiting for one; `None` if none can be had.
@@ -375,6 +378,10 @@ impl Presenter {
 
     /// Going to the background marks idle surfaces purgeable at once.
     pub(crate) fn set_foreground(&mut self, foreground: bool) {
+        #[cfg(target_os = "macos")]
+        if self.detached {
+            return;
+        }
         if !foreground {
             self.idle_since = None;
             self.make_idle_purgeable();
@@ -384,6 +391,12 @@ impl Presenter {
     /// While invisible, the displayed surface is purgeable too; redraw once visible. Returns
     /// whether its content was lost.
     pub(crate) fn set_occluded(&mut self, occluded: bool) -> bool {
+        // A late orderOut or deactivation notification must not restart or
+        // bypass the single detached cleanup deadline.
+        #[cfg(target_os = "macos")]
+        if self.detached {
+            return false;
+        }
         if occluded {
             self.idle_since = None;
             self.make_idle_purgeable();
@@ -416,6 +429,10 @@ impl Presenter {
     ///
     /// Drawing may stop, so schedule a call to [`Self::make_idle_purgeable`] then.
     pub(crate) fn purgeable_at(&self) -> Option<Instant> {
+        #[cfg(target_os = "macos")]
+        if self.detached {
+            return self.idle_since.map(|start| start + PURGEABLE_IDLE);
+        }
         let pending = |k: usize| Some(k) != self.shown && !self.surfaces[k].purgeable;
         let spare = self.spare.filter(|&k| k < self.surfaces.len() && pending(k));
         let others = (0..self.surfaces.len()).any(|k| Some(k) != spare && pending(k));
@@ -434,6 +451,21 @@ impl Presenter {
         let now = Instant::now();
         let idle = self.idle_since.map(|t| now.duration_since(t));
         if idle.is_some_and(|idle| idle < PURGEABLE_IDLE) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.detached {
+            // No presented frame or spare is live after orderOut. As on
+            // resize, drop our references to any surfaces still retained by
+            // the compositor. Never relock them or keep polling a hidden
+            // window. Reuse up to three free, purgeable slots on next show.
+            self.surfaces.retain(|surface| !surface.in_use());
+            self.surfaces.truncate(NORMAL_SURFACES);
+            for surface in &mut self.surfaces {
+                surface.set_purgeable(true);
+            }
+            self.next = 0;
+            self.idle_since = None;
             return;
         }
         if self.surfaces.len() > NORMAL_SURFACES {
@@ -589,6 +621,48 @@ mod burst {
         assert_eq!(p.surfaces.len(), 3);
         assert_eq!(p.surfaces[1].drawn, 2);
         assert!(!p.detached);
+    }
+
+    #[test]
+    fn detached_busy_pool_has_one_deadline_and_never_waits_on_window_server() {
+        let mut p = pool(64);
+        let held = occupy(&mut p, 4);
+        p.shown = Some(3);
+        p.spare = Some(2);
+        p.set_occluded(true);
+        p.detach_hidden_panel();
+        let deadline = p.purgeable_at().unwrap();
+        p.set_foreground(false);
+        p.set_occluded(true);
+        p.make_idle_purgeable();
+        assert_eq!(p.purgeable_at(), Some(deadline));
+        assert_eq!(p.surfaces.len(), 4);
+        p.idle_since = Some(Instant::now() - PURGEABLE_IDLE);
+        p.make_idle_purgeable();
+        assert!(p.surfaces.is_empty() && p.purgeable_at().is_none());
+        assert!(held.iter().all(|h| h.0.is_in_use()));
+        p.set_occluded(true);
+        assert!(p.purgeable_at().is_none());
+        assert_eq!(p.acquire(), Some(0));
+    }
+
+    #[test]
+    fn detached_cleanup_keeps_only_the_free_normal_slots() {
+        for busy in 0..=3 {
+            let mut p = pool(64);
+            let mut held = occupy(&mut p, 4);
+            p.shown = Some(3);
+            p.spare = Some(2);
+            p.detach_hidden_panel();
+            held.truncate(busy);
+            p.idle_since = Some(Instant::now() - PURGEABLE_IDLE);
+            p.make_idle_purgeable();
+            assert_eq!(p.surfaces.len(), (4 - busy).min(NORMAL_SURFACES));
+            assert!(p.surfaces.iter().all(|s| s.purgeable && !s.in_use()));
+            assert_eq!(p.surfaces[0].drawn, busy as u64 + 1);
+            assert!(p.purgeable_at().is_none());
+            assert_eq!(p.acquire(), Some(0));
+        }
     }
 
     #[test]

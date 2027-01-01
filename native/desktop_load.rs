@@ -38,13 +38,16 @@ fn main() {
         return;
     }
     match args.as_slice() {
-        [mode] if mode == "--quick" => driver::run(true, 1),
+        [mode] if mode == "--quick" => driver::run(driver::Mode::Quick, 1),
+        [mode] if mode == "--burst" && !cfg!(debug_assertions) => {
+            driver::run(driver::Mode::Burst, 1)
+        }
         [mode, _] if mode == "--round" && cfg!(debug_assertions) => {
             panic!("formal measurement requires release");
         }
         [mode, n] if mode == "--round" && matches!(n.to_str(), Some("1" | "2" | "3")) => {
-            driver::run(false, n.to_str().unwrap().parse().unwrap())
+            driver::run(driver::Mode::Round, n.to_str().unwrap().parse().unwrap())
         }
-        _ => println!("SKIP desktop_load (use --quick or --round 1, 2, 3)"),
+        _ => println!("SKIP desktop_load (use --quick, --burst or --round 1, 2, 3)"),
     }
 }

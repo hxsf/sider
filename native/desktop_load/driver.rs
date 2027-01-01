@@ -25,6 +25,21 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    Quick,
+    Burst,
+    Round,
+}
+impl Mode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Burst => "burst",
+            Self::Round => "round",
+        }
+    }
+}
 const WARM: usize = 5;
 const FIELD: &str = "搜索文字或来源";
 const MARKER: &str = "prior-private-edit";
@@ -75,6 +90,7 @@ struct Idle {
 }
 
 struct Run {
+    mode: Mode,
     round: usize,
     total: usize,
     idle_time: Duration,
@@ -201,7 +217,7 @@ fn idle_guard(s: &State) {
 
 impl Run {
     fn mode(&self) -> &'static str {
-        if self.total == 100 { "round" } else { "quick" }
+        self.mode.label()
     }
     fn begin(&mut self, phase: Phase) {
         self.phase = phase;
@@ -566,7 +582,7 @@ impl Run {
 struct Probe {
     shell: shell::Shell,
     run: Option<Run>,
-    quick: bool,
+    mode: Mode,
     round: usize,
     complete: Rc<Cell<bool>>,
 }
@@ -579,12 +595,13 @@ impl App for Probe {
         if self.run.is_none() {
             let wake = c.waker();
             let launched = Instant::now();
-            let idle_time = Duration::from_secs(if self.quick { 2 } else { 600 });
+            let idle_time = Duration::from_secs(if self.mode == Mode::Round { 600 } else { 2 });
             delay(&wake, idle_time + Duration::from_secs(180));
             self.shell.session = Some(State::start_library_fixture(wake.clone()).unwrap());
             self.run = Some(Run {
                 round: self.round,
-                total: if self.quick { 6 } else { 100 },
+                mode: self.mode,
+                total: if self.mode == Mode::Quick { 6 } else { 100 },
                 idle_time,
                 phase: Phase::Setup,
                 launched,
@@ -636,7 +653,7 @@ impl App for Probe {
     }
 }
 
-pub(super) fn run(quick: bool, round: usize) {
+pub(super) fn run(mode: Mode, round: usize) {
     cpui::enable_input_isolation();
     let complete = Rc::new(Cell::new(false));
     let options = shell::options("Cliploom · T08 synthetic")
@@ -645,7 +662,7 @@ pub(super) fn run(quick: bool, round: usize) {
         .always_on_top(false);
     println!(
         "T08_BEGIN mode={} round={round} os={} arch={} native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0",
-        if quick { "quick" } else { "round" },
+        mode.label(),
         std::env::consts::OS,
         std::env::consts::ARCH
     );
@@ -654,7 +671,7 @@ pub(super) fn run(quick: bool, round: usize) {
         Probe {
             shell: shell::Shell::new(None, false),
             run: None,
-            quick,
+            mode,
             round,
             complete: complete.clone(),
         },
@@ -663,6 +680,6 @@ pub(super) fn run(quick: bool, round: usize) {
     assert!(complete.get(), "window closed without completion");
     println!(
         "PASS desktop_load mode={} round={round} exit=1",
-        if quick { "quick" } else { "round" }
+        mode.label()
     );
 }

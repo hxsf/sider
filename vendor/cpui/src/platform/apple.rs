@@ -204,6 +204,10 @@ pub(crate) fn round_panel(window: &Window) {
         let (Some(layer), Some(native)) = (layer.as_ref(), native.as_ref()) else {
             return;
         };
+        // NSWindowAnimationBehaviorNone (NSInteger). This reusable panel
+        // paints before ordering in and scrubs its layer on orderOut. Never
+        // animate between the old private session and the new one.
+        let _: () = msg_send![native, setAnimationBehavior: 2_isize];
         let transaction = class!(CATransaction);
         let _: () = msg_send![transaction, begin];
         let _: () = msg_send![transaction, setDisableActions: Bool::YES];
