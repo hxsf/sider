@@ -21,6 +21,7 @@ const TOO_DEEP: &str = "工作流最多嵌套引用 4 层";
 const MISSING_FLOW: &str = "找不到引用的工作流版本";
 const WRONG_KIND: &str = "只能引用已发布的工作流版本";
 const TOO_LONG: &str = "每条规则或工作流展开后最多执行 16 步";
+pub(super) const GROUP_ERROR: &str = "组名须为 1 至 64 个字符，不能包含控制字符";
 
 /// Built-in definitions share the reserved ID zero and have distinct revisions.
 pub fn definition(pin: Pin, templates: &Catalog) -> Option<Arc<Definition>> {
@@ -173,7 +174,26 @@ fn check_spec(spec: &Spec, draft: bool) -> Result<(), &'static str> {
     if !draft && spec.conditions.mode == MatchMode::Any && spec.conditions.tests.is_empty() {
         return Err("“满足任一”至少需要一个条件");
     }
+    if spec.hook != Hook::Save && !spec.save.is_empty() {
+        return Err("只有保存前整理可以设置分组或仅保留纯文本");
+    }
     match spec.hook {
+        Hook::Save => {
+            if !spec.steps.is_empty() {
+                return Err("保存前整理不能添加动作、模板或工作流");
+            }
+            if spec.conditions.has_target() {
+                return Err("保存前没有粘贴目标，请移除目标应用条件");
+            }
+            if !spec.save.group.is_empty()
+                && crate::model::group_name(&spec.save.group).ok() != Some(spec.save.group.as_str())
+            {
+                return Err(GROUP_ERROR);
+            }
+            if !draft && spec.save.is_empty() {
+                return Err("请选择分组或勾选仅保留纯文本");
+            }
+        }
         Hook::Flow if !spec.conditions.tests.is_empty() || spec.stop => {
             return Err("可复用流程只能包含动作，不能设置条件或停止后续规则");
         }
@@ -311,7 +331,7 @@ impl<'a> Planner<'a> {
                 });
             }
         }
-        if !draft && spec.hook != Hook::Block {
+        if !draft && !matches!(spec.hook, Hook::Block | Hook::Save) {
             if out.steps.is_empty() {
                 return Err("请至少启用一个动作");
             }
@@ -380,6 +400,62 @@ mod tests {
             value: value.to_owned(),
             not: false,
         }
+    }
+
+    #[test]
+    fn before_save_uses_canonical_metadata_and_no_executable_steps_or_target() {
+        let mut b = Book::default();
+        let c = Catalog::default();
+        let mut s = spec(Hook::Save, vec![]);
+        let id = save(&mut b, None, s.clone());
+        assert!(validate(&b, &c).is_ok() && expand(&s, &b, &c).is_err());
+        s.save.plain_text = true;
+        s.stop = true;
+        assert!(expand(&s, &b, &c).unwrap().is_empty());
+        for bad in [
+            " ".to_owned(),
+            "a\nb".to_owned(),
+            "a\t".to_owned(),
+            "组".repeat(65),
+        ] {
+            s.save.group = bad;
+            assert!(
+                b.apply(
+                    b.revision,
+                    Change::Draft {
+                        id: Some(id),
+                        spec: s.clone()
+                    }
+                )
+                .is_err()
+            );
+        }
+        s.save.plain_text = false;
+        s.save.group = format!("  {}  ", "组".repeat(64));
+        let pin = publish(&mut b, Some(id), s);
+        assert!(validate(&b, &c).is_ok());
+        let s = b.pinned(pin).unwrap().clone();
+        assert_eq!(s.save.group, "组".repeat(64));
+        for hook in [Hook::Copy, Hook::Paste, Hook::Block, Hook::Flow] {
+            let mut other = spec(hook, vec![]);
+            other.save = s.save.clone();
+            assert!(check_spec(&other, true).is_err());
+        }
+        for step in [
+            action(Action::Trim),
+            call(pin),
+            Step::new(Op::Template(pin)),
+        ] {
+            let mut bad = s.clone();
+            bad.steps.push(Step {
+                enabled: false,
+                ..step
+            });
+            assert!(check_spec(&bad, true).is_err());
+        }
+        let mut bad = s;
+        bad.conditions.tests.push(condition(Field::Target, "Notes"));
+        assert!(check_spec(&bad, true).is_err() && check_spec(&bad, false).is_err());
     }
 
     #[test]

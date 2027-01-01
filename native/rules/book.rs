@@ -78,6 +78,11 @@ impl Record {
     }
 
     fn set_draft(&mut self, mut spec: Spec) -> Result<(), &'static str> {
+        if spec.hook == Hook::Save && !spec.save.group.is_empty() {
+            spec.save.group = crate::model::group_name(&spec.save.group)
+                .map_err(|_| plan::GROUP_ERROR)?
+                .to_owned();
+        }
         self.step_serial = self.numbered(&mut spec)?;
         self.draft = Some(spec);
         Ok(())
