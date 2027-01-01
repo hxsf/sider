@@ -70,6 +70,36 @@ fn t17_three_output_choices_revoke_old_controls_and_only_copy_the_selected_forma
 }
 
 #[test]
+fn editing_a_bypassed_format_cannot_discard_the_plan_at_any_width() {
+    for (_, w, h) in SIZES {
+        let mut f = processed(w, h);
+        let before = f.button("编辑副本");
+        f.click("使用纯文本");
+        f.frame();
+        assert!(
+            f.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button
+                    && n.label() == Some("编辑副本")
+                    && n.is_disabled()),
+            "{w}x{h}"
+        );
+        assert!(!f.action(before, Action::Click));
+        assert!(f.shell.session.as_mut().unwrap().begin_edit(true).is_err());
+        f.click("保留格式");
+        f.frame();
+        assert!(f.shell.session.as_mut().unwrap().begin_edit(true).is_err());
+        f.click("使用处理结果");
+        wait_preview(&mut f);
+        f.click("编辑副本");
+        assert!(f.state().editing_copy());
+        assert_eq!(f.state().stats(), (1, 0, 0));
+    }
+}
+
+#[test]
 fn the_three_tabs_stay_in_place_and_shift_return_restores_without_submitting() {
     fn positions(f: &Fixture) -> Vec<(i32, i32)> {
         let tree = f.ctx.accessibility();

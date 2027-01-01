@@ -1188,18 +1188,24 @@ impl Panel {
                 self.open_fill(ui, s);
                 return;
             }
+            let reason = if frozen {
+                "目标已释放，仅可复制"
+            } else if bypass {
+                "恢复处理后可编辑副本"
+            } else if long {
+                "超过 64 KiB，暂不支持编辑副本"
+            } else {
+                "编辑一份临时副本"
+            };
             let b = ui
                 .button("编辑副本")
                 .aria_label("编辑副本")
+                .aria_description(reason)
                 .icon(I::Edit)
                 .small()
                 .outline()
-                .tooltip(if long {
-                    "超过 64 KiB，暂不支持编辑副本"
-                } else {
-                    "编辑一份临时副本"
-                })
-                .disabled(!enabled || long);
+                .tooltip(reason)
+                .disabled(!enabled || long || bypass || frozen);
             if (if narrow { b.icon_only() } else { b }).clicked() {
                 self.begin_compose(ui, s, true);
                 return;

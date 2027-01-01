@@ -63,6 +63,11 @@ impl<H: Host> Session<H> {
             return Err(Fault::Denied);
         }
         let value = if edit {
+            // Do not replace a suspended manual plan with an edit of its
+            // input. A frozen result is reserved for an explicit copy.
+            if self.rich_output() || self.preview().is_some_and(|p| p.bypass || p.frozen) {
+                return Err(Fault::Denied);
+            }
             let text = self.output_text().ok_or(Fault::Expired)?;
             if text.len() > EDIT_LIMIT {
                 return Err(Fault::TooLarge);
