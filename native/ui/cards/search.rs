@@ -536,6 +536,9 @@ impl Panel {
                 let info = CardInfo {
                     tight: false,
                     direct: false,
+                    numbered: self.digits.numbered(i - self.first),
+                    match_hint: s.match_hint(id),
+                    note_lines: 0,
                     application: self.app_icons.source(ui, &row.origin),
                     slot: i - self.first,
                     demo: false,
@@ -662,6 +665,8 @@ impl Panel {
         }
         let pending = s.new_items() > 0;
         let busy = ime || s.busy() || s.searching();
+        let enter = !pending && selected.is_none() && !s.matching().is_empty() && !busy;
+        let enter_key = enter && field.focused() && self.editing;
         let enabled = selected.is_some() && detail_ready(s) && !busy && !pending;
         let (note, color) = if let Some(note) = s.library_note().or(s.message) {
             (note.to_owned(), LIGHT)
@@ -683,7 +688,7 @@ impl Panel {
                 },
                 LIGHT,
             )
-        } else if !s.matching().is_empty() {
+        } else if enter_key {
             (
                 if compact {
                     "回车进入结果，再按 Tab 到复制按钮。"
@@ -693,6 +698,8 @@ impl Panel {
                 .into(),
                 NOTICE,
             )
+        } else if enter {
+            ("用方向键选卡，或点击「进入结果」。".into(), LIGHT)
         } else {
             ("仅复制，不发送粘贴指令。".into(), SUB)
         };
@@ -764,9 +771,10 @@ impl Panel {
         let width = if compact { 169. } else { 239. };
         if pending || selected.is_none() {
             self.search_state.copy_focus = None;
-            let enter = !pending && !s.matching().is_empty() && !busy;
-            let label = if enter {
+            let label = if enter_key {
                 "进入结果   Enter"
+            } else if enter {
+                "进入结果"
             } else {
                 "先选择一项"
             };
@@ -976,11 +984,20 @@ fn dark_card(
                             } else {
                                 kind_label
                             };
-                            ui.text(label)
-                                .w_fill()
-                                .text_size(14)
-                                .text_color(LIGHT)
-                                .tooltip(size_label(row));
+                            let kind = ui.text(label).text_size(14).text_color(LIGHT);
+                            (if info.match_hint.is_some() {
+                                kind
+                            } else {
+                                kind.w_fill()
+                            })
+                            .tooltip(size_label(row));
+                            if let Some(hint) = info.match_hint {
+                                ui.text(hint)
+                                    .w_fill()
+                                    .truncate()
+                                    .text_size(13)
+                                    .text_color(FOCUS);
+                            }
                             if info.repeat > 1 {
                                 ui.text(format!("×{}", info.repeat))
                                     .text_color(LIGHT)
@@ -1007,10 +1024,12 @@ fn dark_card(
                                 })
                                 .clicked();
                             }
-                            if ordinary {
+                            if info.numbered {
                                 ui.text(format!("{} 选中", digit(info.slot)))
                                     .text_size(13)
                                     .text_color(LIGHT);
+                            } else if ordinary && info.star.is_some() {
+                                reserve_digit(ui, info.slot, false);
                             }
                         });
                 });

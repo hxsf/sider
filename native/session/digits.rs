@@ -32,6 +32,13 @@ fn trigger(number: u8) -> Option<Key> {
 }
 
 impl<H: Host> Session<H> {
+    /// A registered global chord belongs to its native entry point, even
+    /// when a local key event also reaches the focused panel.
+    pub fn card_digit_available(&self, number: u8) -> bool {
+        trigger(number)
+            .is_some_and(|key| Some(key) != self.panel_key && Some(key) != self.direct_key)
+    }
+
     pub fn awaiting_card_release(&self) -> bool {
         self.operation
             .as_ref()
@@ -84,8 +91,7 @@ impl<H: Host> Session<H> {
         let policy = self.epoch().current();
         std::array::from_fn(|i| {
             let number = (i + 1) as u8;
-            let chord = trigger(number)?;
-            if Some(chord) == self.panel_key || Some(chord) == self.direct_key {
+            if !self.card_digit_available(number) {
                 return None;
             }
             let id = page[i];

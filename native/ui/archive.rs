@@ -1346,7 +1346,14 @@ fn entry(
                 let source = cards::source(row);
                 let age = cards::age(row);
                 let size = row.size();
-                let mut description = if row.has_html() {
+                let mut description = if let Some(reason) = s.match_hint(row.id) {
+                    let html = if row.has_html() { " · HTML" } else { "" };
+                    if l.list_width() < 440. {
+                        format!("{label}{html}{repeated}  {reason}  {source}  {size} 字节")
+                    } else {
+                        format!("{label}{html}{repeated}  {reason}  {source}  {age}  {size} 字节")
+                    }
+                } else if row.has_html() {
                     format!("{label} · HTML{repeated}  {source}  {age}  {size} 字节")
                 } else if l.list_width() < 360. {
                     format!("{label}{repeated} {source} {age} {size} 字节")

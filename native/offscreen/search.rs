@@ -2,6 +2,8 @@
 //! the sources of the event payloads and the forced appearance are fixtures.
 use super::*;
 #[cfg(any(windows, target_os = "macos"))]
+mod hints;
+#[cfg(any(windows, target_os = "macos"))]
 mod retry;
 
 const NOTES: &str = "项目交接要点\n整理工单、材料与交付记录。";

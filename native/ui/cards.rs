@@ -93,8 +93,13 @@ impl Digits {
         }
         let page = &s.matching()[first..(first + columns).min(s.matching().len())];
         let mut ids = [0; 9];
-        let indexed = &page[..page.len().min(ids.len())];
-        ids[..indexed.len()].copy_from_slice(indexed);
+        // Leave holes for global chords. Never move another event into a
+        // reserved number or let a suppressed paste fall back to selection.
+        for (slot, id) in page.iter().take(ids.len()).enumerate() {
+            if s.card_digit_available((slot + 1) as u8) {
+                ids[slot] = *id;
+            }
+        }
         self.shown = Some((s.scope, first, ids));
         if ui.panel_shortcut_focus() && ui.window_size().1 >= 300. && ui.input().preedit.is_empty()
         {
@@ -102,20 +107,42 @@ impl Digits {
         }
         let slot = slot?;
         let key = digit(slot);
-        if old != self.shown || !ui.shortcut_pressed(key) {
+        if ids[slot] == 0 || old != self.shown || !ui.shortcut_pressed(key) {
             return None;
         }
         let intent = before[slot].filter(|choice| {
             self.choices[slot] == Some(*choice)
                 && ui.input().confirmed_digit() == Some((slot + 1) as u8)
         });
-        Some((*page.get(slot)?, intent))
+        Some((ids[slot], intent))
+    }
+
+    fn numbered(&self, slot: usize) -> bool {
+        self.shown
+            .is_some_and(|(_, _, ids)| ids.get(slot).is_some_and(|id| *id != 0))
     }
 }
 
 fn digit(slot: usize) -> Shortcut {
     Shortcut::command(char::from(b'1' + slot as u8))
 }
+
+// A click on the star takes focus out of Search. Keep the star under
+// the pointer across that transition without advertising a dead chord.
+fn reserve_digit(ui: &mut Ui<'_>, slot: usize, outlined: bool) {
+    let font = cpui::Font::ui(13. * ui.theme().text_scale);
+    let (font, pad) = if outlined {
+        (font.weight(cpui::FontWeight::MEDIUM), 16.)
+    } else {
+        (font, 0.)
+    };
+    let width = ui
+        .font_system()
+        .measure(font, &format!("{} 选中", digit(slot)));
+    ui.row().w(width + pad);
+}
+
+const ENTER_RESULTS: &str = "回车进入结果";
 
 /// Retry the same frozen view. Refresh is a separate, explicit action.
 pub(super) fn retry_search(ui: &mut Ui<'_>, s: &mut State, ime: bool) {
@@ -208,6 +235,7 @@ impl Panel {
         };
         let n = s.new_items();
         let mut in_search = self.editing || ime;
+        let mut enter_results = false;
         let mut filtered = false;
         let original = s.screen;
         let reviewing = original == Screen::Preview;
@@ -339,6 +367,16 @@ impl Panel {
                         in_search = true;
                     }
                 }
+                // A focused filter menu also suppresses digits, but only the
+                // actual search field can accept Enter to move into results.
+                enter_results = query.focused()
+                    && !query.submitted()
+                    && !ime
+                    && !busy
+                    && !s.query.is_empty()
+                    && s.results_ready()
+                    && !s.matching().is_empty()
+                    && s.selected.entry().is_none();
                 if desktop {
                     let (changed, focused) = self.desktop_tabs(ui, s, w);
                     filtered = changed;
@@ -584,6 +622,20 @@ impl Panel {
         // independent line so even a named paste cannot hide the reason.
         let note = recovery::active(s);
         let separate = note.filter(|_| s.target_name().is_some() && s.send_enabled);
+        // Small panels reserve a second footer row for navigation.
+        let stacked = count > 0
+            && (w <= 745.
+                || !desktop && separate.is_some()
+                || w < 950. && s.recording == Recording::Paused && s.target_name().is_some());
+        // Keep whole lines between the title and the result metadata. The
+        // second navigation row costs two lines of a compact result card.
+        let note_lines = match (s.query.is_empty(), stacked, ui.window_size().1 < 324.) {
+            (true, _, _) => 5,
+            (_, true, true) => 0,
+            (_, true, false) => 1,
+            (_, false, true) => 2,
+            _ => 3,
+        };
         let mut over_cards = false;
         if count == 0 {
             self.empty(ui, s, n, ime)
@@ -620,6 +672,13 @@ impl Panel {
                                         && !desktop
                                         && ui.window_size().1 < 325.,
                                     slot: i - self.first,
+                                    numbered: self.digits.numbered(i - self.first),
+                                    match_hint: s.match_hint(id),
+                                    note_lines: if row.text_bytes() > row.excerpt().len() {
+                                        note_lines
+                                    } else {
+                                        5
+                                    },
                                     direct: self
                                         .digits
                                         .choices
@@ -666,12 +725,6 @@ impl Panel {
         if desktop {
             ui.row().h(11);
         }
-        // On small panels reserve a separate line for navigation and receipts.
-        // A one-column panel must still let a pointer reach older cards.
-        let stacked = count > 0
-            && (w <= 745.
-                || !desktop && separate.is_some()
-                || w < 950. && s.recording == Recording::Paused && s.target_name().is_some());
         if let Some(note) = separate {
             ui.text(note)
                 .w_fill()
@@ -680,6 +733,14 @@ impl Panel {
                 .text_size(if desktop { 14 } else { 13 });
         }
         let mut keyboard = !in_search && !filtered && !s.busy() && ui.window_focused();
+        let enter_results = enter_results
+            && !filtered
+            && !s.is_saving()
+            && s.library_note().is_none()
+            && s.message.is_none()
+            && s.capture_notice().is_none()
+            && note.is_none()
+            && ui.window_focused();
         if stacked {
             ui.row()
                 .w_fill()
@@ -687,7 +748,7 @@ impl Panel {
                 .gap(6)
                 .items_center()
                 .children(|ui| {
-                    self.navigation(ui, s, w, status, count, note.is_some());
+                    self.navigation(ui, s, w, status, note.is_some() || enter_results, false);
                     self.entry_actions(ui, s, w);
                     if self.library.is_none() {
                         keyboard &= self.action_entry(ui, s, w);
@@ -718,11 +779,17 @@ impl Panel {
                 if stacked {
                     if let Some(note) = note.filter(|_| separate.is_none()) {
                         recovery::show(ui, note, 13, WARN);
+                    } else if enter_results {
+                        ui.text(ENTER_RESULTS)
+                            .w_fill()
+                            .truncate()
+                            .text_size(13)
+                            .text_color(TEAL);
                     } else {
                         ui.spacer();
                     }
                 } else {
-                    self.navigation(ui, s, w, status, count, separate.is_some());
+                    self.navigation(ui, s, w, status, separate.is_some(), enter_results);
                     if s.screen != original {
                         return;
                     }
@@ -832,10 +899,11 @@ impl Panel {
         s: &mut State,
         w: f32,
         status: Option<usize>,
-        count: usize,
         note_elsewhere: bool,
+        enter_results: bool,
     ) {
         let desktop = w >= 1000.;
+        let count = s.matching().len();
         let many = count > ((w - 30.) / 246.).round() as usize;
         if (!desktop && (count > 1 || count == 1 && w > 745.))
             || desktop && (many || count > 0 && status.is_none())
@@ -914,6 +982,8 @@ impl Panel {
                 format!("分组 · {} · {count} 张", display_name(group, 9)),
                 TEAL,
             )
+        } else if enter_results {
+            (ENTER_RESULTS.into(), TEAL)
         } else if count > 0 && s.selected.entry().is_none() && !s.searching() {
             ("请重新选择要使用的记录".into(), MUTED)
         } else if awaiting_detail(s) {
@@ -924,6 +994,8 @@ impl Panel {
             ("记录已暂停".into(), WARN)
         } else if w <= 745. && s.results_ready() && s.favorites_only() {
             (format!("收藏 · {count} 条"), TEAL)
+        } else if count == 0 && !s.query.is_empty() {
+            ("可按文字或来源搜索".into(), MUTED)
         } else if count == 0 && s.primed() && s.query.is_empty() && !s.anchor_ready() {
             ("正在记录 · 等待新复制".into(), MUTED)
         } else if count == 0 && s.primed() && s.query.is_empty() {
@@ -2554,10 +2626,14 @@ fn link_lines(path: &str, width: f32) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-fn note_excerpt(ui: &mut Ui<'_>, body: &str, width: f32) {
+fn note_excerpt(ui: &mut Ui<'_>, body: &str, width: f32, limit: u32) {
+    if limit == 0 {
+        return;
+    }
     let lines: Vec<_> = body.lines().take(5).collect();
     // Do not give paragraphs, existing lists, or source code a second marker.
     if (2..=4).contains(&lines.len())
+        && lines.len() <= limit as usize
         && lines.iter().all(|line| {
             line.chars().next().is_some_and(char::is_alphabetic)
                 && line.chars().count() as f32 * 14. <= width - 42.
@@ -2588,7 +2664,7 @@ fn note_excerpt(ui: &mut Ui<'_>, body: &str, width: f32) {
             .line_height(22)
             .text_size(14)
             .text_color(MUTED)
-            .line_clamp(5);
+            .line_clamp(limit);
     }
 }
 
@@ -2666,6 +2742,9 @@ fn code_excerpt(ui: &mut Ui<'_>, text: &str, width: f32) {
 struct CardInfo {
     tight: bool,
     slot: usize,
+    numbered: bool,
+    match_hint: Option<&'static str>,
+    note_lines: u32,
     direct: bool,
     demo: bool,
     star: Option<bool>,
@@ -2691,6 +2770,9 @@ fn card(
     let CardInfo {
         tight,
         slot,
+        numbered,
+        match_hint,
+        note_lines,
         direct,
         demo,
         star,
@@ -2853,7 +2935,7 @@ fn card(
                                                     .truncate()
                                                     .font_bold()
                                                     .text_size(18);
-                                                note_excerpt(ui, rest, width);
+                                                note_excerpt(ui, rest, width, note_lines);
                                             } else {
                                                 let compact = text.chars().take(49).count() > 48;
                                                 let body = ui
@@ -2861,7 +2943,7 @@ fn card(
                                                     .w_fill()
                                                     .text_size(if compact { 15 } else { 17 })
                                                     .line_height(24)
-                                                    .line_clamp(5);
+                                                    .line_clamp((note_lines + 1).min(5));
                                                 if !compact {
                                                     body.font_semibold();
                                                 }
@@ -2890,18 +2972,36 @@ fn card(
                                         label.into()
                                     };
                                     let info = format!("{info} · {}", size_label(row));
-                                    if let Some(note) = badge {
+                                    if let Some(reason) = match_hint
+                                        && badge.is_none()
+                                        && (width < 235. || repeat > 1)
+                                    {
+                                        let short = if width < 220. && repeat > 1 {
+                                            reason.strip_suffix("匹配").unwrap_or(reason)
+                                        } else {
+                                            reason
+                                        };
+                                        ui.text(short)
+                                            .w_fill()
+                                            .truncate()
+                                            .aria_label(reason)
+                                            .text_size(12)
+                                            .text_color(TEAL)
+                                            .font_medium()
+                                            .tooltip(format!("{reason} · {info}"));
+                                    } else if let Some(note) = badge.as_deref().or(match_hint) {
                                         ui.text(label)
                                             .text_size(14)
                                             .font_medium()
                                             .text_color(MUTED)
                                             .tooltip(info);
-                                        ui.text(&note)
+                                        ui.text(note)
                                             .w_fill()
                                             .truncate()
                                             .text_size(12)
                                             .text_color(TEAL)
-                                            .font_medium();
+                                            .font_medium()
+                                            .tooltip(note);
                                     } else {
                                         ui.text(label)
                                             .w_fill()
@@ -2950,6 +3050,12 @@ fn card(
                                         });
                                     }
                                     if slot >= 9 {
+                                        return;
+                                    }
+                                    if !numbered {
+                                        if star.is_some() {
+                                            reserve_digit(ui, slot, true);
+                                        }
                                         return;
                                     }
                                     ui.row()
