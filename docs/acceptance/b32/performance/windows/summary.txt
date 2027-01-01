@@ -1,0 +1,9 @@
+cold-1 PASS 20
+first-1 PASS 19
+load-1 PASS
+cold-2 PASS 20
+first-2 PASS 19
+load-2 PASS
+cold-3 PASS 20
+first-3 PASS 19
+load-3 PASS

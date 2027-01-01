@@ -1,0 +1,76 @@
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=291624
+T08_FIRST native=768x324 first_us=6225 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=297164
+T08_FIRST native=768x324 first_us=7475 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=278143
+T08_FIRST native=768x324 first_us=8033 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=292806
+T08_FIRST native=768x324 first_us=12957 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=303230
+T08_FIRST native=768x324 first_us=13215 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=300408
+T08_FIRST native=768x324 first_us=6616 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=283729
+T08_FIRST native=768x324 first_us=13490 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=322525
+T08_FIRST native=768x324 first_us=7016 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=355471
+T08_FIRST native=768x324 first_us=13074 frame=11 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=334025
+T08_FIRST native=768x324 first_us=7400 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=318451
+T08_FIRST native=768x324 first_us=12276 frame=10 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=300053
+T08_FIRST native=768x324 first_us=6388 frame=11 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=480943
+T08_FIRST native=768x324 first_us=12799 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=369150
+T08_FIRST native=768x324 first_us=6152 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=338256
+T08_FIRST native=768x324 first_us=6625 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=291870
+T08_FIRST native=768x324 first_us=11530 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=290163
+T08_FIRST native=768x324 first_us=5972 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=283009
+T08_FIRST native=768x324 first_us=10716 frame=9 missed=0
+PASS desktop_load mode=first round=2 exit=1
+T08_BEGIN mode=first round=2 os=windows arch=aarch64 native=1 input=synthetic board=memory library=memory hotkey=0 physical_scanout=0
+T08_READY mode=first round=2 records=1000 texts=900 images=100 bytes=251397 preload_us=281887
+T08_FIRST native=768x324 first_us=6506 frame=11 missed=0
+PASS desktop_load mode=first round=2 exit=1

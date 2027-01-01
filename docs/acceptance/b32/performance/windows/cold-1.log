@@ -1,0 +1,82 @@
+COLD round=1 sample=01 ready_us=65338 ready_ms=65.338
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=01 exit=0 stderr_bytes=0
+COLD round=1 sample=02 ready_us=59971 ready_ms=59.971
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=02 exit=0 stderr_bytes=0
+COLD round=1 sample=03 ready_us=49164 ready_ms=49.164
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=03 exit=0 stderr_bytes=0
+COLD round=1 sample=04 ready_us=56427 ready_ms=56.427
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=04 exit=0 stderr_bytes=0
+COLD round=1 sample=05 ready_us=60261 ready_ms=60.261
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=05 exit=0 stderr_bytes=0
+COLD round=1 sample=06 ready_us=65202 ready_ms=65.202
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=06 exit=0 stderr_bytes=0
+COLD round=1 sample=07 ready_us=46493 ready_ms=46.493
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=07 exit=0 stderr_bytes=0
+COLD round=1 sample=08 ready_us=47791 ready_ms=47.791
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=08 exit=0 stderr_bytes=0
+COLD round=1 sample=09 ready_us=49504 ready_ms=49.504
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=09 exit=0 stderr_bytes=0
+COLD round=1 sample=10 ready_us=50990 ready_ms=50.990
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=10 exit=0 stderr_bytes=0
+COLD round=1 sample=11 ready_us=47458 ready_ms=47.458
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=11 exit=0 stderr_bytes=0
+COLD round=1 sample=12 ready_us=51056 ready_ms=51.056
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=12 exit=0 stderr_bytes=0
+COLD round=1 sample=13 ready_us=48999 ready_ms=48.999
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=13 exit=0 stderr_bytes=0
+COLD round=1 sample=14 ready_us=51816 ready_ms=51.816
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=14 exit=0 stderr_bytes=0
+COLD round=1 sample=15 ready_us=59542 ready_ms=59.542
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=15 exit=0 stderr_bytes=0
+COLD round=1 sample=16 ready_us=58007 ready_ms=58.007
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=16 exit=0 stderr_bytes=0
+COLD round=1 sample=17 ready_us=55234 ready_ms=55.234
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=17 exit=0 stderr_bytes=0
+COLD round=1 sample=18 ready_us=53526 ready_ms=53.526
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=18 exit=0 stderr_bytes=0
+COLD round=1 sample=19 ready_us=61454 ready_ms=61.454
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=1 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=19 exit=0 stderr_bytes=0
+COLD round=1 sample=20 ready_us=54519 ready_ms=54.519
+M0_READY tray=1 panel_key=1 recording_off=1
+M0 transitions=2 ui_passes=6 hidden_passes=0 resets=2 widget_reads=0 widget_writes=0 adapter_reads=0 adapter_writes=0 dropped=0 verified_writes=0 dispatched=0 send_unknown=0 before_session=0 initial_tray=1 initial_panel_key=1 send_attempts=0 after_save=0 after_paste=0
+OK cold round=1 sample=20 exit=0 stderr_bytes=0
+SUMMARY cold round=1 count=20 nearest_rank_p50_us=53526 nearest_rank_p95_us=65202 max_us=65338
+PASS cold round=1 count=20

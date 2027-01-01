@@ -1,0 +1,21 @@
+sample=1 ready_us=162772 total_us=462723
+sample=2 ready_us=225677 total_us=449858
+sample=3 ready_us=163593 total_us=413650
+sample=4 ready_us=228859 total_us=464368
+sample=5 ready_us=210922 total_us=451072
+sample=6 ready_us=192700 total_us=430698
+sample=7 ready_us=245181 total_us=484876
+sample=8 ready_us=207305 total_us=444173
+sample=9 ready_us=194497 total_us=439026
+sample=10 ready_us=219876 total_us=458168
+sample=11 ready_us=229458 total_us=464867
+sample=12 ready_us=195112 total_us=432790
+sample=13 ready_us=228628 total_us=465359
+sample=14 ready_us=224873 total_us=464634
+sample=15 ready_us=211476 total_us=448492
+sample=16 ready_us=190479 total_us=431980
+sample=17 ready_us=195597 total_us=431928
+sample=18 ready_us=196467 total_us=434869
+sample=19 ready_us=192237 total_us=429339
+sample=20 ready_us=229174 total_us=481395
+PASS samples=20
