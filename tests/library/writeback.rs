@@ -6,7 +6,7 @@ use super::{
 };
 use cliploom::{
     rules::{
-        Hook, Op, Route, Spec, Step,
+        Hook, Op, Route, SaveOptions, Spec, Step,
         book::Change,
         conditions::{Conditions, Field, Test},
     },
@@ -36,6 +36,7 @@ fn configure(mut r: Rig) -> Rig {
         })
         .to_vec(),
         stop: false,
+        save: SaveOptions::default(),
     };
     enable(&mut r, spec, INPUT);
     assert!(r.app.can_writeback() && !r.app.writeback_enabled());
@@ -108,6 +109,45 @@ fn explicit_opt_in_combines_system_steps_once_without_recapturing_our_generation
 }
 
 #[test]
+fn saving_the_deduplicated_history_does_not_retarget_or_repeat_system_output() {
+    let mut r = configure(Rig::new());
+    enable(
+        &mut r,
+        Spec {
+            name: "Archive".into(),
+            hook: Hook::Save,
+            conditions: Conditions {
+                tests: vec![Test {
+                    field: Field::Regex,
+                    value: r"^  A  \n B $".into(),
+                    not: false,
+                }],
+                ..Conditions::default()
+            },
+            steps: vec![],
+            stop: true,
+            save: SaveOptions {
+                group: "Read".into(),
+                plain_text: true,
+            },
+        },
+        INPUT,
+    );
+    arm(&mut r);
+    r.publish(INPUT);
+    r.until(|s| s.rule_note() == Some("历史和剪贴板已分别处理"));
+    r.app.open(Invocation::default());
+    let row = r.app.selected_row().unwrap();
+    assert_eq!(row.group.as_deref(), Some("Read"));
+    assert_eq!(row.inline().unwrap().text, HISTORY);
+    assert_eq!(r.app.saved_count(), 0);
+    assert_eq!(r.app.stats(), (1, 1, 0));
+    let b = r.host.0.lock().unwrap();
+    assert_eq!(b.writes, 1);
+    assert_eq!(b.last, Some((SYSTEM.into(), WriteMode::Rule)));
+}
+
+#[test]
 fn blocked_copy_never_rewrites_and_pausing_ordinary_rules_keeps_the_exclusion() {
     let mut r = configure(Rig::new());
     let prevent = Spec {
@@ -123,6 +163,7 @@ fn blocked_copy_never_rewrites_and_pausing_ordinary_rules_keeps_the_exclusion() 
         },
         steps: vec![],
         stop: false,
+        save: SaveOptions::default(),
     };
     const DENIED: &str = " PRIVATE \n PRIVATE ";
     enable(&mut r, prevent, DENIED);
