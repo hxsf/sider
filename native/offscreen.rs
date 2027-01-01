@@ -23,6 +23,7 @@ struct Contents {
     data: Payload,
     expected_mode: WriteMode,
     expected_representation: Option<Payload>,
+    reject_next_write: Option<Fault>,
     own: bool,
     held: bool,
 }
@@ -105,6 +106,9 @@ impl Clipboard for Board {
         } else {
             assert!(data.html.is_none() && data.image.is_none());
         }
+        if let Some(reason) = state.reject_next_write.take() {
+            return Written::Rejected(reason);
+        }
         state.data = data.clone();
         state.generation += 1;
         state.own = true;
@@ -129,6 +133,7 @@ impl Host for Desktop {
             data: Payload::plain("synthetic before consent"),
             expected_mode: WriteMode::User,
             expected_representation: None,
+            reject_next_write: None,
             own: false,
             held: false,
         })));

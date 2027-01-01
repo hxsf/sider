@@ -336,6 +336,21 @@ impl Panel {
             });
     }
 
+    // Both U26 layouts must distinguish a spent confirmation from an
+    // expired one. Until the receipt arrives the write may already be done.
+    pub(super) fn waiting_for_replacement(ui: &mut Ui<'_>, s: &State) -> bool {
+        if s.screen != Screen::ConfirmReplace || !s.busy() {
+            return false;
+        }
+        heading(ui, "仅复制", "不发送粘贴指令", None);
+        ui.column().fill().center().children(|ui| {
+            ui.text(s.message.unwrap_or("正在核对剪贴板…"))
+                .text_size(17)
+                .font_medium();
+        });
+        true
+    }
+
     pub(in crate::ui) fn read_conflict(
         &mut self,
         ui: &mut Ui<'_>,
@@ -344,18 +359,10 @@ impl Panel {
         ime: bool,
     ) {
         s.poll_replace_confirmation();
-        let armed = s.screen == Screen::ConfirmReplace;
-        // Claiming a confirmation consumes its view before I/O completes.
-        // An unavailable ticket here is not a rejection or proof of no write.
-        if armed && s.busy() {
-            heading(ui, "仅复制", "不发送粘贴指令", None);
-            ui.column().fill().center().children(|ui| {
-                ui.text(s.message.unwrap_or("正在核对剪贴板…"))
-                    .text_size(17)
-                    .font_medium();
-            });
+        if Self::waiting_for_replacement(ui, s) {
             return;
         }
+        let armed = s.screen == Screen::ConfirmReplace;
         let can = s.can_replace() && s.output_text().is_some();
         if can {
             ui.request_repaint_after(Duration::from_secs(1));

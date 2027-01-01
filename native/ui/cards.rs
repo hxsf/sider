@@ -1986,6 +1986,9 @@ impl Panel {
 
     pub(super) fn conflict(&mut self, ui: &mut Ui<'_>, s: &mut State, ime: bool) {
         s.poll_replace_confirmation();
+        if Self::waiting_for_replacement(ui, s) {
+            return;
+        }
         let armed = s.screen == Screen::ConfirmReplace;
         let (width, height) = ui.window_size();
         let compact = width < 540. || height < 352.;

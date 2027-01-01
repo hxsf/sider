@@ -2,6 +2,8 @@
 //! replacement capability exercises the guarded Windows path on either host.
 use super::*;
 
+mod replace;
+
 const SOURCE: &str = "https://example.com/guide?id=42&utm_source=newsletter#install";
 const CLEAN: &str = "https://example.com/guide?id=42#install";
 const NEW: &str = "external-body-must-stay-hidden";
