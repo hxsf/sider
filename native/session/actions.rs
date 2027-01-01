@@ -266,6 +266,47 @@ impl<H: Host> Session<H> {
             self.rebuild_preview(false)
         }
     }
+    /// Reorder or remove manual instructions by their positions in this
+    /// exact view. Keep the invocation's own fields and per-link choices.
+    /// Recompute from the approved input, never from the displayed output.
+    pub fn revise_manual_steps(&mut self, view: ViewKey, order: &[usize]) -> Result<(), Fault> {
+        let p = self
+            .preview()
+            .filter(|p| p.view == view)
+            .ok_or(Fault::Expired)?;
+        if self.selected.ready() != Some(view)
+            || self.selected_row().is_none()
+            || self.workers.events.pending_panel_close()
+        {
+            return Err(Fault::Expired);
+        }
+        if p.pending || self.busy() || self.trying_template() || self.editing_copy() {
+            return Err(Fault::Busy);
+        }
+        if !self.can_transform()
+            || p.bypass
+            || p.missing.is_some()
+            || !self.demo && (self.mask_reset_required || self.storage_busy())
+        {
+            return Err(Fault::Denied);
+        }
+        let n = self.actions.plan.len();
+        if p.steps.len() != n
+            || order.len() > n
+            || order
+                .iter()
+                .enumerate()
+                .any(|(pos, &i)| i >= n || order[..pos].contains(&i))
+        {
+            return Err(Fault::Invalid);
+        }
+        self.actions.plan = order
+            .iter()
+            .map(|&i| self.actions.plan[i].clone())
+            .collect();
+        self.rebuild_preview(false);
+        Ok(())
+    }
     pub fn reset_steps(&mut self) {
         if self.trying_template() {
             return;
